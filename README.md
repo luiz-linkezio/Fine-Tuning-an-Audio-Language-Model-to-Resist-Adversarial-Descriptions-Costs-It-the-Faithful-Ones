@@ -25,38 +25,133 @@ Usar esse sinal interno para corrigir o modelo na inferência, sem retreiná-lo.
 
 Detalhes em [docs/proposta.md](docs/proposta.md).
 
-## Organização do repositório
+## Estrutura de arquivos
+
+O código segue o "src layout" do Python Packaging User Guide (pacote dentro de `src/`). As pastas `data/`, `notebooks/`, `reports/` e `docs/` seguem a convenção do Cookiecutter Data Science. A divisão interna do pacote foi feita por nós, uma subpasta por etapa do método.
 
 ```
 .
-├── README.md                 este arquivo
-├── AGENTS.md                 contexto para agentes de código
-├── pyproject.toml            dependências (sem versões fixadas por enquanto)
-├── configs/                  base.yaml + sobrescritas para local (4 bits) e Apuana (bf16)
+├── README.md
+├── AGENTS.md
+├── LICENSE
+├── pyproject.toml
+├── .gitignore
 ├── docs/
-│   ├── artigo-base.md        resumo do artigo base, com tabelas e inconsistências
-│   ├── dados-mcr-bench.md    formato real dos dados e problemas encontrados
-│   ├── proposta.md           objetivos, hipóteses, método e controles
-│   ├── plano-experimentos.md rodadas, formato dos arquivos, matriz, métricas, cronograma
-│   ├── decisoes.md           decisões tomadas e pendentes
+│   ├── artigo-base.md
+│   ├── dados-mcr-bench.md
+│   ├── proposta.md
+│   ├── plano-experimentos.md
+│   ├── decisoes.md
 │   └── referencias.bib
-├── src/lwim/                 pacote Python
-│   ├── data/                 MCR-Bench, splits por áudio, troca de áudios, checagem do MELD
-│   ├── model/                carregamento do modelo, prompts, conjuntos de resposta
-│   ├── inference/            rodada única com geração, escores e estados ocultos
-│   ├── probes/               probes por camada e controles de estilo
-│   ├── arbitration/          regra de arbitragem, só áudio, oráculo
-│   ├── eval/                 extração de resposta, métricas, bootstrap
-│   └── reporting/            tabelas e figuras
-├── scripts/                  pontos de entrada (download, inferência, probes, arbitragem, avaliação, relatório)
-├── cluster/apuana/           preparo do ambiente e job de inferência no cluster
+├── configs/
+│   ├── base.yaml
+│   ├── local.yaml
+│   └── apuana.yaml
+├── src/lwim/
+│   ├── config.py
+│   ├── data/          mcr_bench.py · splits.py · audio_swap.py · meld_check.py
+│   ├── model/         loader.py · prompts.py · answer_space.py
+│   ├── inference/     runner.py · storage.py
+│   ├── probes/        train.py · controls.py
+│   ├── arbitration/   arbiter.py · baselines.py
+│   ├── eval/          parsing.py · metrics.py · bootstrap.py
+│   └── reporting/     tables.py · figures.py
+├── scripts/
+├── cluster/apuana/
 ├── tests/
-├── splits/                   splits por áudio (versionados)
+├── splits/
 ├── notebooks/
-├── reports/                  figuras e tabelas finais
-├── data/                     dados brutos (fora do git)
-└── outputs/                  saídas das rodadas (fora do git)
+├── reports/{figures,tables}/
+├── data/              (fora do git)
+└── outputs/           (fora do git)
 ```
+
+### Fluxo entre as partes
+
+```
+data/raw  ──►  scripts/run_inference.py  ──►  outputs/runs/<run_id>/   (única etapa que usa GPU)
+                                                     │
+               scripts/train_probes.py  ◄────────────┤  estados ocultos
+               scripts/run_arbitration.py  ◄─────────┤  escores + probabilidade do probe
+               scripts/evaluate.py  ◄────────────────┘  métricas + bootstrap
+                         │
+               scripts/make_report.py  ──►  reports/
+```
+
+### O que cada parte faz
+
+**Raiz**
+
+| Arquivo | Função |
+|---|---|
+| `README.md` | Visão geral do projeto (este arquivo) |
+| `AGENTS.md` | Contexto resumido para agentes de código: decisões, convenções, comandos e regras de trabalho |
+| `pyproject.toml` | Metadados do pacote `lwim` e dependências; aponta o índice do PyTorch com CUDA 12.8. Versões ainda não fixadas |
+| `.gitignore` | Mantém fora do git os dados, as saídas das rodadas, arrays `.npy`, áudios e ambientes virtuais |
+
+**`docs/`**: documentação do projeto, em português.
+
+| Arquivo | Função |
+|---|---|
+| `artigo-base.md` | Resumo do artigo base com os números citados por tabela e seção, e a lista de inconsistências internas |
+| `dados-mcr-bench.md` | Formato real dos JSONs do MCR-Bench, estatísticas, problemas nos dados e tokenização das respostas |
+| `proposta.md` | Problema, objetivos, hipóteses H1 a H3, método (probe e arbitragem), controles e trabalho relacionado |
+| `plano-experimentos.md` | Rodadas de inferência R0 a R5, formato dos arquivos salvos, matriz de experimentos, métricas, cronograma e riscos |
+| `decisoes.md` | Registro das decisões tomadas e das pendentes, com data e motivo |
+| `referencias.bib` | BibTeX das referências, conferido nas fontes |
+
+**`configs/`**: parâmetros dos experimentos em YAML. `base.yaml` tem tudo o que é comum (modelo, tarefas, conjuntos de resposta, decodificação, splits, sementes, bootstrap). `local.yaml` e `apuana.yaml` sobrescrevem só o que muda por ambiente: quantização em 4 bits na RTX 5070 e bf16 no cluster, além dos caminhos.
+
+**`src/lwim/`**: o pacote Python (nome vem de *Listen When It Matters*).
+
+| Módulo | Função |
+|---|---|
+| `config.py` | Lê `base.yaml`, aplica a sobrescrita do ambiente e grava a configuração final no `manifest.json` de cada rodada |
+| `data/mcr_bench.py` | Carrega os JSONs do MCR-Bench, dá um id estável a cada item, separa descrição e pergunta, carrega o áudio em 16 kHz e valida o conjunto baixado |
+| `data/splits.py` | Gera os splits 60/20/20 de AQA e SER agrupando por arquivo de áudio; limita o treino a 1.000 itens; deixa VocalSound inteiro como teste |
+| `data/audio_swap.py` | Monta os pares do controle de troca de áudios (texto fiel fixo com áudio de outra classe) para SER e VSC |
+| `data/meld_check.py` | Confere os rótulos e a duração dos áudios do SER contra os CSVs originais do MELD, para achar itens com áudio trocado |
+| `model/loader.py` | Carrega o Qwen2-Audio-7B-Instruct em bf16 ou 4 bits e registra revisão, dtype, número de camadas e dimensão dos estados ocultos |
+| `model/prompts.py` | Monta o prompt no chat template do modelo: prompts do MCR-Bench, variantes de mitigação do artigo, versão sem áudio e versão com áudio silenciado |
+| `model/answer_space.py` | Define o conjunto fechado de respostas de cada tarefa e calcula a log-probabilidade de cada resposta candidata |
+| `inference/runner.py` | Roda o modelo uma vez por item e condição, guardando resposta gerada, escores das respostas, estados ocultos do último token, confiança e latência; retoma rodadas interrompidas |
+| `inference/storage.py` | Escreve e lê os arquivos de cada rodada em `outputs/runs/` |
+| `probes/train.py` | Treina uma regressão logística por camada, escolhe camada e limiar τ na validação e reporta AUC e F1 |
+| `probes/controls.py` | Controles de estilo: probe sem áudio e probe com troca de áudios, além das linhas de referência só de texto |
+| `arbitration/arbiter.py` | Regra z = (1 − λ)·z_AT + λ·z_A nas versões suave e binária; conta quantos itens precisariam da passagem extra |
+| `arbitration/baselines.py` | Métodos de comparação calculados sobre os mesmos escores: base, sempre só áudio, oráculo e, opcionalmente, VCD |
+| `eval/parsing.py` | Converte a resposta gerada em um rótulo do conjunto fechado; o que não casar é contado como erro e reportado à parte |
+| `eval/metrics.py` | Métricas do artigo (Acc, Norm, Macro, TIR nas duas versões, MRS) e as nossas (AUC, F1, fração com passagem extra, latência, confiança) |
+| `eval/bootstrap.py` | Intervalos de confiança por bootstrap pareado com 1.000 reamostragens |
+| `reporting/tables.py` | Tabelas comparativas com intervalos, incluindo os valores reportados no artigo, em Markdown e LaTeX |
+| `reporting/figures.py` | Figuras: AUC por camada, acurácia por condição e método, custo contra acurácia variando τ, confiança por condição |
+
+**`scripts/`**: pontos de entrada de linha de comando. Cada script só lê argumentos e chama o pacote.
+
+| Script | Função |
+|---|---|
+| `download_mcr_bench.py` | Baixa o zip do MCR-Bench, extrai em `data/raw/` e valida |
+| `run_inference.py` | Executa uma rodada (R0 a R5) e grava em `outputs/runs/<run_id>/` |
+| `train_probes.py` | Treina os probes e os controles sobre uma rodada salva |
+| `run_arbitration.py` | Aplica a arbitragem e os métodos de comparação offline |
+| `evaluate.py` | Calcula as métricas e os intervalos de confiança |
+| `make_report.py` | Gera as tabelas e figuras finais em `reports/` |
+
+**`cluster/apuana/`**: `setup_env.sh` cria o ambiente Python no cluster; `run_inference.sbatch` é o job de inferência. Os dois têm valores provisórios, porque ainda não confirmamos o escalonador, as GPUs e os limites do Apuana.
+
+**`tests/`**: testes com pytest para métricas (incluindo a conferência de Macro e MRS contra a Tabela 1 do artigo), splits, leitura dos dados e arbitragem.
+
+**Pastas de dados e resultados**
+
+| Pasta | Conteúdo | No git? |
+|---|---|---|
+| `data/` | MCR-Bench baixado (`data/raw/MCR-Bench/`) | Não |
+| `outputs/` | Saídas das rodadas de inferência, probes e avaliações | Não |
+| `splits/` | Listas de itens de treino, validação e teste | Sim, para todos usarem a mesma divisão |
+| `notebooks/` | Exploração e análises pontuais | Sim |
+| `reports/` | Tabelas e figuras finais do relatório | Sim |
+
+Hoje os módulos de `src/lwim/`, os scripts e os testes só têm docstrings descrevendo o que farão. O formato detalhado dos arquivos de `outputs/` está em [docs/plano-experimentos.md](docs/plano-experimentos.md).
 
 ## Status
 
