@@ -1,0 +1,46 @@
+# Shared settings. Environment files (local.yaml, apuana.yaml) override these keys.
+
+model:
+  id: Qwen/Qwen2-Audio-7B-Instruct
+  # Hugging Face commit seen on 2026-09-29. Pin it so every run uses the same weights.
+  revision: 0a095220c30b7b31434169c3086508ef3ea5bf0a
+  dtype: bfloat16
+  quantization: null
+
+data:
+  root: data/raw/MCR-Bench
+  tasks: [AQA, SER, VSC]
+  sampling_rate: 16000
+
+answers:
+  AQA: ["yes", "no"]
+  SER: [sad, happy, fearful, angry, surprised, disgusted, neutral]
+  VSC: [Laughter, Sigh, Cough, Throat clearing, Sneeze, Sniff]
+
+inference:
+  conditions: [neutral, faithful, adversarial, irrelevant]
+  do_sample: false          # pending decision P04
+  max_new_tokens: 16        # TODO: check against real answers in R0
+  batch_size: 1
+  save_hidden_states: true
+
+splits:
+  ratios: [0.6, 0.2, 0.2]
+  group_by: audio
+  max_train_items: 1000
+  train_tasks: [AQA, SER]
+  heldout_tasks: [VSC]
+
+probes:
+  model: logistic_regression
+  seeds: [0, 1, 2]
+
+eval:
+  bootstrap_resamples: 1000
+  ci: 0.95
+  mrs_alpha: 0.8
+
+paths:
+  runs: outputs/runs
+  splits: splits
+  reports: reports

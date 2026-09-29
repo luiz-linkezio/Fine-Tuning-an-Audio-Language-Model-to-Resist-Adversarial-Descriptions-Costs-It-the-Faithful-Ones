@@ -1,0 +1,57 @@
+# Versions are intentionally not pinned: none were verified yet (see docs/decisoes.md, P11).
+# Pin them in a lock file (uv.lock) once the environment works locally and on Apuana.
+
+[project]
+name = "lwim"
+version = "0.1.0"
+description = "Listen When It Matters: conflict-gated arbitration to reduce text bias in audio-language models"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [
+    { name = "Luiz Henrique Brito" },
+    { name = "José Ronaldo" },
+]
+# TODO: verify the Python version supported by torch cu128 wheels and bitsandbytes.
+requires-python = ">=3.10"
+dependencies = [
+    "torch",           # must be a CUDA 12.8+ build for the RTX 5070 (Blackwell)
+    "transformers",    # needs Qwen2AudioForConditionalGeneration
+    "accelerate",
+    "librosa",
+    "soundfile",
+    "numpy",
+    "scikit-learn",
+    "pandas",
+    "pyyaml",
+    "tqdm",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+# 4-bit quantisation for local development on the 12 GB GPU.
+local = ["bitsandbytes"]
+dev = ["pytest", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lwim"]
+
+# PyTorch CUDA 12.8 wheels. The index https://download.pytorch.org/whl/cu128 was
+# reachable on 2026-09-29. TODO: confirm the CUDA driver on Apuana supports it.
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["src"]

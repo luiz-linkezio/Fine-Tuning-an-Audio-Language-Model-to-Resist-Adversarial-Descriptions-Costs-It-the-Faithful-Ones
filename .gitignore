@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Data and model outputs (large, regenerable)
+data/
+outputs/
+*.npy
+*.npz
+*.wav
+*.zip
+
+# Cluster logs
+cluster/apuana/logs/
+slurm-*.out
+
+# Notebooks checkpoints
+.ipynb_checkpoints/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
