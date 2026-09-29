@@ -30,7 +30,7 @@ Detalhes em [docs/proposta.md](docs/proposta.md).
 ```
 .
 ├── README.md                 este arquivo
-├── CLAUDE.md                 contexto para sessões do Claude Code
+├── AGENTS.md                 contexto para agentes de código
 ├── pyproject.toml            dependências (sem versões fixadas por enquanto)
 ├── configs/                  base.yaml + sobrescritas para local (4 bits) e Apuana (bf16)
 ├── docs/

@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-Contexto para sessões do Claude Code neste repositório.
+Contexto para agentes de código (Claude Code, Codex e similares) que trabalham neste repositório.
 
 ## Projeto
 
