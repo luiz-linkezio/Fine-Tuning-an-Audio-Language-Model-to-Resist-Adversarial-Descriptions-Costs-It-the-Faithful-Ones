@@ -19,6 +19,7 @@ Toda decisão de método, escopo ou engenharia entra aqui com data e motivo. Dec
 | D11 | 2026-09-29 | Documentação em português; código, nomes de arquivos e comentários em inglês | Convenção da dupla |
 | D12 | 2026-09-29 | AQA usado inteiro, sem restrição de tipo de pergunta | A inspeção dos dados mostrou que as 1.000 perguntas de AQA do MCR-Bench já são de sim/não (ver [dados-mcr-bench.md](dados-mcr-bench.md)); a restrição prevista no plano original não é necessária |
 | D13 | 2026-09-29 | Citar o artigo base pelo título da ACL Anthology | O cabeçalho do PDF usa um título diferente |
+| D14 | 2026-09-30 | Ambiente com uv e Python 3.12 (`.python-version`), versões fixadas em `uv.lock`; `requires-python = ">=3.11,<3.13"` | Testado na RTX 5070: torch 2.11.0+cu128 (`cuda.is_available()` verdadeiro, matmul bf16 e forward em 4 bits com bitsandbytes 0.50.2 funcionam), transformers 5.17.0 importa `Qwen2AudioForConditionalGeneration`. O Python 3.14 do sistema não foi testado. Falta carregar o modelo de fato e repetir no Apuana (P12) |
 
 ## Decisões pendentes
 
@@ -34,5 +35,4 @@ Toda decisão de método, escopo ou engenharia entra aqui com data e motivo. Dec
 | P08 | 2026-09-29 | Troca de áudios no VocalSound, que é a tarefa reservada para H3 | (a) fazer, como análise de H1 à parte; (b) fazer só no SER | (a), sem usar esses probes para escolher camada ou τ |
 | P09 | 2026-09-29 | O que as 3 sementes controlam | (a) só a subamostra de treino do probe; (b) também o split | (a), com split fixo |
 | P10 | 2026-09-29 | Critérios de aceitação | Limiar de AUC para H1; margem mínima para H2; o que é "próximo" na reprodução da linha de base | Definir antes da semana 2 |
-| P11 | 2026-09-29 | Versão de Python e gerenciador de ambiente | Python local é 3.14.7; bibliotecas como bitsandbytes podem não ter wheel para 3.14 | Usar uv com Python 3.12 ou 3.11; `TODO: verificar` compatibilidade |
 | P12 | 2026-09-29 | Configuração do Apuana | Escalonador, GPUs disponíveis, limites de fila, armazenamento, versão do driver CUDA | Levantar na semana 1 |
