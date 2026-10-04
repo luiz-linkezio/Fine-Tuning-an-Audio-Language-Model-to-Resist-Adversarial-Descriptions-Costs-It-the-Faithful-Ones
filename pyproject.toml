@@ -1,5 +1,5 @@
-# Versions are intentionally not pinned: none were verified yet (see docs/decisoes.md, P11).
-# Pin them in a lock file (uv.lock) once the environment works locally and on Apuana.
+# Dependency versions are pinned by uv.lock (see docs/decisoes.md, D14), not here.
+# The lock was created locally on 2026-09-30; it still has to be checked on Apuana (P12).
 
 [project]
 name = "lwim"
@@ -11,8 +11,8 @@ authors = [
     { name = "Luiz Henrique Brito" },
     { name = "José Ronaldo" },
 ]
-# TODO: verify the Python version supported by torch cu128 wheels and bitsandbytes.
-requires-python = ">=3.10"
+# Verified locally with 3.12 (torch cu128, bitsandbytes, transformers). The system Python is 3.14.
+requires-python = ">=3.11,<3.13"
 dependencies = [
     "torch",           # must be a CUDA 12.8+ build for the RTX 5070 (Blackwell)
     "transformers",    # needs Qwen2AudioForConditionalGeneration
