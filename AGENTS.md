@@ -17,6 +17,7 @@ Artigo base: Wang et al., *When Audio and Text Disagree: Revealing Text Bias in 
 | `docs/proposta.md` | Objetivos, hipóteses H1 a H3, método, controles, trabalho relacionado |
 | `docs/plano-experimentos.md` | Rodadas R0 a R5, formato dos arquivos, matriz de experimentos, métricas, cronograma |
 | `docs/decisoes.md` | Decisões tomadas (D01...) e pendentes (P01...) |
+| `docs/resultados-reproducao.md` | Nossos números ao lado dos do artigo (Tabela 1), bf16 e 4 bits, com intervalos e procedência das rodadas |
 | `docs/referencias.bib` | BibTeX conferido |
 | `configs/` | `base.yaml` + `local.yaml` (4 bits) + `apuana.yaml` (bf16) |
 | `src/lwim/` | Pacote: data, model, inference, probes, arbitration, eval, reporting |

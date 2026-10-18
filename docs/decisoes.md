@@ -36,3 +36,4 @@ Toda decisão de método, escopo ou engenharia entra aqui com data e motivo. Dec
 | P09 | 2026-09-29 | O que as 3 sementes controlam | (a) só a subamostra de treino do probe; (b) também o split | (a), com split fixo |
 | P10 | 2026-09-29 | Critérios de aceitação | Limiar de AUC para H1; margem mínima para H2; o que é "próximo" na reprodução da linha de base | Definir antes da semana 2 |
 | P12 | 2026-09-29 | Configuração do Apuana | Escalonador, GPUs disponíveis, limites de fila, armazenamento, versão do driver CUDA | Levantar na semana 1 |
+| P13 | 2026-10-14 | Qual formato de benchmark usar | (a) manter o MCR-Bench; (b) trocar pelo ALME (Billa, 2026); (c) trocar pelo formato simétrico de Cho et al. (2026), o ALME com TTS nos dois lados; (d) MCR-Bench como principal e um conjunto pequeno no formato de Cho como teste extra de H1 | (a), com (d) se sobrar tempo; ver [comparacao-benchmarks.md](comparacao-benchmarks.md) |
