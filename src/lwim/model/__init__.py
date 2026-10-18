@@ -1,2 +1,1 @@
-"""Model-side utilities: loading, prompt construction and closed answer sets.
-"""
+"""Model-side utilities: loading, prompt construction and closed answer sets."""

@@ -1,2 +1,1 @@
-"""Answer parsing, metrics and uncertainty estimates.
-"""
+"""Answer parsing, metrics and uncertainty estimates."""

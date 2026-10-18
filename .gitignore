@@ -7,8 +7,8 @@ __pycache__/
 .ruff_cache/
 
 # Data and model outputs (large, regenerable)
-data/
-outputs/
+/data/
+/outputs/
 *.npy
 *.npz
 *.wav

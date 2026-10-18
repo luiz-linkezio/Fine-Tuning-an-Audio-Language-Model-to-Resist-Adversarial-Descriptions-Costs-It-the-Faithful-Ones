@@ -20,6 +20,8 @@ Toda decisão de método, escopo ou engenharia entra aqui com data e motivo. Dec
 | D12 | 2026-09-29 | AQA usado inteiro, sem restrição de tipo de pergunta | A inspeção dos dados mostrou que as 1.000 perguntas de AQA do MCR-Bench já são de sim/não (ver [dados-mcr-bench.md](dados-mcr-bench.md)); a restrição prevista no plano original não é necessária |
 | D13 | 2026-09-29 | Citar o artigo base pelo título da ACL Anthology | O cabeçalho do PDF usa um título diferente |
 | D14 | 2026-09-30 | Ambiente com uv e Python 3.12 (`.python-version`), versões fixadas em `uv.lock`; `requires-python = ">=3.11,<3.13"` | Testado na RTX 5070: torch 2.11.0+cu128 (`cuda.is_available()` verdadeiro, matmul bf16 e forward em 4 bits com bitsandbytes 0.50.2 funcionam), transformers 5.17.0 importa `Qwen2AudioForConditionalGeneration`. O Python 3.14 do sistema não foi testado. Falta carregar o modelo de fato e repetir no Apuana (P12) |
+| D15 | 2026-10-18 | O método usa o MCR-Bench (P13, opção a); o formato de Cho fica como teste extra de H1 só se sobrar tempo | A linha de base já está reproduzida nele em bf16 e 4 bits, com os estados ocultos salvos; trocar de benchmark custaria a maior parte do prazo restante ([comparacao-benchmarks.md](comparacao-benchmarks.md)) |
+| D16 | 2026-10-18 | O código do método fica no pacote `src/lwim` (splits, probes, arbitragem, métricas, com testes), usado pelos scripts de GPU e por um notebook de análise que só chama o pacote | Evita duplicar código entre o job do cluster e a análise, e permite testar as partes; a reprodução do artigo base continua inteira no seu notebook |
 
 ## Decisões pendentes
 
@@ -36,4 +38,3 @@ Toda decisão de método, escopo ou engenharia entra aqui com data e motivo. Dec
 | P09 | 2026-09-29 | O que as 3 sementes controlam | (a) só a subamostra de treino do probe; (b) também o split | (a), com split fixo |
 | P10 | 2026-09-29 | Critérios de aceitação | Limiar de AUC para H1; margem mínima para H2; o que é "próximo" na reprodução da linha de base | Definir antes da semana 2 |
 | P12 | 2026-09-29 | Configuração do Apuana | Escalonador, GPUs disponíveis, limites de fila, armazenamento, versão do driver CUDA | Levantar na semana 1 |
-| P13 | 2026-10-14 | Qual formato de benchmark usar | (a) manter o MCR-Bench; (b) trocar pelo ALME (Billa, 2026); (c) trocar pelo formato simétrico de Cho et al. (2026), o ALME com TTS nos dois lados; (d) MCR-Bench como principal e um conjunto pequeno no formato de Cho como teste extra de H1 | (a), com (d) se sobrar tempo; ver [comparacao-benchmarks.md](comparacao-benchmarks.md) |
