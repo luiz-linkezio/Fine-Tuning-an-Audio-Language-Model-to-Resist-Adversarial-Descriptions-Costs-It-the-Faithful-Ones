@@ -1,2 +1,1 @@
-"""Linear conflict detectors trained on saved hidden states.
-"""
+"""Linear conflict detectors trained on saved hidden states."""

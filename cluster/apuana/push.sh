@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copy to Apuana only what the cluster needs to run the reproduction notebook:
-# the environment definition, the package, the notebook, the cluster scripts and
-# the MCR-Bench data. Run on your machine, from anywhere, with the CIn VPN on:
+# the environment definition, the package, the scripts and splits, the notebook,
+# the cluster scripts and the MCR-Bench data. Run on your machine, from anywhere, with the CIn VPN on:
 #     bash cluster/apuana/push.sh
 #
 # The cluster folder is not a git clone. SOURCE.txt records the commit and the
@@ -24,9 +24,12 @@ done
 FILES=(
     pyproject.toml uv.lock .python-version README.md
     src/
+    scripts/
+    splits/
     notebooks/reproduction.ipynb
     cluster/apuana/setup_env.sh
     cluster/apuana/run_reproduction.sbatch
+    cluster/apuana/run_method.sbatch
 )
 
 SOURCE_TMP="$(mktemp)"

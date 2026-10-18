@@ -1,2 +1,1 @@
-"""Single-pass inference and on-disk storage of its outputs.
-"""
+"""Single-pass inference and on-disk storage of its outputs."""

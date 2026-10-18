@@ -1,2 +1,1 @@
-"""Arbitration between the audio+text and audio-only answer scores.
-"""
+"""Arbitration between the audio+text and audio-only answer scores."""

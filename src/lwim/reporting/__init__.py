@@ -1,2 +1,1 @@
-"""Tables and figures for the report.
-"""
+"""Tables and figures for the report."""
