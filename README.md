@@ -25,6 +25,20 @@ Usar esse sinal interno para corrigir o modelo na inferência, sem retreiná-lo.
 
 Detalhes em [docs/proposta.md](docs/proposta.md).
 
+## Reprodução do artigo base
+
+Antes do método, reproduzimos os experimentos do artigo base com o Qwen2-Audio-7B-Instruct em `notebooks/reproduction.ipynb`, em duas precisões: bf16 no Apuana (RTX 3090, 2026-10-16) e 4 bits na máquina local (RTX 5070, 2026-10-11). Decodificação gulosa e as 1.000 amostras de cada tarefa nas quatro condições.
+
+| Artigo | Resultado em bf16 |
+|---|---|
+| Tabela 1 | Os 36 valores do artigo caem dentro dos nossos intervalos de 95%, nas duas precisões; distância média de 0,44 ponto (0,75 em 4 bits) |
+| Tabela 4, linha Base | Maior diferença de 0,9 ponto |
+| Tabela 4, os três prompts | Até 9,9 pontos de diferença (15,2 em 4 bits), com a mesma conclusão: nenhum prompt remove o viés |
+| Figuras 4 e 5 | Mesmo padrão do artigo (a Figura 4 comparada só com o AQA) |
+| Tabela 3 | Camadas 16 e 32 a até 2,9 pontos; a camada 1 não se reproduz, e o notebook mostra que o resultado depende de como os itens são divididos entre treino e teste |
+
+Tabelas completas, intervalos e procedência das rodadas em [docs/resultados-reproducao.md](docs/resultados-reproducao.md). O guia do notebook, seção por seção, está em `docs/guia-notebook-reproducao.pdf`.
+
 ## Estrutura de arquivos
 
 O código segue o "src layout" do Python Packaging User Guide (pacote dentro de `src/`). As pastas `data/`, `notebooks/`, `reports/` e `docs/` seguem a convenção do Cookiecutter Data Science. A divisão interna do pacote foi feita por nós, uma subpasta por etapa do método.
@@ -35,6 +49,8 @@ O código segue o "src layout" do Python Packaging User Guide (pacote dentro de 
 ├── AGENTS.md
 ├── LICENSE
 ├── pyproject.toml
+├── uv.lock
+├── .python-version
 ├── .gitignore
 ├── docs/
 │   ├── artigo-base.md
@@ -42,6 +58,9 @@ O código segue o "src layout" do Python Packaging User Guide (pacote dentro de 
 │   ├── proposta.md
 │   ├── plano-experimentos.md
 │   ├── decisoes.md
+│   ├── resultados-reproducao.md
+│   ├── guia-notebook-reproducao.pdf
+│   ├── comparacao-benchmarks.md
 │   └── referencias.bib
 ├── configs/
 │   ├── base.yaml
@@ -57,16 +76,18 @@ O código segue o "src layout" do Python Packaging User Guide (pacote dentro de 
 │   ├── eval/          parsing.py · metrics.py · bootstrap.py
 │   └── reporting/     tables.py · figures.py
 ├── scripts/
-├── cluster/apuana/
+├── cluster/apuana/    push.sh · setup_env.sh · run_reproduction.sbatch · pull_results.sh · run_inference.sbatch
 ├── tests/
 ├── splits/
-├── notebooks/
+├── notebooks/         reproduction.ipynb
 ├── reports/{figures,tables}/
 ├── data/              (fora do git)
 └── outputs/           (fora do git)
 ```
 
-### Fluxo entre as partes
+### Fluxo entre as partes (previsto)
+
+Este é o fluxo do método, ainda não implementado. A reprodução do artigo base roda inteira no notebook.
 
 ```
 data/raw  ──►  scripts/run_inference.py  ──►  outputs/runs/<run_id>/   (única etapa que usa GPU)
@@ -86,7 +107,9 @@ data/raw  ──►  scripts/run_inference.py  ──►  outputs/runs/<run_id>/
 |---|---|
 | `README.md` | Visão geral do projeto (este arquivo) |
 | `AGENTS.md` | Contexto resumido para agentes de código: decisões, convenções, comandos e regras de trabalho |
-| `pyproject.toml` | Metadados do pacote `lwim` e dependências; aponta o índice do PyTorch com CUDA 12.8. Versões ainda não fixadas |
+| `pyproject.toml` | Metadados do pacote `lwim` e dependências; aponta o índice do PyTorch com CUDA 12.8. O extra `local` traz o bitsandbytes (4 bits) e o `dev` traz pytest e ruff |
+| `uv.lock` | Versões fixadas de todas as dependências (decisão D14); o ambiente local e o do Apuana são criados a partir dele |
+| `.python-version` | Python 3.12, que o uv baixa sozinho |
 | `.gitignore` | Mantém fora do git os dados, as saídas das rodadas, arrays `.npy`, áudios e ambientes virtuais |
 
 **`docs/`**: documentação do projeto, em português.
@@ -98,6 +121,9 @@ data/raw  ──►  scripts/run_inference.py  ──►  outputs/runs/<run_id>/
 | `proposta.md` | Problema, objetivos, hipóteses H1 a H3, método (probe e arbitragem), controles e trabalho relacionado |
 | `plano-experimentos.md` | Rodadas de inferência R0 a R5, formato dos arquivos salvos, matriz de experimentos, métricas, cronograma e riscos |
 | `decisoes.md` | Registro das decisões tomadas e das pendentes, com data e motivo |
+| `resultados-reproducao.md` | Nossos números ao lado dos do artigo (Tabelas 1, 3 e 4, Figuras 4 a 6), em bf16 e 4 bits, com intervalos e procedência das rodadas |
+| `guia-notebook-reproducao.pdf` | Guia do `notebooks/reproduction.ipynb`, seção por seção |
+| `comparacao-benchmarks.md` | Comparação entre o MCR-Bench, o ALME e o formato simétrico de Cho et al., base da pendência P13 |
 | `referencias.bib` | BibTeX das referências, conferido nas fontes |
 
 **`configs/`**: parâmetros dos experimentos em YAML. `base.yaml` tem tudo o que é comum (modelo, tarefas, conjuntos de resposta, decodificação, splits, sementes, bootstrap). `local.yaml` e `apuana.yaml` sobrescrevem só o que muda por ambiente: quantização em 4 bits na RTX 5070 e bf16 no cluster, além dos caminhos.
@@ -137,7 +163,15 @@ data/raw  ──►  scripts/run_inference.py  ──►  outputs/runs/<run_id>/
 | `evaluate.py` | Calcula as métricas e os intervalos de confiança |
 | `make_report.py` | Gera as tabelas e figuras finais em `reports/` |
 
-**`cluster/apuana/`**: `setup_env.sh` cria o ambiente Python no cluster; `run_inference.sbatch` é o job de inferência. Os dois têm valores provisórios, porque ainda não confirmamos o escalonador, as GPUs e os limites do Apuana.
+**`cluster/apuana/`**: scripts para o cluster Apuana do CIn, que usa Slurm. A pasta do projeto no cluster não é um clone git: o código vai por `rsync`.
+
+| Arquivo | Onde roda | Função |
+|---|---|---|
+| `push.sh` | máquina local | Copia para o cluster o ambiente (`pyproject.toml`, `uv.lock`), o pacote, o notebook, estes scripts e os dados do MCR-Bench; grava em `SOURCE.txt` o commit de origem |
+| `setup_env.sh` | nó de login | Instala o uv se faltar, cria o `.venv` a partir do `uv.lock` e baixa o modelo na revisão fixada |
+| `run_reproduction.sbatch` | job Slurm | Executa o notebook sem navegador, em bf16, com checagens de GPU e VRAM; guarda a cópia executada em `outputs/notebooks/`; retoma de onde parou se for submetido de novo |
+| `pull_results.sh` | máquina local | Traz `outputs/` e os logs do cluster, sem apagar nada dos dois lados |
+| `run_inference.sbatch` | job Slurm | Job das rodadas do método; ainda com valores provisórios, como os scripts que ele chama |
 
 **`tests/`**: testes com pytest para métricas (incluindo a conferência de Macro e MRS contra a Tabela 1 do artigo), splits, leitura dos dados e arbitragem.
 
@@ -145,10 +179,10 @@ data/raw  ──►  scripts/run_inference.py  ──►  outputs/runs/<run_id>/
 
 | Pasta | Conteúdo | No git? |
 |---|---|---|
-| `data/` | MCR-Bench baixado (`data/raw/MCR-Bench/`) | Não |
-| `outputs/` | Saídas das rodadas de inferência, probes e avaliações | Não |
+| `data/` | MCR-Bench, quando fica dentro do projeto (no Apuana, `data/MCR-Bench/`) | Não |
+| `outputs/` | Saídas das rodadas (`outputs/runs/<rodada>/`) e notebooks executados no cluster (`outputs/notebooks/`) | Não |
 | `splits/` | Listas de itens de treino, validação e teste | Sim, para todos usarem a mesma divisão |
-| `notebooks/` | Exploração e análises pontuais | Sim |
+| `notebooks/` | `reproduction.ipynb`, a reprodução do artigo base, com as saídas da rodada em 4 bits | Sim |
 | `reports/` | Tabelas e figuras finais do relatório | Sim |
 
 Hoje os módulos de `src/lwim/`, os scripts e os testes só têm docstrings descrevendo o que farão. O formato detalhado dos arquivos de `outputs/` está em [docs/plano-experimentos.md](docs/plano-experimentos.md).
@@ -157,24 +191,56 @@ Hoje os módulos de `src/lwim/`, os scripts e os testes só têm docstrings desc
 
 - [x] Documentação inicial e estrutura do repositório (2026-09-29)
 - [x] Inspeção do formato real do MCR-Bench ([docs/dados-mcr-bench.md](docs/dados-mcr-bench.md))
-- [ ] Ambiente local e no Apuana
-- [ ] Download dos áudios e validação
-- [ ] Reprodução da linha de base (semana 1)
-- [ ] Probes e controles (semana 2)
-- [ ] Arbitragem e VocalSound (semana 3)
-- [ ] Intervalos de confiança, figuras e relatório (semana 4)
+- [x] Ambiente local (2026-09-30) e no Apuana (2026-10-15)
+- [x] Download dos áudios e validação (checagens da seção 2 do notebook)
+- [x] Reprodução do artigo base em 4 bits (2026-10-11) e em bf16 (2026-10-16) ([docs/resultados-reproducao.md](docs/resultados-reproducao.md))
+- [ ] Escolha do formato de benchmark (pendência P13, [docs/comparacao-benchmarks.md](docs/comparacao-benchmarks.md))
+- [ ] Probes e controles
+- [ ] Arbitragem e VocalSound
+- [ ] Intervalos de confiança, figuras e relatório
 
-Os módulos em `src/lwim/` ainda só têm docstrings descrevendo o papel de cada um.
+## Uso
 
-## Uso (previsto)
+### Reprodução do artigo base
+
+Os dados vêm do zip do MCR-Bench no Google Drive (link e estrutura em [docs/dados-mcr-bench.md](docs/dados-mcr-bench.md)). O notebook procura os dados em `~/Datasets/MCR-Bench/MCR-Bench`; para outra pasta, defina `MCR_BENCH_ROOT`.
+
+Na máquina local, em 4 bits (GPU de 12 GB):
 
 ```bash
-uv sync --extra local --extra dev      # ambiente local com 4 bits
+uv sync --extra local
+uv pip install ipykernel          # o kernel do notebook; não está no uv.lock
+```
+
+O `uv sync` remove o que não está no lock, então repita a segunda linha depois de cada sync. Depois abra `notebooks/reproduction.ipynb` com o kernel do `.venv` e rode as células em ordem. A configuração fica na seção 1.2 (`PRECISION`, `LIMIT` e as demais). Comece com `LIMIT = 20` para testar; com `LIMIT = None`, o notebook inteiro leva cerca de 3,5 horas numa RTX 5070. A rodada pode ser interrompida e retomada.
+
+No Apuana, em bf16, com a VPN do CIn ligada. Os scripts supõem um alias `apuana` no `~/.ssh/config`; para outro nome, defina `APUANA_HOST`.
+
+```bash
+bash cluster/apuana/push.sh                         # local: código e dados para o cluster
+ssh apuana                                          # nó de login
+cd ~/listen-when-it-matters
+bash cluster/apuana/setup_env.sh                    # uma vez: ambiente e modelo
+sbatch cluster/apuana/run_reproduction.sbatch       # submete o notebook inteiro
+exit
+bash cluster/apuana/pull_results.sh                 # local: traz outputs/ de volta
+```
+
+Por padrão o job pede uma GPU de 40 GB ou mais (A100, L40S ou RTX PRO 6000). O modelo em bf16 também cabe numa RTX 3090 (24 GB), que foi a GPU da rodada de 2026-10-16. Para aceitá-la:
+
+```bash
+MIN_VRAM_GB=20 sbatch --exclude=cluster-node6 cluster/apuana/run_reproduction.sbatch
+```
+
+### Método (previsto)
+
+```bash
+uv sync --extra local --extra dev
 uv run python scripts/download_mcr_bench.py
 uv run python scripts/run_inference.py --config configs/local.yaml --round R0 --limit 20
 ```
 
-Os scripts ainda não estão implementados.
+Os módulos de `src/lwim/`, os scripts e os testes ainda só têm docstrings descrevendo o papel de cada um.
 
 ## Referências principais
 
