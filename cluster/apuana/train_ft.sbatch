@@ -22,7 +22,8 @@
 #     MODE=full GPUS=2 RUN=full_lr1e-5 TRAIN_ARGS="..." \
 #         sbatch -p short-complex --gres=gpu:2 --cpus-per-task=16 --mem=200G cluster/apuana/train_ft.sbatch
 # Evaluate the result after it ends (eval_ft.sbatch), queued now:
-#     ADAPTER=outputs/ft/<RUN> TAG=<RUN> ROUND=DEV sbatch --dependency=afterok:<job id> cluster/apuana/eval_ft.sbatch
+#     ADAPTER=outputs/ft/<RUN>/final TAG=<RUN> ROUND=DEV sbatch --dependency=afterok:<job id> cluster/apuana/eval_ft.sbatch
+#     (MODE=full: CHECKPOINT=outputs/ft/<RUN>/final instead of ADAPTER)
 #
 # Knobs (environment variables):
 #     MODE=lora|full          required
@@ -32,11 +33,21 @@
 #     TRAIN_ARGS="..."        the other train_ft.py flags: --lr --rank --alpha --epochs
 #                             --batch-size --grad-accum --max-steps --seed
 #     MIN_VRAM_GB=75          abort if the GPU we got is smaller
-#     TIME_BUDGET_MIN=<int>   override the training budget computed from the job's time
-# The job passes --mode, --data, --out and --time-budget-min itself; TRAIN_ARGS must not.
-# --time-budget-min is the time left in the job, measured just before the launch, minus
-# 10 minutes for writing the weights: train_ft.py stops by itself before Slurm kills it.
-# TODO: verificar whether train_ft.py resumes from its last LoRA checkpoint on resubmission.
+#     TIME_BUDGET_MIN=<int>   override the budget computed from the job's time left (wall minutes
+#                             for train_ft.py, its 10-minute save margin included)
+# The job passes --mode, --data, --out, --time-budget-min and --resume itself; TRAIN_ARGS
+# must not.
+# --time-budget-min is the time left in the job, measured just before the launch, with no
+# margin taken here: train_ft.py keeps the last 10 minutes of it for writing the final
+# weights (TimeBudgetCallback, margin_s=600, the only save margin), so it stops by itself
+# before Slurm kills it.
+#
+# Output: train_ft.py writes the final weights to outputs/ft/<RUN>/final (the LoRA adapter,
+# or the whole model in bf16); eval_ft.sbatch takes that folder as ADAPTER or CHECKPOINT.
+# Resubmission: with MODE=lora and a checkpoint-*/ already in outputs/ft/<RUN>, the job
+# passes --resume and train_ft.py continues from that checkpoint (submit with the same RUN
+# and TRAIN_ARGS). MODE=full keeps no checkpoints, so a folder with an unfinished full run
+# is refused; so is a folder that already has final/ (that run is finished).
 
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
@@ -51,7 +62,6 @@ RUN="${RUN:-${MODE}_${SLURM_JOB_ID:-local}}"
 FT_VERSION="${FT_VERSION:-v1}"
 TRAIN_ARGS="${TRAIN_ARGS:-}"
 MIN_VRAM_GB="${MIN_VRAM_GB:-75}"
-SAVE_MARGIN_MIN=10
 DATA_DIR="data/ft/$FT_VERSION"
 OUT_DIR="outputs/ft/$RUN"
 VENV="${VENV:-$SLURM_SUBMIT_DIR/.venv}"
@@ -69,15 +79,36 @@ if [[ ! "$GPUS" =~ ^[12]$ ]]; then
     exit 1
 fi
 read -r -a EXTRA_ARGS <<< "$TRAIN_ARGS"
-for arg in "${EXTRA_ARGS[@]}"; do
+# ${arr[@]+"${arr[@]}"}: an empty array under set -u is an error in bash before 4.4.
+for arg in ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}; do
     case "$arg" in
-        --mode|--mode=*|--data|--data=*|--out|--out=*|--time-budget-min|--time-budget-min=*)
+        --mode|--mode=*|--data|--data=*|--out|--out=*|--time-budget-min|--time-budget-min=*|--resume)
             echo "ERROR: TRAIN_ARGS sets $arg, which this job passes itself (MODE, FT_VERSION, RUN)."
             exit 1 ;;
     esac
 done
 if [[ ! -f "$DATA_DIR/train.jsonl" ]]; then
     echo "ERROR: $DATA_DIR/train.jsonl not found. Build it locally and run cluster/apuana/push.sh"
+    exit 1
+fi
+# Resubmission of the same RUN: LoRA resumes from its checkpoint, anything else is refused
+# here, before the model is loaded (train_ft.py would refuse it too).
+RESUME=()
+if [[ -d "$OUT_DIR/final" ]]; then
+    echo "ERROR: $OUT_DIR/final exists: run $RUN is finished. Choose another RUN."
+    exit 1
+fi
+if compgen -G "$OUT_DIR/checkpoint-*/" >/dev/null; then
+    if [[ "$MODE" != "lora" ]]; then
+        echo "ERROR: $OUT_DIR has checkpoints, but only MODE=lora resumes. Choose another RUN."
+        exit 1
+    fi
+    RESUME=(--resume)
+    echo "resuming from $(ls -d "$OUT_DIR"/checkpoint-*/ | sort -V | tail -1)"
+elif [[ -f "$OUT_DIR/train_log.jsonl" ]]; then
+    echo "ERROR: $OUT_DIR/train_log.jsonl exists but there is no checkpoint to resume from"
+    echo "       (MODE=full, or LoRA stopped before its first --save-steps). Choose another RUN"
+    echo "       or move that folder away."
     exit 1
 fi
 MEM_MB="${SLURM_MEM_PER_NODE:-}"
@@ -185,7 +216,8 @@ else
         echo "ERROR: could not read the job's time left. Set TIME_BUDGET_MIN."
         exit 1
     fi
-    BUDGET_MIN=$(( LEFT_MIN - SAVE_MARGIN_MIN ))
+    # No margin here: train_ft.py keeps the last 10 minutes for writing the weights.
+    BUDGET_MIN="$LEFT_MIN"
 fi
 if [[ ! "$BUDGET_MIN" =~ ^[1-9][0-9]*$ ]]; then
     echo "ERROR: training budget '${BUDGET_MIN}' minutes (from $BUDGET_SOURCE); ask for a longer --time."
@@ -193,10 +225,11 @@ if [[ ! "$BUDGET_MIN" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 echo "mode $MODE | GPUs $GPUS (min VRAM ${VRAM_GB} GB) | data $DATA_DIR | out $OUT_DIR"
-echo "budget ${BUDGET_MIN} min ($BUDGET_SOURCE) | OMP_NUM_THREADS=$OMP_NUM_THREADS | HF_HOME=$HF_HOME"
+echo "budget ${BUDGET_MIN} min incl. 10 min to save ($BUDGET_SOURCE) | OMP_NUM_THREADS=$OMP_NUM_THREADS | HF_HOME=$HF_HOME"
 
 # --- training -----------------------------------------------------------------------
-ARGS=(--mode "$MODE" --data "$DATA_DIR" --out "$OUT_DIR" --time-budget-min "$BUDGET_MIN" "${EXTRA_ARGS[@]}")
+ARGS=(--mode "$MODE" --data "$DATA_DIR" --out "$OUT_DIR" --time-budget-min "$BUDGET_MIN")
+ARGS+=(${RESUME[@]+"${RESUME[@]}"} ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"})
 if [[ "$GPUS" -gt 1 ]]; then
     CMD=(torchrun --standalone --nproc_per_node="$GPUS" scripts/train_ft.py "${ARGS[@]}")
 else

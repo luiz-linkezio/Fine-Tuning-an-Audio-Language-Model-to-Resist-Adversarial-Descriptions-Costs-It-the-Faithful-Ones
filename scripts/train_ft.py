@@ -13,8 +13,10 @@ Modes (see `lwim.ft.train_setup`):
           activation checkpointing, rank 0 loads the weights; no checkpoints. Rank 0 writes the
           gathered weights in bf16.
 
-The time budget counts from the start of the script; training stops when less than 10 minutes
-are left (or on SIGUSR1) and the final weights are written all the same.
+The time budget (--time-budget-min) is the wall time from the start of the script, and the save
+margin is taken out of it here and only here: training stops when less than `SAVE_MARGIN_S`
+(10 minutes, for writing the full bf16 weights) is left, or on SIGUSR1, and the final weights
+are written all the same. `cluster/apuana/train_ft.sbatch` passes the job's time left as is.
 
 Usage:
     python scripts/train_ft.py --mode lora --data data/ft/v1 --out outputs/ft/lora_r16 \
@@ -64,6 +66,7 @@ START_UNIX = time.time()
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FSDP_LAYERS = ["Qwen2DecoderLayer", "Qwen2AudioEncoderLayer"]
 PRECISIONS = ("bf16", "4bit")
+SAVE_MARGIN_S = 600  # the only save margin; the sbatch passes the job's whole time left
 
 
 def parse_args(argv=None):
@@ -79,7 +82,10 @@ def parse_args(argv=None):
     parser.add_argument("--grad-accum", type=int, default=1)
     parser.add_argument("--max-steps", type=int, default=-1, help="overrides --epochs when > 0")
     parser.add_argument(
-        "--time-budget-min", type=int, default=None, help="wall time from the start of the script"
+        "--time-budget-min",
+        type=int,
+        default=None,
+        help="wall time from the start of the script, including the 10-minute save margin",
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
@@ -289,7 +295,7 @@ def main(argv=None, model=None, processor=None):
     deadline = math.inf
     if args.time_budget_min is not None:
         deadline = START_UNIX + 60 * args.time_budget_min
-    time_budget = TimeBudgetCallback(deadline_unix=deadline)
+    time_budget = TimeBudgetCallback(deadline_unix=deadline, margin_s=SAVE_MARGIN_S)
     time_budget.install_signal()
     trainer = AnswerOnlyTrainer(
         model=model,
