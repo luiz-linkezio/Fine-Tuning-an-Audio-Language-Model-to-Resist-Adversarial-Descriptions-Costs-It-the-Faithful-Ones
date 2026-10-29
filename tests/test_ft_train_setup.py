@@ -330,11 +330,26 @@ def test_lora_stopped_by_budget_resumes_and_finishes(processor, tmp_path):
     assert end == {"step": 1, "max_steps": 3, "stopped_early": True}
     assert (out / "checkpoint-1" / "trainer_state.json").exists()
 
+    # Resuming with other training arguments is refused before anything moves.
+    with pytest.raises(ValueError, match="lr: saved 0.001, now 0.01"):
+        train_ft.main(
+            [*argv, "--lr", "1e-2", "--time-budget-min", "60", "--resume"],
+            model=model,
+            processor=processor,
+        )
+    assert (out / "final" / "train_end.json").exists()
+
+    # A checkpoint the job was killed while writing (no trainer_state.json) is set aside, and
+    # training resumes from the last complete one.
+    (out / "checkpoint-2").mkdir()
+    (out / "checkpoint-2" / "adapter_model.safetensors").write_bytes(b"half")
     model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
     train_ft.main([*argv, "--time-budget-min", "60", "--resume"], model=model, processor=processor)
     end = json.loads((out / "final" / "train_end.json").read_text())
     assert end == {"step": 3, "max_steps": 3, "stopped_early": False}
     assert (out / "final.partial-1" / "adapter_model.safetensors").exists()
+    assert not (out / "checkpoint-2").exists()
+    assert (out / "incomplete-checkpoint-2" / "adapter_model.safetensors").exists()
     losses = [entry["step"] for entry in read_log(out) if "loss" in entry]
     assert losses == [1, 2, 3]
     ends = [entry for entry in read_log(out) if entry.get("event") == "end"]
@@ -343,6 +358,81 @@ def test_lora_stopped_by_budget_resumes_and_finishes(processor, tmp_path):
     # finished: a further --resume is refused
     with pytest.raises(FileExistsError, match="finished"):
         train_ft.main([*argv, "--resume"], model=model, processor=processor)
+
+
+def make_checkpoint(out, step, complete=True):
+    folder = out / f"checkpoint-{step}"
+    folder.mkdir(parents=True)
+    if complete:
+        (folder / "trainer_state.json").write_text("{}")
+    return folder
+
+
+def test_last_complete_checkpoint_skips_half_written_ones(tmp_path):
+    assert train_ft.last_complete_checkpoint(tmp_path) is None
+    make_checkpoint(tmp_path, 500)
+    make_checkpoint(tmp_path, 1000)
+    make_checkpoint(tmp_path, 1500, complete=False)  # killed while saving
+    (tmp_path / "checkpoint-2000").write_text("not a folder")
+    assert train_ft.last_complete_checkpoint(tmp_path) == tmp_path / "checkpoint-1000"
+
+
+def resume_argv(data, out, *extra):
+    return ["--mode", "lora", "--data", str(data), "--out", str(out), *extra]
+
+
+def test_final_without_train_end_is_unfinished(tmp_path):
+    """final/ without train_end.json was cut short while it was written: not a finished run."""
+    out = tmp_path / "out"
+    (out / "final").mkdir(parents=True)
+    (out / "final" / "adapter_config.json").write_text("{}")
+    args = train_ft.parse_args(resume_argv(tmp_path / "data", out))
+    with pytest.raises(FileExistsError, match="no train_end.json.*--resume"):
+        train_ft.set_aside_partial_final(out / "final", args)
+
+    args = train_ft.parse_args(resume_argv(tmp_path / "data", out, "--resume"))
+    make_checkpoint(out, 7, complete=False)
+    with pytest.raises(FileExistsError, match="no complete checkpoint"):
+        train_ft.set_aside_partial_final(out / "final", args)
+    make_checkpoint(out, 5)
+    train_ft.set_aside_partial_final(out / "final", args)
+    assert not (out / "final").exists()
+    (moved,) = out.glob("final.partial-*")
+    assert (moved / "adapter_config.json").exists()
+
+
+def test_resume_refuses_other_training_arguments(tmp_path):
+    data, out = tmp_path / "data", tmp_path / "out"
+    first = train_ft.parse_args(
+        resume_argv(data, out, "--lr", "1e-4", "--rank", "16", "--alpha", "32")
+    )
+    out.mkdir()
+    saved = {
+        key: str(value) if isinstance(value, Path) else value for key, value in vars(first).items()
+    }
+    (out / "train_args.json").write_text(json.dumps(saved))
+
+    # Same arguments, other run-time knobs (budget, workers): accepted.
+    same = resume_argv(data, out, "--lr", "1e-4", "--rank", "16", "--alpha", "32", "--resume")
+    train_ft.check_resume_args(train_ft.parse_args([*same, "--time-budget-min", "30"]))
+    for flag, value, key in [
+        ("--lr", "2e-4", "lr"),
+        ("--rank", "8", "rank"),
+        ("--alpha", "16", "alpha"),
+        ("--epochs", "2", "epochs"),
+        ("--batch-size", "4", "batch_size"),
+        ("--grad-accum", "2", "grad_accum"),
+        ("--max-steps", "10", "max_steps"),
+        ("--seed", "1", "seed"),
+        ("--data", str(tmp_path / "other"), "data"),
+    ]:
+        args = train_ft.parse_args([*same, flag, value])
+        with pytest.raises(ValueError, match=f"{key}: saved"):
+            train_ft.check_resume_args(args)
+
+    (out / "train_args.json").unlink()
+    with pytest.raises(FileNotFoundError, match="train_args.json"):
+        train_ft.check_resume_args(train_ft.parse_args(same))
 
 
 def test_jsonl_log_records_peak_host_memory(tmp_path):

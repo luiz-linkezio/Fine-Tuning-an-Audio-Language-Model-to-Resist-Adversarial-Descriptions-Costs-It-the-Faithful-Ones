@@ -7,11 +7,15 @@ folder) and writes to `<out>/`:
     final/            the LoRA adapter (with the projector), or the whole model in bf16, and
                       train_end.json (step, max_steps, stopped_early).
 
-A run is finished when final/ exists and train_end.json does not say stopped_early. A LoRA run
-its time budget stopped has final/ (the weights so far) and checkpoint-<step>/; run it again
-with --resume and the same arguments: final/ moves to final.partial-<step>/ and training
-continues from the checkpoint to the planned steps or epochs. The full mode keeps no
-checkpoints and cannot resume.
+A run is finished when final/ holds train_end.json and it does not say stopped_early; a final/
+without train_end.json was cut short while it was written and is unfinished. A LoRA run its
+time budget stopped has final/ (the weights so far) and checkpoint-<step>/; run it again with
+--resume and the same arguments: final/ moves to final.partial-<step>/ and training continues
+from the last complete checkpoint (one with trainer_state.json, which the Trainer writes last)
+to the planned steps or epochs. Checkpoints without it were cut short too: they move to
+incomplete-checkpoint-<step>/, out of the Trainer's sight. --resume refuses training arguments
+that differ from the saved train_args.json (`RESUME_KEYS`). The full mode keeps no checkpoints
+and cannot resume.
 
 Modes (see `lwim.ft.train_setup`):
     lora  one process (one GPU); checkpoints every --save-steps and at a time-budget stop,
@@ -41,6 +45,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import time
 import warnings
@@ -246,30 +251,112 @@ def save_final(trainer, mode, final_dir):
 
 
 TRAIN_END = "train_end.json"
+TRAIN_ARGS = "train_args.json"
+TRAINER_STATE = "trainer_state.json"  # the last file the Trainer writes into a checkpoint
+CHECKPOINT_NAME = re.compile(r"checkpoint-(\d+)")
+# The arguments a resumed run must share with the run it continues.
+RESUME_KEYS = (
+    "mode",
+    "precision",
+    "data",
+    "lr",
+    "rank",
+    "alpha",
+    "epochs",
+    "batch_size",
+    "grad_accum",
+    "max_steps",
+    "seed",
+)
+
+
+def checkpoint_folders(out):
+    """{step: folder} of the checkpoint-<step>/ folders in `out`, complete or not."""
+    folders = {}
+    for path in Path(out).glob("checkpoint-*"):
+        match = CHECKPOINT_NAME.fullmatch(path.name)
+        if match and path.is_dir():
+            folders[int(match.group(1))] = path
+    return folders
+
+
+def last_complete_checkpoint(out):
+    """The checkpoint with the highest step that holds trainer_state.json, or None."""
+    complete = [
+        (step, path)
+        for step, path in checkpoint_folders(out).items()
+        if (path / TRAINER_STATE).is_file()
+    ]
+    return max(complete)[1] if complete else None
+
+
+def set_aside_incomplete_checkpoints(out):
+    """Moves checkpoint-<step>/ folders without trainer_state.json to incomplete-checkpoint-<step>/.
+
+    Left in place, the Trainer would take the newest of them as the checkpoint to resume from,
+    and its rotation (save_total_limit=1) could keep it and delete the complete one.
+    """
+    for path in checkpoint_folders(out).values():
+        if (path / TRAINER_STATE).is_file():
+            continue
+        target = path.with_name(f"incomplete-{path.name}")
+        if target.exists():
+            target = path.with_name(f"incomplete-{path.name}-{int(START_UNIX)}")
+        print(f"{path} has no {TRAINER_STATE} (cut short while saving): moved to {target.name}")
+        path.rename(target)
+
+
+def check_resume_args(args):
+    """Raises `ValueError` when the arguments of `RESUME_KEYS` differ from the saved
+    train_args.json, and `FileNotFoundError` when there is none to compare with."""
+    saved_path = args.out / TRAIN_ARGS
+    if not saved_path.exists():
+        raise FileNotFoundError(f"--resume: {saved_path} not found, nothing to compare with")
+    saved = json.loads(saved_path.read_text())
+    differences = []
+    for key in RESUME_KEYS:
+        old, new = saved.get(key), getattr(args, key)
+        if key == "data":
+            same = old is not None and Path(old).resolve() == Path(new).resolve()
+            new = str(new)
+        else:
+            same = old == new
+        if not same:
+            differences.append(f"{key}: saved {old!r}, now {new!r}")
+    if differences:
+        raise ValueError(
+            f"--resume with training arguments that differ from {saved_path}:\n    "
+            + "\n    ".join(differences)
+            + "\nresubmit with the original arguments, or choose another --out"
+        )
 
 
 def set_aside_partial_final(final_dir, args):
-    """Before resuming a LoRA run that its time budget stopped, move its `final/` to
-    `final.partial-<step>/`. Raises `FileExistsError` when the run is finished (`final/`
-    without `stopped_early`), or when it was stopped early but there is no --resume or no
-    checkpoint to resume from."""
-    from transformers.trainer_utils import get_last_checkpoint
+    """Before resuming an unfinished LoRA run, move its `final/` to `final.partial-<step>/`.
 
+    Unfinished: train_end.json says stopped_early (the time budget stopped it), or there is no
+    train_end.json (the job was killed while writing final/). Raises `FileExistsError` when
+    the run is finished, or when it is unfinished but there is no --resume or no complete
+    checkpoint to resume from.
+    """
     end_path = final_dir / TRAIN_END
-    end = json.loads(end_path.read_text()) if end_path.exists() else {}
-    if not end.get("stopped_early"):
-        raise FileExistsError(f"{final_dir} exists: this run is finished")
+    if end_path.exists():
+        end = json.loads(end_path.read_text())
+        if not end.get("stopped_early"):
+            raise FileExistsError(f"{final_dir} exists: this run is finished")
+        state, label = f"holds a run its time budget stopped at step {end['step']}", end["step"]
+    else:
+        state, label = f"has no {TRAIN_END} (cut short while it was written)", "unknown"
     if not args.resume:
         raise FileExistsError(
-            f"{final_dir} holds a run its time budget stopped at step {end['step']}: "
-            "pass --resume to continue it, or choose another --out"
+            f"{final_dir} {state}: pass --resume to continue it, or choose another --out"
         )
-    if get_last_checkpoint(str(args.out)) is None:
-        raise FileExistsError(f"{final_dir} was stopped early, but {args.out} has no checkpoint")
+    if last_complete_checkpoint(args.out) is None:
+        raise FileExistsError(f"{final_dir} {state}, but {args.out} has no complete checkpoint")
     if is_main_process():
-        target = args.out / f"final.partial-{end['step']}"
+        target = args.out / f"final.partial-{label}"
         if target.exists():
-            target = args.out / f"final.partial-{end['step']}-{int(START_UNIX)}"
+            target = args.out / f"final.partial-{label}-{int(START_UNIX)}"
         final_dir.rename(target)
 
 
@@ -280,10 +367,19 @@ def main(argv=None, model=None, processor=None):
     use_fsdp = args.mode == "full" and world_size > 1
     log_path = args.out / "train_log.jsonl"
     final_dir = args.out / "final"
+    if args.resume:
+        check_resume_args(args)
     if final_dir.exists():
         set_aside_partial_final(final_dir, args)
     if log_path.exists() and not args.resume:
         raise FileExistsError(f"{log_path} exists: pass --resume or choose another --out")
+    resume_from = None
+    if args.resume:
+        resume_from = last_complete_checkpoint(args.out)
+        if resume_from is None:
+            raise FileNotFoundError(f"--resume: {args.out} has no complete checkpoint")
+        if is_main_process():
+            set_aside_incomplete_checkpoints(args.out)
     if use_fsdp:
         # Read by from_pretrained: only rank 0 loads the weights, the others get empty tensors.
         os.environ.setdefault("ACCELERATE_USE_FSDP", "true")
@@ -327,7 +423,7 @@ def main(argv=None, model=None, processor=None):
             },
             "start_unix": START_UNIX,
         }
-        name = "train_args.json" if not args.resume else f"train_args.resume-{int(START_UNIX)}.json"
+        name = TRAIN_ARGS if not args.resume else f"train_args.resume-{int(START_UNIX)}.json"
         (args.out / name).write_text(json.dumps(record, indent=2) + "\n")
 
     deadline = math.inf
@@ -345,7 +441,8 @@ def main(argv=None, model=None, processor=None):
         data_collator=AudioCollator(processor),
         callbacks=[time_budget, JsonlLogCallback(log_path)],
     )
-    trainer.train(resume_from_checkpoint=True if args.resume else None)
+    # An explicit folder: True would make the Trainer take the newest checkpoint-*, complete or not.
+    trainer.train(resume_from_checkpoint=str(resume_from) if resume_from else None)
     stopped_early = trainer.state.global_step < trainer.state.max_steps
     save_final(trainer, args.mode, final_dir)
     if trainer.is_world_process_zero():

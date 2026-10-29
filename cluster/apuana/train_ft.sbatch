@@ -48,10 +48,14 @@
 # writes final/ (weights so far, final/train_end.json with "stopped_early": true) and
 # checkpoint-<step>/. Submitted again, the job passes --resume: train_ft.py moves final/ to
 # final.partial-<step>/ and continues from the checkpoint to the planned steps or epochs.
-# A LoRA run killed without final/ resumes the same way from its last checkpoint. A run is
-# finished when final/ exists without stopped_early; it is refused. MODE=full keeps no
-# checkpoints and never resumes: a full run stopped by its budget keeps its partial final/,
-# and a folder with an unfinished full run is refused (choose another RUN).
+# A LoRA run killed without final/, or killed while writing it (final/ without
+# train_end.json), resumes the same way from its last checkpoint. Only complete checkpoints
+# count (checkpoint-<step>/trainer_state.json, the Trainer's last file); train_ft.py moves the
+# others to incomplete-checkpoint-<step>/. train_ft.py refuses a resubmission whose TRAIN_ARGS
+# change the training (lr, rank, alpha, epochs, batch size, grad accum, max steps, seed). A
+# run is finished when final/train_end.json exists without stopped_early; it is refused.
+# MODE=full keeps no checkpoints and never resumes: a full run stopped by its budget keeps its
+# partial final/, and a folder with an unfinished full run is refused (choose another RUN).
 
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
@@ -97,20 +101,41 @@ if [[ ! -f "$DATA_DIR/train.jsonl" ]]; then
 fi
 # Resubmission of the same RUN: LoRA resumes from its checkpoint, anything else is refused
 # here, before the model is loaded (train_ft.py would refuse it too).
+# The checkpoint-<step> folder with the highest step that holds trainer_state.json (the
+# Trainer writes it last, so a folder without it was cut short), or nothing.
+last_complete_checkpoint() {
+    local dir step best="" best_step=-1
+    for dir in "$1"/checkpoint-*/; do
+        [[ -f "${dir}trainer_state.json" ]] || continue
+        step="${dir%/}"
+        step="${step##*/checkpoint-}"
+        [[ "$step" =~ ^[0-9]+$ ]] || continue
+        if (( 10#$step > best_step )); then
+            best_step=$((10#$step))
+            best="${dir%/}"
+        fi
+    done
+    echo "$best"
+}
 RESUME=()
+LAST_CHECKPOINT="$(last_complete_checkpoint "$OUT_DIR")"
 HAS_CHECKPOINT=0
-compgen -G "$OUT_DIR/checkpoint-*/" >/dev/null && HAS_CHECKPOINT=1
+[[ -n "$LAST_CHECKPOINT" ]] && HAS_CHECKPOINT=1
 if [[ -d "$OUT_DIR/final" ]]; then
-    if ! grep -Eq '"stopped_early": *true' "$OUT_DIR/final/train_end.json" 2>/dev/null; then
+    if [[ ! -f "$OUT_DIR/final/train_end.json" ]]; then
+        FINAL_STATE="was cut short while final/ was written (no final/train_end.json)"
+    elif grep -Eq '"stopped_early": *true' "$OUT_DIR/final/train_end.json"; then
+        FINAL_STATE="was stopped by its time budget: $(tr -d '\n' < "$OUT_DIR/final/train_end.json")"
+    else
         echo "ERROR: $OUT_DIR/final exists: run $RUN is finished. Choose another RUN."
         exit 1
     fi
     if [[ "$MODE" != "lora" || "$HAS_CHECKPOINT" != "1" ]]; then
-        echo "ERROR: $OUT_DIR/final is a run its time budget stopped, but only MODE=lora with a"
+        echo "ERROR: run $RUN $FINAL_STATE, but only MODE=lora with a complete"
         echo "       checkpoint resumes (full mode keeps none). Choose another RUN."
         exit 1
     fi
-    echo "run $RUN was stopped by its time budget: $(tr -d '\n' < "$OUT_DIR/final/train_end.json")"
+    echo "run $RUN $FINAL_STATE"
 fi
 if [[ "$HAS_CHECKPOINT" == "1" ]]; then
     if [[ "$MODE" != "lora" ]]; then
@@ -118,9 +143,9 @@ if [[ "$HAS_CHECKPOINT" == "1" ]]; then
         exit 1
     fi
     RESUME=(--resume)
-    echo "resuming from $(ls -d "$OUT_DIR"/checkpoint-*/ | sort -V | tail -1)"
+    echo "resuming from $LAST_CHECKPOINT"
 elif [[ -f "$OUT_DIR/train_log.jsonl" ]]; then
-    echo "ERROR: $OUT_DIR/train_log.jsonl exists but there is no checkpoint to resume from"
+    echo "ERROR: $OUT_DIR/train_log.jsonl exists but there is no complete checkpoint to resume from"
     echo "       (MODE=full, or LoRA stopped before its first --save-steps). Choose another RUN"
     echo "       or move that folder away."
     exit 1
