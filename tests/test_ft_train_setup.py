@@ -163,6 +163,41 @@ def test_time_budget_stop_request(tmp_path):
     assert control.should_training_stop is True
 
 
+def test_time_budget_saves_a_checkpoint_when_asked(tmp_path):
+    """LoRA asks for a Trainer checkpoint at the step the budget stops, so the run resumes."""
+    args, state, control = callback_inputs(tmp_path)
+    TimeBudgetCallback(deadline_unix=time.time() - 1).on_step_end(args, state, control)
+    assert control.should_training_stop is True and not control.should_save
+    args, state, control = callback_inputs(tmp_path)
+    callback = TimeBudgetCallback(deadline_unix=time.time() - 1, save_on_stop=True)
+    callback.on_step_end(args, state, control)
+    assert control.should_training_stop is True and control.should_save is True
+    args, state, control = callback_inputs(tmp_path)
+    TimeBudgetCallback(deadline_unix=math.inf, save_on_stop=True).on_step_end(args, state, control)
+    assert not control.should_training_stop and not control.should_save
+
+
+def test_start_time_is_taken_before_the_heavy_imports():
+    """The budget counts from the start of the script, so import time counts against it."""
+    import ast
+
+    tree = ast.parse(SCRIPT.read_text())
+    start = next(
+        node.lineno
+        for node in tree.body
+        if isinstance(node, ast.Assign) and any(t.id == "START_UNIX" for t in node.targets)
+    )
+    heavy = ("torch", "transformers", "peft", "lwim")
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [node.module or ""]
+        if any(name.split(".")[0] in heavy for name in names):
+            assert node.lineno > start, (names, node.lineno, start)
+
+
 def write_dataset(folder, n_items=4):
     """A jsonl with the Task 5 columns and synthetic audio whose paths are relative to it."""
     (folder / "audio").mkdir(parents=True)
@@ -276,3 +311,35 @@ def test_two_step_smoke_both_modes(processor, tmp_path):
     assert reloaded_state.keys() == trained_state.keys()
     for key, value in trained_state.items():
         assert torch.equal(reloaded_state[key], value.to(torch.bfloat16)), key
+
+
+def test_lora_stopped_by_budget_resumes_and_finishes(processor, tmp_path):
+    """A budget stop writes final/ marked stopped_early and a checkpoint; --resume moves that
+    final/ aside and continues from the checkpoint to the planned steps."""
+    data = write_dataset(tmp_path / "data")
+    out = tmp_path / "out"
+    argv = [
+        "--mode", "lora", "--data", str(data), "--out", str(out),
+        "--lr", "1e-3", "--rank", "4", "--alpha", "8", "--batch-size", "2",
+        "--max-steps", "3", "--seed", "0", "--num-workers", "0", "--cpu",
+    ]  # fmt: skip
+    # a budget of 0 minutes is already past its save margin: stop after the first step
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    train_ft.main([*argv, "--time-budget-min", "0"], model=model, processor=processor)
+    end = json.loads((out / "final" / "train_end.json").read_text())
+    assert end == {"step": 1, "max_steps": 3, "stopped_early": True}
+    assert (out / "checkpoint-1" / "trainer_state.json").exists()
+
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    train_ft.main([*argv, "--time-budget-min", "60", "--resume"], model=model, processor=processor)
+    end = json.loads((out / "final" / "train_end.json").read_text())
+    assert end == {"step": 3, "max_steps": 3, "stopped_early": False}
+    assert (out / "final.partial-1" / "adapter_model.safetensors").exists()
+    losses = [entry["step"] for entry in read_log(out) if "loss" in entry]
+    assert losses == [1, 2, 3]
+    ends = [entry for entry in read_log(out) if entry.get("event") == "end"]
+    assert [entry["stopped_early"] for entry in ends] == [True, False]
+
+    # finished: a further --resume is refused
+    with pytest.raises(FileExistsError, match="finished"):
+        train_ft.main([*argv, "--resume"], model=model, processor=processor)

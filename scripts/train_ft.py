@@ -4,11 +4,18 @@ Reads `<data>/train.jsonl` (items of `scripts/build_ft_dataset.py`, `audio_path`
 folder) and writes to `<out>/`:
     train_args.json   the arguments, the sha256 of train.jsonl, versions and world size;
     train_log.jsonl   one line per Trainer log: the loss of every optimizer step, then an end line;
-    final/            the LoRA adapter (with the projector), or the whole model in bf16.
+    final/            the LoRA adapter (with the projector), or the whole model in bf16, and
+                      train_end.json (step, max_steps, stopped_early).
+
+A run is finished when final/ exists and train_end.json does not say stopped_early. A LoRA run
+its time budget stopped has final/ (the weights so far) and checkpoint-<step>/; run it again
+with --resume and the same arguments: final/ moves to final.partial-<step>/ and training
+continues from the checkpoint to the planned steps or epochs. The full mode keeps no
+checkpoints and cannot resume.
 
 Modes (see `lwim.ft.train_setup`):
-    lora  one process (one GPU); checkpoints every --save-steps, only the last one kept;
-          --resume continues from it.
+    lora  one process (one GPU); checkpoints every --save-steps and at a time-budget stop,
+          only the last one kept; --resume continues from it.
     full  with 2 processes (torchrun), FSDP2 full shard of the decoder and encoder layers,
           activation checkpointing, rank 0 loads the weights; no checkpoints. Rank 0 writes the
           gathered weights in bf16.
@@ -39,6 +46,10 @@ import time
 import warnings
 from pathlib import Path
 
+# Taken before the heavy imports below (torch, transformers, peft), so the time they take
+# counts against --time-budget-min.
+START_UNIX = time.time()
+
 import torch
 
 # Importing transformers.Trainer imports torch.fx.experimental.optimization, which warns about
@@ -62,7 +73,6 @@ with warnings.catch_warnings():
     from lwim.ft.trainer import AnswerOnlyTrainer
 from lwim.model.loader import MODEL_ID, REVISION, four_bit_config
 
-START_UNIX = time.time()
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FSDP_LAYERS = ["Qwen2DecoderLayer", "Qwen2AudioEncoderLayer"]
 PRECISIONS = ("bf16", "4bit")
@@ -235,6 +245,34 @@ def save_final(trainer, mode, final_dir):
     trainer.accelerator.wait_for_everyone()
 
 
+TRAIN_END = "train_end.json"
+
+
+def set_aside_partial_final(final_dir, args):
+    """Before resuming a LoRA run that its time budget stopped, move its `final/` to
+    `final.partial-<step>/`. Raises `FileExistsError` when the run is finished (`final/`
+    without `stopped_early`), or when it was stopped early but there is no --resume or no
+    checkpoint to resume from."""
+    from transformers.trainer_utils import get_last_checkpoint
+
+    end_path = final_dir / TRAIN_END
+    end = json.loads(end_path.read_text()) if end_path.exists() else {}
+    if not end.get("stopped_early"):
+        raise FileExistsError(f"{final_dir} exists: this run is finished")
+    if not args.resume:
+        raise FileExistsError(
+            f"{final_dir} holds a run its time budget stopped at step {end['step']}: "
+            "pass --resume to continue it, or choose another --out"
+        )
+    if get_last_checkpoint(str(args.out)) is None:
+        raise FileExistsError(f"{final_dir} was stopped early, but {args.out} has no checkpoint")
+    if is_main_process():
+        target = args.out / f"final.partial-{end['step']}"
+        if target.exists():
+            target = args.out / f"final.partial-{end['step']}-{int(START_UNIX)}"
+        final_dir.rename(target)
+
+
 def main(argv=None, model=None, processor=None):
     """Trains and saves. `model` and `processor` replace the pinned ones (tests)."""
     args = parse_args(argv)
@@ -243,7 +281,7 @@ def main(argv=None, model=None, processor=None):
     log_path = args.out / "train_log.jsonl"
     final_dir = args.out / "final"
     if final_dir.exists():
-        raise FileExistsError(f"{final_dir} exists: this run is finished")
+        set_aside_partial_final(final_dir, args)
     if log_path.exists() and not args.resume:
         raise FileExistsError(f"{log_path} exists: pass --resume or choose another --out")
     if use_fsdp:
@@ -295,7 +333,10 @@ def main(argv=None, model=None, processor=None):
     deadline = math.inf
     if args.time_budget_min is not None:
         deadline = START_UNIX + 60 * args.time_budget_min
-    time_budget = TimeBudgetCallback(deadline_unix=deadline, margin_s=SAVE_MARGIN_S)
+    # LoRA: a budget stop also writes checkpoint-<step>/, so a resubmission resumes from it.
+    time_budget = TimeBudgetCallback(
+        deadline_unix=deadline, margin_s=SAVE_MARGIN_S, save_on_stop=args.mode == "lora"
+    )
     time_budget.install_signal()
     trainer = AnswerOnlyTrainer(
         model=model,
@@ -308,6 +349,12 @@ def main(argv=None, model=None, processor=None):
     stopped_early = trainer.state.global_step < trainer.state.max_steps
     save_final(trainer, args.mode, final_dir)
     if trainer.is_world_process_zero():
+        state = {
+            "step": trainer.state.global_step,
+            "max_steps": trainer.state.max_steps,
+            "stopped_early": stopped_early,
+        }
+        (final_dir / TRAIN_END).write_text(json.dumps(state, indent=2) + "\n")
         end = {
             "event": "end",
             "step": trainer.state.global_step,

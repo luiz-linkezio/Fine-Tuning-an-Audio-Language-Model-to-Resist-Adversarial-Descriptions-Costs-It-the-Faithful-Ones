@@ -120,11 +120,16 @@ class TimeBudgetCallback(TrainerCallback):
     `request_stop` (installed as the SIGUSR1 handler by `install_signal`) stops at the end of the
     current step as well. With several processes the decision is shared: if any process wants to
     stop, all stop at the same step, so none waits forever in a collective.
+
+    With `save_on_stop`, the stop also asks the Trainer for a checkpoint of that step
+    (`checkpoint-<step>/`, optimizer state included), which the Trainer writes before it leaves
+    the loop, so the run can resume from where the budget stopped it (LoRA).
     """
 
-    def __init__(self, deadline_unix, margin_s=600):
+    def __init__(self, deadline_unix, margin_s=600, save_on_stop=False):
         self.deadline_unix = deadline_unix
         self.margin_s = margin_s
+        self.save_on_stop = save_on_stop
         self.stop_requested = False
 
     def request_stop(self, *_):
@@ -147,6 +152,8 @@ class TimeBudgetCallback(TrainerCallback):
     def on_step_end(self, args, state, control, **kwargs):
         if self._should_stop():
             control.should_training_stop = True
+            if self.save_on_stop:
+                control.should_save = True
         return control
 
 

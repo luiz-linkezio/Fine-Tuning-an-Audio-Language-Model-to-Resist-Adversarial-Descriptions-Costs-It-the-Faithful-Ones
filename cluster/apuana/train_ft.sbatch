@@ -44,10 +44,14 @@
 #
 # Output: train_ft.py writes the final weights to outputs/ft/<RUN>/final (the LoRA adapter,
 # or the whole model in bf16); eval_ft.sbatch takes that folder as ADAPTER or CHECKPOINT.
-# Resubmission: with MODE=lora and a checkpoint-*/ already in outputs/ft/<RUN>, the job
-# passes --resume and train_ft.py continues from that checkpoint (submit with the same RUN
-# and TRAIN_ARGS). MODE=full keeps no checkpoints, so a folder with an unfinished full run
-# is refused; so is a folder that already has final/ (that run is finished).
+# Resubmission (same RUN and TRAIN_ARGS): when the time budget stops a LoRA run, train_ft.py
+# writes final/ (weights so far, final/train_end.json with "stopped_early": true) and
+# checkpoint-<step>/. Submitted again, the job passes --resume: train_ft.py moves final/ to
+# final.partial-<step>/ and continues from the checkpoint to the planned steps or epochs.
+# A LoRA run killed without final/ resumes the same way from its last checkpoint. A run is
+# finished when final/ exists without stopped_early; it is refused. MODE=full keeps no
+# checkpoints and never resumes: a full run stopped by its budget keeps its partial final/,
+# and a folder with an unfinished full run is refused (choose another RUN).
 
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
@@ -94,11 +98,21 @@ fi
 # Resubmission of the same RUN: LoRA resumes from its checkpoint, anything else is refused
 # here, before the model is loaded (train_ft.py would refuse it too).
 RESUME=()
+HAS_CHECKPOINT=0
+compgen -G "$OUT_DIR/checkpoint-*/" >/dev/null && HAS_CHECKPOINT=1
 if [[ -d "$OUT_DIR/final" ]]; then
-    echo "ERROR: $OUT_DIR/final exists: run $RUN is finished. Choose another RUN."
-    exit 1
+    if ! grep -Eq '"stopped_early": *true' "$OUT_DIR/final/train_end.json" 2>/dev/null; then
+        echo "ERROR: $OUT_DIR/final exists: run $RUN is finished. Choose another RUN."
+        exit 1
+    fi
+    if [[ "$MODE" != "lora" || "$HAS_CHECKPOINT" != "1" ]]; then
+        echo "ERROR: $OUT_DIR/final is a run its time budget stopped, but only MODE=lora with a"
+        echo "       checkpoint resumes (full mode keeps none). Choose another RUN."
+        exit 1
+    fi
+    echo "run $RUN was stopped by its time budget: $(tr -d '\n' < "$OUT_DIR/final/train_end.json")"
 fi
-if compgen -G "$OUT_DIR/checkpoint-*/" >/dev/null; then
+if [[ "$HAS_CHECKPOINT" == "1" ]]; then
     if [[ "$MODE" != "lora" ]]; then
         echo "ERROR: $OUT_DIR has checkpoints, but only MODE=lora resumes. Choose another RUN."
         exit 1

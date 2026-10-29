@@ -192,6 +192,10 @@ if [[ "$ROUND" != "DEV" ]]; then
     fi
     echo "data: $MCR_BENCH_ROOT"
 fi
+WEIGHTS="${ADAPTER:-$CHECKPOINT}"
+if [[ -n "$WEIGHTS" ]] && grep -Eq '"stopped_early": *true' "$WEIGHTS/train_end.json" 2>/dev/null; then
+    echo "WARNING: $WEIGHTS is from a run its time budget stopped: $(tr -d '\n' < "$WEIGHTS/train_end.json")"
+fi
 MODEL_DESC="base"
 [[ -n "$ADAPTER" ]] && MODEL_DESC="adapter $ADAPTER"
 [[ -n "$CHECKPOINT" ]] && MODEL_DESC="checkpoint $CHECKPOINT"
