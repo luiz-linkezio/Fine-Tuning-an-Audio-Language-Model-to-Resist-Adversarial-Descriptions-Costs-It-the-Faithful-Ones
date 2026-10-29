@@ -25,6 +25,7 @@ dependencies = [
     "pyyaml",
     "tqdm",
     "matplotlib",
+    "peft>=0.21.2",
 ]
 
 [project.optional-dependencies]
