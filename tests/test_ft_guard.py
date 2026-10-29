@@ -11,9 +11,11 @@ from lwim.ft.guard import (
     LeakError,
     assert_no_leak,
     filter_pool,
+    fingerprint_file,
     mcr_blocklist,
     near_duplicate,
     pcm_hash,
+    suspect_pairs,
 )
 
 SR = 16_000
@@ -253,22 +255,83 @@ def test_assert_no_leak_reports_description(block):
     allowed = allowed.assign(pcm_hash="h")
     texts = ["This is a fine training text.", "  more THAN one   guy speaks. "]
     with pytest.raises(LeakError) as error:
-        assert_no_leak(allowed, block, set(), texts)
+        assert_no_leak(allowed, block, set(), texts, near_pairs={})
     assert any("more THAN one" in leak for leak in error.value.leaks)
-    assert_no_leak(allowed, block, set(), texts[:1])
+    assert_no_leak(allowed, block, set(), texts[:1], near_pairs={})
 
 
 def test_assert_no_leak_reports_blocked_rows_and_hashes(block):
     pool = pd.concat([make_sources()["vocalsound"]], ignore_index=True)
     pool["pcm_hash"] = ["h1", "h2", "h3"]
     with pytest.raises(LeakError) as error:
-        assert_no_leak(pool, block, set(), [])
+        assert_no_leak(pool, block, set(), [], near_pairs={})
     assert sum("vocalsound_speaker" in leak for leak in error.value.leaks) == 2
     allowed, _ = filter_pool(pool, block)
     with pytest.raises(LeakError) as error:
-        assert_no_leak(allowed, block, {"h3"}, [])
+        assert_no_leak(allowed, block, {"h3"}, [], near_pairs={})
     assert error.value.leaks == ["audio hash of an MCR-Bench wav: vocalsound f0001_0_cough.wav"]
-    assert_no_leak(allowed, block, {"h1"}, [])
+    assert_no_leak(allowed, block, {"h1"}, [], near_pairs={})
+
+
+def textured_noise(rng, seconds=3):
+    return 0.3 * rng.standard_normal(seconds * SR) * np.repeat(rng.random(seconds * 10), SR // 10)
+
+
+def test_assert_no_leak_rechecks_near_duplicates(block, tmp_path):
+    """A clip that is the same audio as an MCR-Bench wav up to a shift and light noise has
+    another PCM hash; if it reaches the final pool, the final gate still raises."""
+    rng = np.random.default_rng(3)
+    mcr_audio = textured_noise(rng)
+    copy = np.concatenate([np.zeros(800), mcr_audio])[: len(mcr_audio)]
+    copy = copy + 0.003 * rng.standard_normal(len(copy))
+    mcr_wav = write_signal(tmp_path / "mcr.wav", mcr_audio, SR)
+    copy_wav = write_signal(tmp_path / "copy.wav", copy, SR)
+    other_wav = write_signal(tmp_path / "other.wav", textured_noise(rng), SR)
+    assert pcm_hash(copy_wav) != pcm_hash(mcr_wav)
+
+    allowed, _ = filter_pool(make_sources()["vocalsound"], block)
+    (clip_id,) = allowed["clip_id"]
+    leaking = allowed.assign(audio_path=copy_wav, pcm_hash="h")
+    clean = allowed.assign(audio_path=other_wav, pcm_hash="h")
+    pairs = {("VSC", copy_wav, mcr_wav): 1.0, ("VSC", other_wav, mcr_wav): 1.0}
+    with pytest.raises(LeakError) as error:
+        assert_no_leak(leaking, block, set(), [], near_pairs=pairs)
+    (leak,) = error.value.leaks
+    assert leak.startswith("near duplicate of MCR-Bench wav mcr.wav") and clip_id in leak
+    # cached fingerprints are used; pairs of clips outside the pool are not compared
+    prints = {path: fingerprint_file(path) for path in (mcr_wav, other_wav)}
+    assert_no_leak(clean, block, set(), [], near_pairs=pairs, fingerprints=prints)
+
+
+def test_suspect_pairs_by_length_and_meld_dialogue():
+    mcr = pd.DataFrame(
+        {
+            "task": ["VSC", "VSC", "SER"],
+            "audio": ["m.wav", "n.wav", "dia7_utt0.wav"],
+            "audio_path": ["/mcr/m.wav", "/mcr/n.wav", "/mcr/dia7_utt0.wav"],
+        }
+    )
+    pool = pd.DataFrame(
+        [
+            {**vocalsound_row("f0002_0_cough.wav"), "audio_path": "/s/a.wav"},
+            {**vocalsound_row("f0003_0_cough.wav"), "audio_path": "/s/b.wav"},
+            {**meld_row("test", 7, 3, 1, 1, 0.0, 1.0), "audio_path": "/s/c.wav"},
+            {**meld_row("train", 7, 3, 1, 1, 0.0, 1.0), "audio_path": "/s/d.wav"},
+        ]
+    )
+    lengths = {
+        "/mcr/m.wav": 16_000,
+        "/mcr/n.wav": 40_000,
+        "/mcr/dia7_utt0.wav": 1,
+        "/s/a.wav": 16_100,
+        "/s/b.wav": 20_000,
+        "/s/c.wav": 99_999,
+        "/s/d.wav": 99_999,
+    }
+    assert suspect_pairs(pool, mcr, lengths, tolerance=320) == {
+        ("VSC", "/s/a.wav", "/mcr/m.wav"): 0.1,
+        ("SER", "/s/c.wav", "/mcr/dia7_utt0.wav"): 1.0,
+    }
 
 
 def test_item_descriptions_are_aqa_and_irrelevant_only(block):

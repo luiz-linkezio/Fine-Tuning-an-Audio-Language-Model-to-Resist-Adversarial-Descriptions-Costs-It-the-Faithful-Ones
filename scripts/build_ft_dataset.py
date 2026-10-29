@@ -25,7 +25,9 @@ The guard:
   (reason `mcr_audio`);
 - calibration: the same hash and fingerprint distance on the known copies (each MCR-Bench wav
   against the blocked source file of the same name), to show that layer B finds copies;
-- `assert_no_leak` on the final allowed pool.
+- the final gate (`LayerB.final_gate`, `assert_no_leak`) on the final pool: the id layer, the
+  PCM hash and the near-duplicate search again (suspect pairs recomputed on that pool). Any
+  hit raises `LeakError`.
 
 `--check-only` exits with status 1 when the final allowed pool leaks; the build raises
 `LeakError` before writing anything.
@@ -46,6 +48,7 @@ import sys
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 import librosa
@@ -56,18 +59,17 @@ import soundfile as sf
 from lwim.data.mcr_bench import SAMPLING_RATE, default_root, load_items
 from lwim.ft import sources as ft_sources
 from lwim.ft.guard import (
-    MELD_BLOCKED_SPLITS,
-    MELD_NAME,
     NEAR_DUPLICATE_THRESHOLD,
     LeakError,
     assert_no_leak,
     decode_trimmed,
     filter_pool,
-    fingerprint,
     fingerprint_distance,
+    fingerprint_file,
     hash_pcm,
     leaked_descriptions,
     mcr_blocklist,
+    suspect_pairs,
 )
 from lwim.ft.items import COLUMNS, MCR_FORMAT_SHARE, MIX, SPLITS, make_items
 from lwim.ft.text_bank import load_text_bank, validate_text_bank
@@ -104,10 +106,6 @@ def source_pool(sources):
 def _hash_entry(path):
     pcm = decode_trimmed(path)
     return hash_pcm(pcm), len(pcm)
-
-
-def _fingerprint_entry(path):
-    return fingerprint(decode_trimmed(path).astype(np.float32) / 32768.0)
 
 
 SINGLE_THREAD_ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
@@ -226,41 +224,37 @@ def known_copies(items, sources):
     return sorted(set(pairs))
 
 
-def duration_suspects(allowed, mcr, lengths, tolerance):
-    """(task, allowed clip path, MCR wav) pairs of the same task whose trimmed lengths differ by
-    at most `tolerance` samples."""
-    pairs = []
-    for task, group in allowed.drop_duplicates("audio_path").groupby("task"):
-        mcr_paths = sorted(set(mcr.loc[mcr["task"] == task, "audio_path"]), key=lengths.get)
-        mcr_lengths = np.array([lengths[path] for path in mcr_paths])
-        for path in group["audio_path"]:
-            length = lengths[path]
-            low = np.searchsorted(mcr_lengths, length - tolerance, side="left")
-            high = np.searchsorted(mcr_lengths, length + tolerance, side="right")
-            pairs.extend((task, path, mcr_path) for mcr_path in mcr_paths[low:high])
-    return pairs
+@dataclass
+class LayerB:
+    """What layer B computed, kept for the final gate: the PCM hash of every source path, the
+    MCR-Bench hashes, the trimmed lengths, the fingerprints already computed, the MCR-Bench
+    items and the length tolerance (samples) of the suspect pairs."""
 
+    hashes: dict
+    mcr_hashes: set
+    lengths: dict
+    fingerprints: dict
+    mcr: pd.DataFrame
+    tolerance: int
 
-def meld_dialogue_suspects(allowed, items):
-    """(task, allowed clip path, MCR wav) pairs of a MELD test or dev utterance and the MCR-Bench
-    wavs of the same dialogue number: MELD reuses one audio file for neighbour utterances."""
-    ser = items[items["task"] == "SER"]
-    by_dialogue = {}
-    for name, path in zip(ser["audio"], ser["audio_path"]):
-        by_dialogue.setdefault(int(MELD_NAME.match(Path(name).name)["dialogue"]), set()).add(path)
-    meld = allowed[(allowed["source"] == "meld") & allowed["split"].isin(MELD_BLOCKED_SPLITS)]
-    return [
-        ("SER", path, mcr_path)
-        for path, dialogue in zip(meld["audio_path"], meld["dialogue"].astype(int))
-        for mcr_path in sorted(by_dialogue.get(dialogue, ()))
-    ]
+    def final_gate(self, pool, block, texts):
+        """`assert_no_leak` on a final pool: the id layer, the PCM hash and the near-duplicate
+        search again (the suspect pairs of `suspect_pairs`, recomputed on this pool), and the
+        texts. Raises `LeakError` on any hit."""
+        assert_no_leak(
+            pool.assign(pcm_hash=pool["audio_path"].map(self.hashes)),
+            block,
+            self.mcr_hashes,
+            texts,
+            near_pairs=suspect_pairs(pool, self.mcr, self.lengths, self.tolerance),
+            fingerprints=self.fingerprints,
+        )
 
 
 def content_scan(items, sources, allowed, removed, workers, suspect_seconds):
     """Layer B on the clips that passed layer A, plus calibration on the known copies.
 
-    Returns (content clips as (source, clip_id), report, PCM hash of every source path,
-    MCR-Bench hashes).
+    Returns (content clips as (source, clip_id), report, `LayerB` cache for the final gate).
     """
     started = time.monotonic()
     mcr_paths = sorted(set(items["audio_path"]))
@@ -275,17 +269,10 @@ def content_scan(items, sources, allowed, removed, workers, suspect_seconds):
 
     allowed_hits, removed_hits = hash_hits(allowed), hash_hits(removed)
     lengths = {path: entry[1] for path, entry in hashed.items()}
-    # trimmed copies line up, so a short shift is enough for same-length pairs
-    shifts = {
-        pair: 0.1
-        for pair in duration_suspects(
-            allowed, items, lengths, tolerance=int(suspect_seconds * SAMPLING_RATE)
-        )
-    }
-    shifts.update({pair: 1.0 for pair in meld_dialogue_suspects(allowed, items)})
+    shifts = suspect_pairs(allowed, items, lengths, tolerance=int(suspect_seconds * SAMPLING_RATE))
     copies = known_copies(items, sources)
     needed = sorted({path for _, a, b in [*shifts, *copies] for path in (a, b)})
-    prints = run_parallel(_fingerprint_entry, needed, workers)
+    prints = run_parallel(fingerprint_file, needed, workers)
     log(f"fingerprinted {len(prints)} files", started)
 
     distances = {
@@ -334,20 +321,28 @@ def content_scan(items, sources, allowed, removed, workers, suspect_seconds):
         "content_clips_removed": len(content_clips),
         "calibration_known_copies": calibration,
     }
-    return content_clips, report, {path: hashed[path][0] for path in source_paths}, mcr_hashes
+    cache = LayerB(
+        hashes={path: hashed[path][0] for path in source_paths},
+        mcr_hashes=mcr_hashes,
+        lengths=lengths,
+        fingerprints=prints,
+        mcr=items,
+        tolerance=int(suspect_seconds * SAMPLING_RATE),
+    )
+    return content_clips, report, cache
 
 
 def guard_pool(items, sources, workers, suspect_seconds):
     """Run layers A and B on the whole source pool.
 
     Returns (blocklist with its content clips, allowed rows, removed rows with `reason`,
-    report, PCM hash of every source path, MCR-Bench hashes).
+    report, `LayerB` cache for the final gate).
     """
     block = mcr_blocklist(items, sources)
     pool = source_pool(sources)
     allowed, removed = filter_pool(pool, block)
     report = {"id_layer": id_layer_report(items, sources, block, pool, allowed, removed)}
-    block.content_clips, report["content_layer"], hashes, mcr_hashes = content_scan(
+    block.content_clips, report["content_layer"], layer_b = content_scan(
         items, sources, allowed, removed, workers, suspect_seconds
     )
     allowed, removed = filter_pool(pool, block)
@@ -356,13 +351,13 @@ def guard_pool(items, sources, workers, suspect_seconds):
         "allowed_rows": counts(allowed, "source", "split"),
         "allowed_clips": counts(allowed.drop_duplicates("audio_path"), "source", "split"),
     }
-    return block, allowed, removed, report, hashes, mcr_hashes
+    return block, allowed, removed, report, layer_b
 
 
 def check_only(args):
     items = load_items(args.mcr_root)
     sources = load_sources(args.sources_root)
-    block, allowed, _, report, hashes, mcr_hashes = guard_pool(
+    block, allowed, _, report, layer_b = guard_pool(
         items, sources, args.workers, args.suspect_seconds
     )
     captions = ft_sources.load_audiocaps_captions(args.sources_root / "audiocaps")
@@ -372,9 +367,7 @@ def check_only(args):
         "audiocaps_captions_matching_mcr_descriptions": len(leaked_descriptions(captions, block)),
     }
     try:
-        assert_no_leak(
-            allowed.assign(pcm_hash=allowed["audio_path"].map(hashes)), block, mcr_hashes, []
-        )
+        layer_b.final_gate(allowed, block, [])
         report["leaks"] = []
     except LeakError as error:
         report["leaks"] = error.leaks
@@ -513,7 +506,7 @@ def build(args):
     started = time.monotonic()
     items_mcr = load_items(args.mcr_root)
     sources = load_sources(args.sources_root)
-    block, allowed, removed, guard_report, hashes, mcr_hashes = guard_pool(
+    block, allowed, removed, guard_report, layer_b = guard_pool(
         items_mcr, sources, args.workers, args.suspect_seconds
     )
     log("guard done", started)
@@ -528,13 +521,8 @@ def build(args):
     log(f"made {len(items)} items", started)
     used_keys = set(zip(items["source"], items["clip_id"]))
     used = allowed[[key in used_keys for key in zip(allowed["source"], allowed["clip_id"])]]
-    assert_no_leak(
-        used.assign(pcm_hash=used["audio_path"].map(hashes)),
-        block,
-        mcr_hashes,
-        items["text"].unique(),
-    )
-    log("assert_no_leak passed", started)
+    layer_b.final_gate(used, block, items["text"].unique())
+    log("final gate passed (ids, PCM hash, near duplicates, texts)", started)
     removed_rows = pd.concat(
         [removed.reindex(columns=REMOVED_COLUMNS), removed_captions], ignore_index=True
     )

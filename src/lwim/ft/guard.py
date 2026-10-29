@@ -17,7 +17,7 @@ Three layers (design, Section 5.3):
 
 import hashlib
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -240,30 +240,6 @@ def pcm_hash(path: str) -> str:
     return hash_pcm(decode_trimmed(path))
 
 
-def assert_no_leak(
-    pool: pd.DataFrame, block: Blocklist, mcr_hashes: set[str], texts: Iterable[str]
-) -> None:
-    """Raise `LeakError` if any pool row is blocked, if any pool audio has the PCM hash of an
-    MCR-Bench wav, or if any text holds an MCR-Bench item description.
-
-    Hashes are read from the column `pcm_hash` when the pool has one, else computed from
-    `audio_path`.
-    """
-    leaks = []
-    _, removed = filter_pool(pool, block)
-    for row in removed.drop_duplicates(["source", "clip_id"]).itertuples(index=False):
-        leaks.append(f"blocked by {row.reason}: {row.source} {row.clip_id}")
-    clips = pool.drop_duplicates("audio_path")
-    hashes = clips["pcm_hash"] if "pcm_hash" in clips else clips["audio_path"].map(pcm_hash)
-    for row, digest in zip(clips.itertuples(index=False), hashes):
-        if digest in mcr_hashes:
-            leaks.append(f"audio hash of an MCR-Bench wav: {row.source} {row.clip_id}")
-    for text in leaked_descriptions(texts, block):
-        leaks.append(f"MCR-Bench item description in a text: {text!r}")
-    if leaks:
-        raise LeakError(leaks)
-
-
 FINGERPRINT_HOP = 160  # 10 ms at 16 kHz
 
 
@@ -331,3 +307,109 @@ def near_duplicate(
     fingerprint bit error rate, at the best shift up to `max_shift_seconds`, is below
     `threshold`."""
     return fingerprint_distance(fingerprint(a), fingerprint(b), max_shift_seconds) < threshold
+
+
+def fingerprint_file(path: str) -> tuple[np.ndarray, np.ndarray]:
+    """`fingerprint` of the decoded audio of `path` (as `decode_trimmed` reads it)."""
+    return fingerprint(decode_trimmed(path).astype(np.float32) / 32768.0)
+
+
+SAME_LENGTH_SHIFT_SECONDS = 0.1  # trimmed copies line up, so a short shift is enough
+SAME_DIALOGUE_SHIFT_SECONDS = 1.0
+
+
+def duration_suspects(pool, mcr, lengths, tolerance):
+    """(task, pool clip path, MCR wav) pairs of the same task whose trimmed lengths (samples,
+    from `lengths`) differ by at most `tolerance` samples."""
+    pairs = []
+    for task, group in pool.drop_duplicates("audio_path").groupby("task"):
+        mcr_paths = sorted(set(mcr.loc[mcr["task"] == task, "audio_path"]), key=lengths.get)
+        mcr_lengths = np.array([lengths[path] for path in mcr_paths])
+        for path in group["audio_path"]:
+            length = lengths[path]
+            low = np.searchsorted(mcr_lengths, length - tolerance, side="left")
+            high = np.searchsorted(mcr_lengths, length + tolerance, side="right")
+            pairs.extend((task, path, mcr_path) for mcr_path in mcr_paths[low:high])
+    return pairs
+
+
+def meld_dialogue_suspects(pool, mcr):
+    """(task, pool clip path, MCR wav) pairs of a MELD test or dev utterance and the MCR-Bench
+    wavs of the same dialogue number: MELD reuses one audio file for neighbour utterances."""
+    ser = mcr[mcr["task"] == "SER"]
+    by_dialogue = {}
+    for name, path in zip(ser["audio"], ser["audio_path"]):
+        by_dialogue.setdefault(int(MELD_NAME.match(Path(name).name)["dialogue"]), set()).add(path)
+    meld = pool[(pool["source"] == "meld") & pool["split"].isin(MELD_BLOCKED_SPLITS)]
+    return [
+        ("SER", path, mcr_path)
+        for path, dialogue in zip(meld["audio_path"], meld["dialogue"].astype(int))
+        for mcr_path in sorted(by_dialogue.get(dialogue, ()))
+    ]
+
+
+def suspect_pairs(
+    pool: pd.DataFrame, mcr: pd.DataFrame, lengths: Mapping[str, int], tolerance: int
+) -> dict[tuple[str, str, str], float]:
+    """{(task, pool clip path, MCR wav): max shift in seconds} of the pairs the near-duplicate
+    check compares: same task and trimmed length within `tolerance` samples (shift
+    `SAME_LENGTH_SHIFT_SECONDS`), and every MELD test or dev utterance against the MCR-Bench
+    wavs of its dialogue number (shift `SAME_DIALOGUE_SHIFT_SECONDS`).
+
+    `mcr` has the columns `task`, `audio` and `audio_path` of `load_items`; `lengths` holds the
+    trimmed length of every pool and MCR path."""
+    pairs = dict.fromkeys(
+        duration_suspects(pool, mcr, lengths, tolerance), SAME_LENGTH_SHIFT_SECONDS
+    )
+    pairs.update(dict.fromkeys(meld_dialogue_suspects(pool, mcr), SAME_DIALOGUE_SHIFT_SECONDS))
+    return pairs
+
+
+def assert_no_leak(
+    pool: pd.DataFrame,
+    block: Blocklist,
+    mcr_hashes: set[str],
+    texts: Iterable[str],
+    *,
+    near_pairs: Mapping[tuple[str, str, str], float],
+    fingerprints: Mapping[str, tuple[np.ndarray, np.ndarray]] | None = None,
+) -> None:
+    """Raise `LeakError` if any pool row is blocked, if any pool audio has the PCM hash of an
+    MCR-Bench wav, if any pool audio is a near duplicate of an MCR-Bench wav, or if any text
+    holds an MCR-Bench item description.
+
+    Hashes are read from the column `pcm_hash` when the pool has one, else computed from
+    `audio_path`. `near_pairs` is the candidate restriction of `suspect_pairs`, keyed by
+    (task, clip path, MCR wav); the pairs whose clip is a pool audio are compared, and a
+    fingerprint distance below `NEAR_DUPLICATE_THRESHOLD` is a leak. It is required so the
+    final gate never skips layer B by accident. `fingerprints` caches fingerprints by path;
+    the missing ones are computed.
+    """
+    leaks = []
+    _, removed = filter_pool(pool, block)
+    for row in removed.drop_duplicates(["source", "clip_id"]).itertuples(index=False):
+        leaks.append(f"blocked by {row.reason}: {row.source} {row.clip_id}")
+    clips = pool.drop_duplicates("audio_path")
+    hashes = clips["pcm_hash"] if "pcm_hash" in clips else clips["audio_path"].map(pcm_hash)
+    for row, digest in zip(clips.itertuples(index=False), hashes):
+        if digest in mcr_hashes:
+            leaks.append(f"audio hash of an MCR-Bench wav: {row.source} {row.clip_id}")
+    clip_of = clips.set_index("audio_path")
+    prints = dict(fingerprints or {})
+    for (_, path, mcr_path), shift in sorted(near_pairs.items()):
+        if path not in clip_of.index:
+            continue
+        for key in (path, mcr_path):
+            if key not in prints:
+                prints[key] = fingerprint_file(key)
+        distance = fingerprint_distance(prints[path], prints[mcr_path], shift)
+        if distance < NEAR_DUPLICATE_THRESHOLD:
+            leaks.append(
+                f"near duplicate of MCR-Bench wav {Path(mcr_path).name} "
+                f"(distance {distance:.4f}): {clip_of.at[path, 'source']} "
+                f"{clip_of.at[path, 'clip_id']}"
+            )
+    for text in leaked_descriptions(texts, block):
+        leaks.append(f"MCR-Bench item description in a text: {text!r}")
+    if leaks:
+        raise LeakError(leaks)
