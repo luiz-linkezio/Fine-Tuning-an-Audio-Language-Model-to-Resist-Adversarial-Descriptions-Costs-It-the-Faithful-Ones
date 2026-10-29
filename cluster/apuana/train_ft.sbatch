@@ -1,0 +1,229 @@
+#!/bin/bash
+#SBATCH --job-name=lwim-train-ft
+#SBATCH --partition=short-simple          # half node, 2 days, priority 100
+#SBATCH --gres=gpu:1                      # LoRA; the full model needs --gres=gpu:2 (see below)
+#SBATCH --exclude=cluster-node[1-6,8]     # "top" tier: A100 80G (node7/9) or PRO 6000 96G (node10)
+#SBATCH --ntasks=1                        # one task; torchrun starts one process per GPU
+#SBATCH --cpus-per-task=8                 # audio decoding in the data loader; 16 with 2 GPUs
+#SBATCH --mem=60G                         # LoRA; full model: 62G in short-simple, 200G in short-complex
+#SBATCH --time=08:00:00                   # TODO: verificar after the LoRA pilot (Task 10, step 2)
+#SBATCH --signal=B:USR1@300               # tell this shell 5 minutes before --time
+#SBATCH --output=cluster/apuana/logs/%x-%j.out
+
+# Fine-tune Qwen2-Audio-7B-Instruct with scripts/train_ft.py, in bf16:
+#   MODE=lora  LoRA on the language model plus the projector, 1 GPU;
+#   MODE=full  the whole language model, FSDP2 over 2 GPUs (torchrun).
+# Submit from the project folder (after cluster/apuana/push.sh and setup_env.sh):
+#     MODE=lora RUN=lora_r16_lr1e-4 TRAIN_ARGS="--rank 16 --alpha 32 --lr 1e-4 --epochs 1 --batch-size 4" \
+#         sbatch cluster/apuana/train_ft.sbatch
+#     MODE=full GPUS=2 RUN=full_lr1e-5 TRAIN_ARGS="--lr 1e-5 --max-steps 1000 --batch-size 2" \
+#         sbatch --gres=gpu:2 --cpus-per-task=16 --mem=62G cluster/apuana/train_ft.sbatch
+#     # full model when the host needs more than 64 GB of RAM (QoS complex, 1 job per user):
+#     MODE=full GPUS=2 RUN=full_lr1e-5 TRAIN_ARGS="..." \
+#         sbatch -p short-complex --gres=gpu:2 --cpus-per-task=16 --mem=200G cluster/apuana/train_ft.sbatch
+# Evaluate the result after it ends (eval_ft.sbatch), queued now:
+#     ADAPTER=outputs/ft/<RUN> TAG=<RUN> ROUND=DEV sbatch --dependency=afterok:<job id> cluster/apuana/eval_ft.sbatch
+#
+# Knobs (environment variables):
+#     MODE=lora|full          required
+#     GPUS=1|2                processes; must match --gres=gpu:N (default 1)
+#     RUN=<name>              output folder outputs/ft/<RUN> (default <MODE>_<job id>)
+#     FT_VERSION=v1           dataset folder data/ft/<FT_VERSION> (pushed by push.sh)
+#     TRAIN_ARGS="..."        the other train_ft.py flags: --lr --rank --alpha --epochs
+#                             --batch-size --grad-accum --max-steps --seed
+#     MIN_VRAM_GB=75          abort if the GPU we got is smaller
+#     TIME_BUDGET_MIN=<int>   override the training budget computed from the job's time
+# The job passes --mode, --data, --out and --time-budget-min itself; TRAIN_ARGS must not.
+# --time-budget-min is the time left in the job, measured just before the launch, minus
+# 10 minutes for writing the weights: train_ft.py stops by itself before Slurm kills it.
+# TODO: verificar whether train_ft.py resumes from its last LoRA checkpoint on resubmission.
+
+set -euo pipefail
+cd "$SLURM_SUBMIT_DIR"
+
+NODE="${SLURMD_NODENAME:-$(hostname 2>/dev/null || echo unknown)}"
+echo "job ${SLURM_JOB_ID:-?} | node $NODE | partition ${SLURM_JOB_PARTITION:-?} | $(date '+%F %T')"
+[[ -f SOURCE.txt ]] && sed 's/^/source | /' SOURCE.txt
+
+MODE="${MODE:-}"
+GPUS="${GPUS:-1}"
+RUN="${RUN:-${MODE}_${SLURM_JOB_ID:-local}}"
+FT_VERSION="${FT_VERSION:-v1}"
+TRAIN_ARGS="${TRAIN_ARGS:-}"
+MIN_VRAM_GB="${MIN_VRAM_GB:-75}"
+SAVE_MARGIN_MIN=10
+DATA_DIR="data/ft/$FT_VERSION"
+OUT_DIR="outputs/ft/$RUN"
+VENV="${VENV:-$SLURM_SUBMIT_DIR/.venv}"
+export HF_HOME="${HF_HOME:-${SCRATCH:-$HOME/.cache}/huggingface}"
+export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
+export PYTHONUNBUFFERED=1
+
+# --- arguments ----------------------------------------------------------------------
+if [[ "$MODE" != "lora" && "$MODE" != "full" ]]; then
+    echo "ERROR: MODE must be lora or full (got '${MODE}')."
+    exit 1
+fi
+if [[ ! "$GPUS" =~ ^[12]$ ]]; then
+    echo "ERROR: GPUS must be 1 or 2 (got '${GPUS}'); QoS simple allows 2 GPUs per user."
+    exit 1
+fi
+read -r -a EXTRA_ARGS <<< "$TRAIN_ARGS"
+for arg in "${EXTRA_ARGS[@]}"; do
+    case "$arg" in
+        --mode|--mode=*|--data|--data=*|--out|--out=*|--time-budget-min|--time-budget-min=*)
+            echo "ERROR: TRAIN_ARGS sets $arg, which this job passes itself (MODE, FT_VERSION, RUN)."
+            exit 1 ;;
+    esac
+done
+if [[ ! -f "$DATA_DIR/train.jsonl" ]]; then
+    echo "ERROR: $DATA_DIR/train.jsonl not found. Build it locally and run cluster/apuana/push.sh"
+    exit 1
+fi
+MEM_MB="${SLURM_MEM_PER_NODE:-}"
+if [[ "$MODE" == "full" && "$MEM_MB" =~ ^[0-9]+$ && "$MEM_MB" -lt $((62 * 1024)) ]]; then
+    echo "WARNING: MODE=full with ${MEM_MB} MB of host RAM; submit with --mem=62G (short-simple)"
+    echo "         or -p short-complex --mem=200G."
+fi
+
+# --- environment and GPU guards -------------------------------------------------
+if [[ ! -f "$VENV/bin/activate" ]]; then
+    echo "ERROR: no environment at $VENV. On the login node: bash cluster/apuana/setup_env.sh"
+    exit 1
+fi
+# shellcheck disable=SC1091
+source "$VENV/bin/activate"
+command -v python >/dev/null 2>&1 || { echo "ERROR: python not on PATH (folder moved after uv sync?)"; exit 1; }
+python -c "import lwim, peft" 2>/dev/null || { echo "ERROR: lwim or peft not importable. Run cluster/apuana/setup_env.sh again"; exit 1; }
+if [[ "$GPUS" -gt 1 ]]; then
+    command -v torchrun >/dev/null 2>&1 || { echo "ERROR: torchrun not on PATH"; exit 1; }
+fi
+
+nvidia-smi --query-gpu=index,name,memory.total,driver_version --format=csv,noheader || echo "WARNING: nvidia-smi failed"
+if ! python -c "import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)"; then
+    echo "ERROR: torch cannot use the GPU (it would run on CPU)."
+    python -c "import torch; print('torch', torch.__version__, 'cuda', torch.version.cuda, 'archs', torch._C._cuda_getArchFlags() if torch.version.cuda else 'none')" || true
+    echo "       Blackwell GPUs (RTX PRO 6000) need a torch build for CUDA 12.8+."
+    exit 1
+fi
+VRAM_GB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null \
+          | sort -n | head -1 | awk '{print int($1/1024)}')
+if [[ "$VRAM_GB" =~ ^[0-9]+$ ]] && [[ "$VRAM_GB" -lt "$MIN_VRAM_GB" ]]; then
+    echo "ERROR: got a ${VRAM_GB} GB GPU, below MIN_VRAM_GB=${MIN_VRAM_GB}."
+    exit 1
+fi
+
+# GPUs actually allocated. String test, not arithmetic: under set -u a non-numeric
+# value would abort the script instead of falling back.
+ALLOCATED="${SLURM_GPUS_ON_NODE:-}"
+[[ -n "$ALLOCATED" ]] || ALLOCATED=$(nvidia-smi -L 2>/dev/null | grep -c '^GPU ') || ALLOCATED=0
+if [[ "$ALLOCATED" != "$GPUS" ]]; then
+    echo "ERROR: GPUS=$GPUS but the job has $ALLOCATED GPU(s). Submit with --gres=gpu:$GPUS."
+    exit 1
+fi
+# DDP across MIG slices of the same card is impossible (NCCL: Duplicate GPU detected).
+if [[ "$GPUS" -gt 1 ]]; then
+    PHYSICAL=$(nvidia-smi -L 2>/dev/null | grep -c '^GPU ') || PHYSICAL=0
+    if [[ "$PHYSICAL" =~ ^[0-9]+$ ]] && [[ "$PHYSICAL" -lt "$GPUS" ]]; then
+        echo "ERROR: $GPUS GPUs on $PHYSICAL physical card(s): MIG slices cannot do DDP."
+        exit 1
+    fi
+fi
+
+if ! python -c "
+from transformers import AutoConfig
+AutoConfig.from_pretrained('Qwen/Qwen2-Audio-7B-Instruct', revision='0a095220c30b7b31434169c3086508ef3ea5bf0a')
+" >/dev/null 2>&1; then
+    echo "ERROR: the model is not in HF_HOME=$HF_HOME. On the login node: bash cluster/apuana/setup_env.sh"
+    exit 1
+fi
+
+if [[ -z "${OMP_NUM_THREADS:-}" ]]; then
+    CPUS="${SLURM_CPUS_PER_TASK:-4}"
+    [[ "$CPUS" =~ ^[1-9][0-9]*$ ]] || CPUS=4
+    OMP_NUM_THREADS=$(( CPUS / GPUS )); [[ "$OMP_NUM_THREADS" -ge 1 ]] || OMP_NUM_THREADS=1
+    export OMP_NUM_THREADS
+fi
+
+# --- time budget --------------------------------------------------------------------
+# Whole minutes in a Slurm duration: [D-]HH:MM:SS, D-HH[:MM], HH:MM:SS, MM:SS or MM.
+# Prints nothing for anything else (UNLIMITED, INVALID, empty).
+slurm_minutes() {
+    local t="$1" days=0 h=0 m=0 s=0 parts=()
+    if [[ "$t" =~ ^([0-9]+)-(.+)$ ]]; then
+        days=$((10#${BASH_REMATCH[1]})); t="${BASH_REMATCH[2]}"
+    fi
+    [[ "$t" =~ ^[0-9]+(:[0-9]+){0,2}$ ]] || return 0
+    IFS=: read -r -a parts <<< "$t"
+    if [[ "${#parts[@]}" -eq 3 ]]; then
+        h=$((10#${parts[0]})); m=$((10#${parts[1]})); s=$((10#${parts[2]}))
+    elif [[ "$days" -gt 0 ]]; then             # D-HH or D-HH:MM
+        h=$((10#${parts[0]})); [[ "${#parts[@]}" -eq 2 ]] && m=$((10#${parts[1]}))
+    elif [[ "${#parts[@]}" -eq 2 ]]; then      # MM:SS
+        m=$((10#${parts[0]})); s=$((10#${parts[1]}))
+    else                                       # MM
+        m=$((10#${parts[0]}))
+    fi
+    echo $(( days * 1440 + h * 60 + m + s / 60 ))
+}
+
+if [[ -n "${TIME_BUDGET_MIN:-}" ]]; then
+    BUDGET_MIN="$TIME_BUDGET_MIN"
+    BUDGET_SOURCE="TIME_BUDGET_MIN"
+else
+    LEFT_MIN=""
+    # SLURM_JOB_END_TIME (unix time) exists in recent Slurm versions; TODO: verificar on Apuana.
+    if [[ "${SLURM_JOB_END_TIME:-}" =~ ^[0-9]+$ ]]; then
+        LEFT_MIN=$(( (SLURM_JOB_END_TIME - $(date +%s)) / 60 ))
+        BUDGET_SOURCE="SLURM_JOB_END_TIME"
+    fi
+    if [[ -z "$LEFT_MIN" && -n "${SLURM_JOB_ID:-}" ]]; then
+        LEFT_MIN=$(slurm_minutes "$(squeue -h -j "$SLURM_JOB_ID" -o %L 2>/dev/null | head -1 | tr -d ' ')")
+        BUDGET_SOURCE="squeue time left"
+    fi
+    if [[ -z "$LEFT_MIN" ]]; then
+        echo "ERROR: could not read the job's time left. Set TIME_BUDGET_MIN."
+        exit 1
+    fi
+    BUDGET_MIN=$(( LEFT_MIN - SAVE_MARGIN_MIN ))
+fi
+if [[ ! "$BUDGET_MIN" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: training budget '${BUDGET_MIN}' minutes (from $BUDGET_SOURCE); ask for a longer --time."
+    exit 1
+fi
+
+echo "mode $MODE | GPUs $GPUS (min VRAM ${VRAM_GB} GB) | data $DATA_DIR | out $OUT_DIR"
+echo "budget ${BUDGET_MIN} min ($BUDGET_SOURCE) | OMP_NUM_THREADS=$OMP_NUM_THREADS | HF_HOME=$HF_HOME"
+
+# --- training -----------------------------------------------------------------------
+ARGS=(--mode "$MODE" --data "$DATA_DIR" --out "$OUT_DIR" --time-budget-min "$BUDGET_MIN" "${EXTRA_ARGS[@]}")
+if [[ "$GPUS" -gt 1 ]]; then
+    CMD=(torchrun --standalone --nproc_per_node="$GPUS" scripts/train_ft.py "${ARGS[@]}")
+else
+    CMD=(python scripts/train_ft.py "${ARGS[@]}")
+fi
+echo "=== ${CMD[*]} | $(date '+%F %T')"
+
+# Run in the background so this shell can take USR1 (--signal=B:USR1@300) while the
+# training runs. The signal reaches only this shell, never python: the time budget is
+# what stops the training, and USR1 only leaves a mark in the log if it is still running.
+# shellcheck disable=SC2329  # invoked by the trap below
+on_usr1() {
+    echo "WARNING: USR1 at $(date '+%F %T'): 5 minutes left and training is still running."
+}
+trap on_usr1 USR1
+"${CMD[@]}" &
+CHILD=$!
+while true; do
+    status=0
+    wait "$CHILD" || status=$?
+    # wait returns >128 when a trapped signal interrupts it; keep waiting if the child lives.
+    if [[ "$status" -gt 128 ]] && kill -0 "$CHILD" 2>/dev/null; then
+        continue
+    fi
+    break
+done
+
+echo "training exit $status | $(date '+%F %T')"
+du -sh "$OUT_DIR" 2>/dev/null || true
+exit "$status"
