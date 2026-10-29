@@ -5,7 +5,8 @@
 # outputs/ is copied into the local outputs/: the rounds in outputs/runs/<run>/ (the
 # reproduction, R1/R3/R4, and the fine-tuning evaluations E1_bf16_<tag>/ and
 # DEV_bf16_<tag>/), outputs/notebooks/, and the fine-tuning runs in outputs/ft/<run>/
-# (LoRA adapters, the bf16 weights of the full model, train_args.json, train_log.jsonl).
+# (final/ with the LoRA adapter or the bf16 weights of the full model, the folder that
+# eval_ft.sbatch takes as ADAPTER or CHECKPOINT; train_args.json, train_log.jsonl).
 # Cluster run names carry the precision (repro_bf16_...), so the local 4-bit runs
 # (repro_4bit-audio-bf16_...) are never overwritten. Nothing is deleted on either side.
 #

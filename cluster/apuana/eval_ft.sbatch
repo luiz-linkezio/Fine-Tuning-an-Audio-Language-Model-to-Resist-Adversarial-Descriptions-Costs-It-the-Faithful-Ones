@@ -5,7 +5,7 @@
 #SBATCH --exclude=cluster-node[1-6,8]     # "top" tier; --exclude=cluster-node6 MIN_VRAM_GB=20 widens to any whole GPU
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8                 # audio decoding (librosa)
-#SBATCH --mem=48G                         # bf16 checkpoint (~16 GB) passes through host RAM
+#SBATCH --mem=32G                         # bf16 checkpoint (~16 GB) passes through host RAM; QoS simple caps 64 GB per user, so 2 evals fit
 #SBATCH --time=12:00:00                   # TODO: verificar; E1 is 3,000 x 4 calls with generation
 #SBATCH --output=cluster/apuana/logs/%x-%j.out
 
@@ -15,23 +15,29 @@
 #     ROUND=DEV TAG=base sbatch cluster/apuana/eval_ft.sbatch
 #     ROUND=E1 TAG=base sbatch cluster/apuana/eval_ft.sbatch
 #     # a LoRA adapter and the full model, compared with the base model
-#     ROUND=DEV ADAPTER=outputs/ft/lora_r16 TAG=lora_r16 BASELINE_TAG=base sbatch cluster/apuana/eval_ft.sbatch
-#     ROUND=E1 CHECKPOINT=outputs/ft/full_lr1e-5 TAG=full BASELINE_TAG=base EXCLUDE_SER_SUSPECT=1 \
+#     ROUND=DEV ADAPTER=outputs/ft/lora_r16/final TAG=lora_r16 BASELINE_TAG=base sbatch cluster/apuana/eval_ft.sbatch
+#     ROUND=E1 CHECKPOINT=outputs/ft/full_lr1e-5/final TAG=full BASELINE_TAG=base EXCLUDE_SER_SUSPECT=1 \
 #         sbatch cluster/apuana/eval_ft.sbatch
 #     # smoke test: 5 items per task
 #     ROUND=E1 TAG=smoke LIMIT=5 sbatch --time=00:30:00 cluster/apuana/eval_ft.sbatch
 #
 # Knobs (environment variables):
 #     ROUND=DEV|E1|R3|R4      required (R1 needs --reference; use run_method.sbatch)
-#     ADAPTER=<dir>           LoRA adapter folder (outputs/ft/<run>), or
-#     CHECKPOINT=<dir>        full fine-tuned model folder; not both. Either one needs TAG
+#     ADAPTER=<dir>           LoRA adapter folder written by train_ft.py (outputs/ft/<run>/final), or
+#     CHECKPOINT=<dir>        full fine-tuned model folder (outputs/ft/<run>/final); not both.
+#                             Either one needs TAG. The checkpoint-*/ folders are Trainer state.
 #     TAG=<name>              run folder outputs/runs/<ROUND>_bf16_<TAG>
 #     ITEMS="a.jsonl b.jsonl" DEV only: one run per file, tagged <TAG>_<file stem>
 #                             (default: the three dev_*.jsonl of data/ft/<FT_VERSION>)
 #     FT_VERSION=v1           dataset folder for the default ITEMS
-#     LIMIT=5                 first N items per task (smoke test; without TAG the run is *_n5)
-#     BASELINE_TAG=<name>     evaluate.py --baseline outputs/runs/<ROUND>_bf16_<BASELINE_TAG>[_<file stem>]
-#     EXCLUDE_SER_SUSPECT=1   evaluate.py --exclude-ser-suspect
+#     LIMIT=5                 first N items per task (smoke test). Without TAG the run is *_n5;
+#                             DEV tags get the suffix _n5 too (<TAG>_<file stem>_n5), so a
+#                             smoke run never shares the folder of a full run
+#     BASELINE_TAG=<name>     evaluate.py --baseline outputs/runs/<ROUND>_bf16_<BASELINE_TAG>[_<file stem>][_n<LIMIT>]
+#     EXCLUDE_SER_SUSPECT=1   also evaluate.py --exclude-ser-suspect, after the run with all
+#                             items (metrics_no_ser_suspect.*; not DEV: only MCR-Bench SER
+#                             items can be suspect). Needs the MELD test and dev CSVs in
+#                             MELD_CSV_DIR (default data/meld_csv, pushed by push.sh)
 #     EVALUATE=0|1            run evaluate.py (default 1 for DEV and E1, 0 for R3 and R4)
 #     MIN_VRAM_GB=40          abort if the GPU we got is smaller
 #
@@ -54,6 +60,7 @@ ITEMS="${ITEMS:-}"
 LIMIT="${LIMIT:-}"
 BASELINE_TAG="${BASELINE_TAG:-}"
 EXCLUDE_SER_SUSPECT="${EXCLUDE_SER_SUSPECT:-0}"
+export MELD_CSV_DIR="${MELD_CSV_DIR:-$SLURM_SUBMIT_DIR/data/meld_csv}"
 MIN_VRAM_GB="${MIN_VRAM_GB:-40}"
 RUNS_DIR="outputs/runs"
 VENV="${VENV:-$SLURM_SUBMIT_DIR/.venv}"
@@ -78,18 +85,33 @@ if [[ -n "$ADAPTER$CHECKPOINT" && -z "$TAG" ]]; then
 fi
 if [[ -n "$ADAPTER" && ! -f "$ADAPTER/adapter_config.json" ]]; then
     echo "ERROR: $ADAPTER/adapter_config.json not found."
+    [[ -f "$ADAPTER/final/adapter_config.json" ]] && echo "       train_ft.py writes the adapter to final/: ADAPTER=$ADAPTER/final"
     exit 1
 fi
 if [[ -n "$CHECKPOINT" && ! -f "$CHECKPOINT/config.json" ]]; then
     echo "ERROR: $CHECKPOINT/config.json not found."
+    [[ -f "$CHECKPOINT/final/config.json" ]] && echo "       train_ft.py writes the model to final/: CHECKPOINT=$CHECKPOINT/final"
     exit 1
+fi
+if [[ "$EXCLUDE_SER_SUSPECT" == "1" ]]; then
+    if [[ "$ROUND" == "DEV" ]]; then
+        echo "ERROR: EXCLUDE_SER_SUSPECT only applies to MCR-Bench rounds; DEV has no suspect items."
+        exit 1
+    fi
+    for split in test dev; do
+        [[ -f "$MELD_CSV_DIR/${split}_sent_emo.csv" ]] || {
+            echo "ERROR: $MELD_CSV_DIR/${split}_sent_emo.csv not found (push.sh copies it to data/meld_csv)."
+            exit 1
+        }
+    done
 fi
 if [[ -n "$LIMIT" && ! "$LIMIT" =~ ^[1-9][0-9]*$ ]]; then
     echo "ERROR: LIMIT must be a positive integer (got '${LIMIT}')."
     exit 1
 fi
 
-# Folder name written by run_inference.py: <round>_<precision>_<tag>, or _n<limit> without a tag.
+# Folder name written by run_inference.py (run_folder_name): <round>_<precision>_<tag>, or
+# <round>_<precision>_n<limit> without a tag, or <round>_<precision> with neither.
 run_name() {
     local tag="$1" suffix
     suffix="${tag:-${LIMIT:+n$LIMIT}}"
@@ -103,9 +125,12 @@ if [[ "$ROUND" == "DEV" ]]; then
         ITEMS="data/ft/$FT_VERSION/dev_seen.jsonl data/ft/$FT_VERSION/dev_heldout.jsonl data/ft/$FT_VERSION/dev_mcr_format.jsonl"
     fi
     read -r -a ITEM_FILES <<< "$ITEMS"
+    [[ "${#ITEM_FILES[@]}" -gt 0 ]] || { echo "ERROR: ITEMS is empty."; exit 1; }
     for file in "${ITEM_FILES[@]}"; do
         [[ -f "$file" ]] || { echo "ERROR: $file not found (push it with cluster/apuana/push.sh)"; exit 1; }
-        stem="$(basename "$file" .jsonl)"
+        # The tag always holds the file stem, so run_inference.py would ignore LIMIT in the
+        # folder name: add it here.
+        stem="$(basename "$file" .jsonl)${LIMIT:+_n$LIMIT}"
         PLAN+=("$file|${TAG:+${TAG}_}$stem|${BASELINE_TAG:+${BASELINE_TAG}_$stem}")
     done
 else
@@ -192,8 +217,13 @@ for entry in "${PLAN[@]}"; do
     fi
     # The MCR-Bench split file only cuts MCR items (E1); our DEV items are not in it.
     [[ "$ROUND" != "DEV" ]] && EVAL_ARGS+=(--splits splits/mcr_bench.json)
-    [[ "$EXCLUDE_SER_SUSPECT" == "1" ]] && EVAL_ARGS+=(--exclude-ser-suspect)
     echo "=== evaluate ${EVAL_ARGS[*]} | $(date '+%F %T')"
     python scripts/evaluate.py "${EVAL_ARGS[@]}"
+    # Both numbers are reported (design, Section 8): all items (metrics.*) and without the
+    # suspect SER items (metrics_no_ser_suspect.*).
+    if [[ "$EXCLUDE_SER_SUSPECT" == "1" ]]; then
+        echo "=== evaluate ${EVAL_ARGS[*]} --exclude-ser-suspect | $(date '+%F %T')"
+        python scripts/evaluate.py "${EVAL_ARGS[@]}" --exclude-ser-suspect
+    fi
 done
 echo "done | $(date '+%F %T')"

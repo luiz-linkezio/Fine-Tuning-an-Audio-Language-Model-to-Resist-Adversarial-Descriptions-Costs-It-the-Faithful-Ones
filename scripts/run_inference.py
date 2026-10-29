@@ -17,7 +17,7 @@ Usage:
     python scripts/run_inference.py --round R1 --precision 4bit-audio-bf16 --limit 5 \
         --reference outputs/runs/repro_4bit-audio-bf16_greedy_base
     # fine-tuned models on MCR-Bench, and the base model on one of our validation files
-    python scripts/run_inference.py --round E1 --precision bf16 --adapter outputs/ft/<run> \
+    python scripts/run_inference.py --round E1 --precision bf16 --adapter outputs/ft/<run>/final \
         --tag lora_r16
     python scripts/run_inference.py --round DEV --precision bf16 \
         --items data/ft/v1/dev_mcr_format.jsonl --tag base_dev_mcr_format
