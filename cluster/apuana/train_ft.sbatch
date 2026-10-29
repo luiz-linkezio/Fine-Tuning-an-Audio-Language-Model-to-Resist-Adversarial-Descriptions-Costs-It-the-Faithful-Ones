@@ -21,6 +21,8 @@
 #     # full model when the host needs more than 64 GB of RAM (QoS complex, 1 job per user):
 #     MODE=full GPUS=2 RUN=full_lr1e-5 TRAIN_ARGS="..." \
 #         sbatch -p short-complex --gres=gpu:2 --cpus-per-task=16 --mem=200G cluster/apuana/train_ft.sbatch
+# Before the first long MODE=full run: smoke_full_ft.sbatch (lr 0, 2 steps, then the checkpoint
+# gate), with the long run queued after it with --dependency=afterok (see that file's header).
 # Evaluate the result after it ends (eval_ft.sbatch), queued now:
 #     ADAPTER=outputs/ft/<RUN>/final TAG=<RUN> ROUND=DEV sbatch --dependency=afterok:<job id> cluster/apuana/eval_ft.sbatch
 #     (MODE=full: CHECKPOINT=outputs/ft/<RUN>/final instead of ADAPTER)
