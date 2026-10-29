@@ -13,6 +13,7 @@ small updates are not rounded away by bf16 weights.
 import json
 import math
 import os
+import resource
 import signal
 import time
 from pathlib import Path
@@ -167,6 +168,12 @@ class JsonlLogCallback(TrainerCallback):
         if not state.is_world_process_zero or not logs:
             return
         entry = {"step": state.global_step, "epoch": state.epoch, "time": time.time()}
+        # peaks for sizing jobs: GPU memory of this process and host RAM (ru_maxrss is KiB)
+        if torch.cuda.is_available():
+            entry["peak_vram_gb"] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
+        entry["peak_host_rss_gb"] = round(
+            resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20, 2
+        )
         for key, value in logs.items():
             if isinstance(value, torch.Tensor):
                 value = value.item()

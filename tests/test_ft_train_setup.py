@@ -343,3 +343,16 @@ def test_lora_stopped_by_budget_resumes_and_finishes(processor, tmp_path):
     # finished: a further --resume is refused
     with pytest.raises(FileExistsError, match="finished"):
         train_ft.main([*argv, "--resume"], model=model, processor=processor)
+
+
+def test_jsonl_log_records_peak_host_memory(tmp_path):
+    from types import SimpleNamespace
+
+    from lwim.ft.train_setup import JsonlLogCallback
+
+    path = tmp_path / "log.jsonl"
+    state = SimpleNamespace(is_world_process_zero=True, global_step=3, epoch=0.1)
+    JsonlLogCallback(path).on_log(None, state, None, logs={"loss": 1.5})
+    entry = json.loads(path.read_text())
+    assert entry["loss"] == 1.5
+    assert entry["peak_host_rss_gb"] > 0
