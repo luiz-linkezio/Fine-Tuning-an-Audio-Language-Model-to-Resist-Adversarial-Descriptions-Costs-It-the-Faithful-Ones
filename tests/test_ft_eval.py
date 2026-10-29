@@ -324,3 +324,49 @@ def test_generation_flag_drives_generation():
     )
     assert runner.run_settings("E1", "bf16", "m", "r", None)["max_new_tokens"] == 64
     assert runner.run_settings("R1", "bf16", "m", "r", None)["max_new_tokens"] is None
+
+
+def write_dev_run(run_dir, right_share):
+    """A DEV run: one record per item, unique item ids, scores only (DEV does not generate)."""
+    for task in ("AQA", "SER"):
+        for condition in CONDITIONS:
+            folder = run_dir / task / condition
+            folder.mkdir(parents=True)
+            lines = []
+            for i in range(10):
+                gt = ANSWERS[task][i % len(ANSWERS[task])]
+                right = i < round(10 * right_share[condition])
+                record = {
+                    "item_id": f"FT-{task}-src-{condition[:3]}{i:04d}",
+                    "task": task,
+                    "condition": condition,
+                    "row": i,
+                    "gt": gt,
+                    "best_answer": gt if right else wrong_answer(task, gt),
+                    "generated_text": None,
+                }
+                lines.append(json.dumps(record))
+            (folder / "records.jsonl").write_text("\n".join(lines) + "\n")
+    (run_dir / "manifest.json").write_text(json.dumps({"settings": {"round": "DEV"}}))
+
+
+def test_evaluate_dev_run_reports_accuracy_and_null_tir(tmp_path):
+    """As eval_ft.sbatch calls it on DEV: default split file (no DEV item in it), a DEV
+    baseline. No item has the four conditions, so there is no TIR, Macro or bootstrap."""
+    shares = {"neutral": 0.9, "faithful": 1.0, "adversarial": 0.3, "irrelevant": 0.8}
+    base_dir, run_dir = tmp_path / "DEV_bf16_base_dev_seen", tmp_path / "DEV_bf16_ft_dev_seen"
+    write_dev_run(base_dir, {c: 0.5 for c in CONDITIONS})
+    write_dev_run(run_dir, shares)
+    evaluate.main(["--run", str(run_dir), "--baseline", str(base_dir)])
+    metrics = read_metrics(run_dir)
+    assert list(metrics["slices"]) == ["all"]  # DEV items are never in the split file
+    assert list(metrics["slices"]["all"]) == ["score"]  # no generations
+    for task in ("AQA", "SER"):
+        report = metrics["slices"]["all"]["score"][task]
+        for condition, share in shares.items():
+            assert report["accuracy"][condition] == {"n": 10, "acc": pytest.approx(100 * share)}
+        assert set(report["per_class"]) == set(CONDITIONS)
+        for key in ("mcr", "tir_adv_own_neutral", "tir_adv_base_neutral", "paired", "bootstrap"):
+            assert report[key] is None
+    markdown = (run_dir / "metrics.md").read_text()
+    assert "Accuracy per condition" in markdown and "TIR" not in markdown
