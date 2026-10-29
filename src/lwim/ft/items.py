@@ -412,9 +412,9 @@ def _item(
     }
 
 
-def _slot_plan(task, n_items, weights, rng):
+def _slot_plan(task, n_items, weights, rng, mix=MIX):
     """Text slots `(type, answers)`: one answer per item of the slot (two for a pair)."""
-    counts = apportion(n_items, MIX)
+    counts = apportion(n_items, mix)
     classes = list(weights)
     n_pairs = 0
     if task in CLASS_TASKS and len(classes) > 1:
@@ -454,12 +454,12 @@ def _flags(slots, side, rng):
     return flags
 
 
-def _side_items(task, side, units, n_items, bank, heldout, captions, weights, seed):
+def _side_items(task, side, units, n_items, bank, heldout, captions, weights, seed, mix=MIX):
     rng = _rng(seed, "items", task, side)
     weights = {c: w for c, w in weights.items() if any(u.label == c for u in units)}
     if n_items == 0 or not weights:
         return []
-    slots = _slot_plan(task, n_items, weights, rng)
+    slots = _slot_plan(task, n_items, weights, rng, mix)
     flags = _flags(slots, side, rng)
     cyclers = {c: _Cycler([u for u in units if u.label == c], rng) for c in weights}
     draw = _Drawer(task, bank, heldout, rng)
@@ -555,6 +555,7 @@ def make_items(
     *,
     captions=None,
     dev_share: float = DEV_SHARE,
+    mix: dict | None = None,
 ) -> pd.DataFrame:
     """The items of every task of `pool` (the guarded source rows), with `COLUMNS`.
 
@@ -568,6 +569,9 @@ def make_items(
     pool = pool.reset_index(drop=True)
     side_of_row = assign_dev(pool, seed, dev_share)
     side_of = dict(zip(zip(pool["source"], pool["clip_id"]), side_of_row))
+    mix = dict(MIX if mix is None else mix)
+    if set(mix) != set(MIX) or abs(sum(mix.values()) - 1.0) > 1e-9:
+        raise ValueError(f"mix needs the conditions {sorted(MIX)} and must sum to 1: {mix}")
     heldout = heldout_families(bank, seed)
     rows = []
     for task in sorted(pool["task"].unique()):
@@ -581,12 +585,12 @@ def make_items(
         total = min(per_task_cap, MAX_USES_PER_UNIT * len(units))
         n_dev = round(total * len(by_side["dev"]) / len(units))
         task_captions = _task_captions(captions or [], task)
-        if not task_captions and apportion(total, MIX)["irrelevant"]:
+        if not task_captions and apportion(total, mix)["irrelevant"]:
             raise ValueError(f"{task}: irrelevant items need captions that name no class")
         weights = _answer_weights(task, units)
         for side, n in (("train", total - n_dev), ("dev", n_dev)):
             rows += _side_items(
-                task, side, by_side[side], n, bank, heldout, task_captions, weights, seed
+                task, side, by_side[side], n, bank, heldout, task_captions, weights, seed, mix
             )
     items = pd.DataFrame(rows)
     order = list(range(len(items)))

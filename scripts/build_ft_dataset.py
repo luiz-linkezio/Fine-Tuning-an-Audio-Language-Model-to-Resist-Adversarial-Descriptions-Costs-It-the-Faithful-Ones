@@ -535,6 +535,12 @@ def git_commit():
     return head, bool(status.strip())
 
 
+def parse_mix(text):
+    """`faithful=0.45,adversarial=0.2,...` -> dict of condition shares."""
+    pairs = (part.split("=") for part in text.split(",") if part.strip())
+    return {name.strip(): float(value) for name, value in pairs}
+
+
 def build(args):
     started = time.monotonic()
     items_mcr = load_items(args.mcr_root)
@@ -552,7 +558,9 @@ def build(args):
         sys.exit(f"the text bank has {len(problems)} problem(s):\n{shown}")
     captions = ft_sources.load_audiocaps_captions(args.sources_root / "audiocaps")
     captions, removed_captions = filter_captions(list(captions), block)
-    items = make_items(allowed, bank, args.seed, args.per_task_cap, captions=captions)
+    items = make_items(
+        allowed, bank, args.seed, args.per_task_cap, captions=captions, mix=args.mix
+    )
     log(f"made {len(items)} items", started)
     used_keys = set(zip(items["source"], items["clip_id"]))
     used = allowed[[key in used_keys for key in zip(allowed["source"], allowed["clip_id"])]]
@@ -571,7 +579,7 @@ def build(args):
         "version": args.version,
         "seed": args.seed,
         "per_task_cap": args.per_task_cap,
-        "mix": MIX,
+        "mix": args.mix or MIX,
         "mcr_format_share": MCR_FORMAT_SHARE,
         "commit": commit,
         "worktree_dirty": dirty,
@@ -597,6 +605,12 @@ def main():
     parser.add_argument("--version", help="build data/ft/<version>/ (e.g. v1)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--per-task-cap", type=int, default=20_000)
+    parser.add_argument(
+        "--mix",
+        type=parse_mix,
+        default=None,
+        help="condition shares, e.g. faithful=0.45,adversarial=0.20,irrelevant=0.15,neutral=0.20",
+    )
     parser.add_argument("--out-root", type=Path, default=REPO / "data" / "ft")
     parser.add_argument("--text-bank", type=Path, default=REPO / "resources" / "ft" / "text_bank")
     parser.add_argument("--mcr-root", type=Path, default=default_root())

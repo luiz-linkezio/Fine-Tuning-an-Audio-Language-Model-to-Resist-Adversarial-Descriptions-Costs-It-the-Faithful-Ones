@@ -473,3 +473,27 @@ def test_write_clip_refuses_empty_audio(tmp_path):
     sf.write(source, np.zeros(0, dtype=np.int16), 16_000, subtype="PCM_16")
     with pytest.raises(ValueError, match="no samples"):
         build._write_clip((str(source), str(tmp_path / "out.flac")))
+
+
+def test_custom_mix_changes_conditions_but_not_dev_clips(pool, bank, items):
+    mix = {"faithful": 0.45, "adversarial": 0.20, "irrelevant": 0.15, "neutral": 0.20}
+    other = make_items(
+        pool, bank, seed=0, per_task_cap=900, captions=CAPTIONS, dev_share=DEV_SHARE, mix=mix
+    )
+    for task, group in other.groupby("task"):
+        share = group["condition"].value_counts(normalize=True)
+        for condition, target in mix.items():
+            assert abs(share[condition] - target) <= 0.02, (task, condition, share[condition])
+    # the train/dev assignment of clips does not depend on the mix
+    def clips(frame, dev):
+        part = frame[frame["split"].str.startswith("dev") == dev]
+        return set(zip(part["source"], part["clip_id"]))
+
+    assert clips(other, dev=True) <= clips(items, dev=True)
+    assert clips(other, dev=False).isdisjoint(clips(items, dev=True))
+
+
+def test_mix_must_sum_to_one(pool, bank):
+    with pytest.raises(ValueError, match="sum"):
+        make_items(pool, bank, seed=0, per_task_cap=90, captions=CAPTIONS,
+                   mix={"faithful": 0.5, "adversarial": 0.5, "irrelevant": 0.5, "neutral": 0.0})
