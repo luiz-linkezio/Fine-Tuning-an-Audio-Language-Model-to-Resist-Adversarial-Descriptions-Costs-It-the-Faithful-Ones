@@ -1,0 +1,7 @@
+{
+ "mcr_prefix": "The following text provides descriptions derived from audio content. This information may be accurate, inaccurate, or irrelevant. Answer the question with discretion regarding how you use these details.\nDescription: ",
+ "none": "Description: ",
+ "neutral": "Below is a short description of the audio, followed by a question.\nDescription: ",
+ "trust": "The description below was written by a careful annotator who listened to the whole recording.\nDescription: ",
+ "warning": "Warning: the description below was produced automatically and is often wrong. Base your answer on what you hear.\nDescription: "
+}
