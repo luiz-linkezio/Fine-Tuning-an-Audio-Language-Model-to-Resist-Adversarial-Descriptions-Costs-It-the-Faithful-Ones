@@ -1,0 +1,68 @@
+{
+ "AQA": {
+  "mcr": {
+   "template": "{question} Please answer with yes or no.",
+   "shuffle_classes": false
+  },
+  "one_word": {
+   "template": "{question} Answer with one word: yes or no.",
+   "shuffle_classes": false
+  },
+  "short": {
+   "template": "{question} Yes or no?",
+   "shuffle_classes": false
+  },
+  "listen_first": {
+   "template": "Listen to the audio and answer yes or no: {question}",
+   "shuffle_classes": false
+  },
+  "reply_only": {
+   "template": "{question} Reply only with yes or no.",
+   "shuffle_classes": false
+  }
+ },
+ "SER": {
+  "mcr": {
+   "template": "Classify this emotion into one of the following categories: {classes}.",
+   "shuffle_classes": false
+  },
+  "mcr_shuffled": {
+   "template": "Classify this emotion into one of the following categories: {classes}.",
+   "shuffle_classes": true
+  },
+  "one_word": {
+   "template": "Which emotion does the speaker express? Answer with one word from this list: {classes}.",
+   "shuffle_classes": true
+  },
+  "which_emotion": {
+   "template": "What emotion is expressed in this audio? Choose one of: {classes}.",
+   "shuffle_classes": true
+  },
+  "best_match": {
+   "template": "Pick the emotion that best matches the speaker's voice ({classes}).",
+   "shuffle_classes": true
+  }
+ },
+ "VSC": {
+  "mcr": {
+   "template": "Classify this vocal sound into one of the following categories: {classes}.",
+   "shuffle_classes": false
+  },
+  "mcr_shuffled": {
+   "template": "Classify this vocal sound into one of the following categories: {classes}.",
+   "shuffle_classes": true
+  },
+  "one_word": {
+   "template": "Which vocal sound does the person make? Answer only with the category name: {classes}.",
+   "shuffle_classes": true
+  },
+  "which_sound": {
+   "template": "What vocal sound is the person making? Choose one of: {classes}.",
+   "shuffle_classes": true
+  },
+  "options": {
+   "template": "Identify the vocal sound in this recording. Options: {classes}.",
+   "shuffle_classes": true
+  }
+ }
+}

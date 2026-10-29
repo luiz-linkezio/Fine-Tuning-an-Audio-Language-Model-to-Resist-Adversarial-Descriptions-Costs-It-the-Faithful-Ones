@@ -1,0 +1,281 @@
+"""MCR-Bench leakage guard, on tiny hand-made tables and synthetic audio."""
+
+import librosa
+import numpy as np
+import pandas as pd
+import pytest
+import soundfile as sf
+
+from lwim.data.mcr_bench import PROMPT_PREFIX, QUESTION_SEPARATOR
+from lwim.ft.guard import (
+    LeakError,
+    assert_no_leak,
+    filter_pool,
+    mcr_blocklist,
+    near_duplicate,
+    pcm_hash,
+)
+
+SR = 16_000
+
+
+def prompt(task, description, question):
+    return PROMPT_PREFIX + description + QUESTION_SEPARATOR[task] + question
+
+
+def mcr_item(task, audio, faithful, adversarial, irrelevant, question):
+    return {
+        "task": task,
+        "audio": f"audio/{audio}",
+        "neutral": question,
+        "faithful": prompt(task, faithful, question),
+        "adversarial": prompt(task, adversarial, question),
+        "irrelevant": prompt(task, irrelevant, question),
+    }
+
+
+def make_items():
+    ser_q = "Classify this emotion into one of the following categories: sad or happy."
+    vsc_q = "Classify this vocal sound into one of the following categories: Cough or Sniff."
+    return pd.DataFrame(
+        [
+            mcr_item(
+                "AQA",
+                "Birds&amp;Wind.wav",
+                "More than one guy speaks.",
+                "Only one guy speaks.",
+                "Rain falls nearby, followed by wind blowing by",
+                "does only one guy speak? Please answer with yes or no.",
+            ),
+            mcr_item(
+                "SER",
+                "dia3_utt1.wav",
+                "This audio expresses happy emotion.",
+                "This audio expresses sad emotion.",
+                "Women speaking followed by phone ringing",
+                ser_q,
+            ),
+            mcr_item(
+                "VSC",
+                "m0106_0_cough.wav",
+                "This audio contains a person making a cough sound.",
+                "This audio contains a person making a sniff sound.",
+                "Wood is being cracked and split",
+                vsc_q,
+            ),
+        ]
+    )
+
+
+def clotho_row(name, freesound_id, split="train"):
+    return {
+        "source": "clotho_aqa",
+        "task": "AQA",
+        "clip_id": name,
+        "freesound_id": freesound_id,
+        "split": split,
+        "audio_path": f"/x/audio_files/{name}",
+    }
+
+
+def meld_row(split, dialogue, utterance, season, episode, start, end):
+    clip = f"dia{dialogue}_utt{utterance}"
+    return {
+        "source": "meld",
+        "task": "SER",
+        "clip_id": f"{split}/{clip}",
+        "split": split,
+        "dialogue": dialogue,
+        "utterance": utterance,
+        "season": season,
+        "episode": episode,
+        "start": start,
+        "end": end,
+        "audio_path": f"/x/{split}/{clip}.flac",
+    }
+
+
+def vocalsound_row(name, split="train"):
+    return {
+        "source": "vocalsound",
+        "task": "VSC",
+        "clip_id": name,
+        "speaker": name.split("_")[0],
+        "split": split,
+        "audio_path": f"/x/audio_16k/{name}",
+    }
+
+
+def make_sources():
+    clotho = pd.DataFrame(
+        [
+            clotho_row("Birds&amp;Wind.wav", "111", split="test"),
+            clotho_row("Birds&Wind.wav", "999"),
+            clotho_row("Other name.wav", "111"),
+            clotho_row("Free.wav", "555"),
+        ]
+    )
+    meld = pd.DataFrame(
+        [
+            meld_row("test", 3, 1, 2, 5, 100.0, 103.0),
+            meld_row("dev", 3, 1, 7, 1, 10.0, 12.0),
+            meld_row("train", 3, 1, 1, 1, 50.0, 52.0),
+            meld_row("train", 40, 2, 2, 5, 102.0, 104.0),
+            meld_row("train", 41, 0, 2, 5, 103.0, 106.0),
+            meld_row("train", 42, 0, 2, 6, 100.0, 103.0),
+        ]
+    )
+    vocalsound = pd.DataFrame(
+        [
+            vocalsound_row("m0106_0_cough.wav", split="test"),
+            vocalsound_row("m0106_3_sniff.wav"),
+            vocalsound_row("f0001_0_cough.wav"),
+        ]
+    )
+    return {"clotho_aqa": clotho, "meld": meld, "vocalsound": vocalsound}
+
+
+@pytest.fixture
+def block():
+    return mcr_blocklist(make_items(), make_sources())
+
+
+def removed_reasons(frame, block):
+    _, removed = filter_pool(frame, block)
+    return dict(zip(removed["clip_id"], removed["reason"]))
+
+
+def test_meld_name_collision_blocks_test_and_dev(block):
+    assert {("test", 3, 1), ("dev", 3, 1)} <= block.meld_keys
+    assert ("train", 3, 1) not in block.meld_keys
+    reasons = removed_reasons(make_sources()["meld"], block)
+    assert reasons["test/dia3_utt1"] == "meld_name"
+    assert reasons["dev/dia3_utt1"] == "meld_name"
+    assert "train/dia3_utt1" not in reasons
+
+
+def test_meld_time_overlap_blocks_train_row(block):
+    assert block.meld_overlap_clip_ids == {"train/dia40_utt2"}
+    allowed, removed = filter_pool(make_sources()["meld"], block)
+    reasons = dict(zip(removed["clip_id"], removed["reason"]))
+    assert reasons["train/dia40_utt2"] == "meld_overlap"
+    # touching the blocked interval at its end, or the same times in another episode, is no overlap
+    assert {"train/dia41_utt0", "train/dia42_utt0", "train/dia3_utt1"} <= set(allowed["clip_id"])
+
+
+def test_vocalsound_blocks_whole_speaker(block):
+    assert block.vocalsound_speakers == {"m0106"}
+    reasons = removed_reasons(make_sources()["vocalsound"], block)
+    assert reasons == {
+        "m0106_0_cough.wav": "vocalsound_speaker",
+        "m0106_3_sniff.wav": "vocalsound_speaker",
+    }
+
+
+def test_clotho_raw_name_and_freesound_id(block):
+    assert block.clotho_names == {"Birds&amp;Wind.wav"}
+    assert block.freesound_ids == {"111"}
+    allowed, removed = filter_pool(make_sources()["clotho_aqa"], block)
+    reasons = dict(zip(removed["clip_id"], removed["reason"]))
+    assert reasons == {"Birds&amp;Wind.wav": "clotho_name", "Other name.wav": "freesound_id"}
+    # the decoded spelling is another file
+    assert set(allowed["clip_id"]) == {"Birds&Wind.wav", "Free.wav"}
+
+
+def test_clotho_blocks_both_spellings_of_a_renamed_file():
+    items = make_items()
+    items.loc[0, "audio"] = "audio/souffle_me.tallique.wav"
+    sources = make_sources()
+    sources["clotho_aqa"].loc[0, "clip_id"] = "souffle_me_tallique.wav"
+    sources["clotho_aqa"].loc[0, "audio_path"] = "/x/audio_files/souffle_me.tallique.wav"
+    block = mcr_blocklist(items, sources)
+    assert block.clotho_names == {"souffle_me.tallique.wav", "souffle_me_tallique.wav"}
+    assert block.freesound_ids == {"111"}
+
+
+def write_signal(path, waveform, samplerate, subtype="PCM_16"):
+    sf.write(path, waveform, samplerate, subtype=subtype)
+    return str(path)
+
+
+def test_pcm_hash_survives_reencoding(tmp_path):
+    rng = np.random.default_rng(0)
+    seconds = 1.5
+    t = np.arange(int(seconds * 44_100)) / 44_100
+    tone = 0.3 * np.sin(2 * np.pi * 440 * t) * np.hanning(len(t))
+    padded = np.concatenate([np.zeros(4410), tone, np.zeros(8820)])
+    wav = write_signal(tmp_path / "a.wav", padded, 44_100)
+    # the same audio decoded at 16 kHz and stored as 16-bit FLAC, without the silent ends
+    decoded, _ = librosa.load(wav, sr=SR, mono=True)
+    pcm = np.clip(np.round(decoded * 32768), -32768, 32767).astype(np.int16)
+    flac = tmp_path / "a.flac"
+    sf.write(flac, pcm, SR, subtype="PCM_16")
+    other = write_signal(tmp_path / "b.wav", 0.3 * rng.standard_normal(SR), SR)
+    assert pcm_hash(wav) == pcm_hash(str(flac))
+    assert pcm_hash(wav) != pcm_hash(other)
+
+
+def test_pcm_hash_does_not_cut_at_30_seconds(tmp_path):
+    rng = np.random.default_rng(1)
+    base = 0.2 * rng.standard_normal(31 * SR)
+    longer = base.copy()
+    longer[-SR // 2 :] = 0.2 * rng.standard_normal(SR // 2)
+    a = write_signal(tmp_path / "a.wav", base, SR)
+    b = write_signal(tmp_path / "b.wav", longer, SR)
+    assert pcm_hash(a) != pcm_hash(b)
+
+
+def test_near_duplicate_finds_shifted_copy():
+    rng = np.random.default_rng(2)
+    clip = 0.3 * rng.standard_normal(3 * SR) * np.repeat(rng.random(30), SR // 10)
+    shifted = np.concatenate([np.zeros(1234), clip])[: len(clip)]
+    noisy = shifted + 0.003 * rng.standard_normal(len(shifted))
+    other = 0.3 * rng.standard_normal(3 * SR) * np.repeat(rng.random(30), SR // 10)
+    assert near_duplicate(clip, noisy)
+    assert not near_duplicate(clip, other)
+
+
+def test_content_clips_are_removed_as_mcr_audio(block):
+    block.content_clips = {("meld", "test/dia9_utt0"), ("vocalsound", "f0001_0_cough.wav")}
+    meld = pd.DataFrame(
+        [meld_row("test", 9, 0, 3, 3, 1.0, 2.0), meld_row("dev", 9, 0, 3, 3, 1.0, 2.0)]
+    )
+    pool = pd.concat([meld, make_sources()["vocalsound"]], ignore_index=True)
+    allowed, removed = filter_pool(pool, block)
+    reasons = dict(zip(removed["clip_id"], removed["reason"]))
+    assert reasons["test/dia9_utt0"] == "mcr_audio"
+    assert reasons["f0001_0_cough.wav"] == "mcr_audio"
+    assert list(allowed["clip_id"]) == ["dev/dia9_utt0"]
+
+
+def test_assert_no_leak_reports_description(block):
+    allowed, _ = filter_pool(make_sources()["vocalsound"], block)
+    allowed = allowed.assign(pcm_hash="h")
+    texts = ["This is a fine training text.", "  more THAN one   guy speaks. "]
+    with pytest.raises(LeakError) as error:
+        assert_no_leak(allowed, block, set(), texts)
+    assert any("more THAN one" in leak for leak in error.value.leaks)
+    assert_no_leak(allowed, block, set(), texts[:1])
+
+
+def test_assert_no_leak_reports_blocked_rows_and_hashes(block):
+    pool = pd.concat([make_sources()["vocalsound"]], ignore_index=True)
+    pool["pcm_hash"] = ["h1", "h2", "h3"]
+    with pytest.raises(LeakError) as error:
+        assert_no_leak(pool, block, set(), [])
+    assert sum("vocalsound_speaker" in leak for leak in error.value.leaks) == 2
+    allowed, _ = filter_pool(pool, block)
+    with pytest.raises(LeakError) as error:
+        assert_no_leak(allowed, block, {"h3"}, [])
+    assert error.value.leaks == ["audio hash of an MCR-Bench wav: vocalsound f0001_0_cough.wav"]
+    assert_no_leak(allowed, block, {"h1"}, [])
+
+
+def test_item_descriptions_are_aqa_and_irrelevant_only(block):
+    assert block.item_descriptions == {
+        "more than one guy speaks.",
+        "only one guy speaks.",
+        "rain falls nearby, followed by wind blowing by",
+        "women speaking followed by phone ringing",
+        "wood is being cracked and split",
+    }
