@@ -98,7 +98,7 @@ CREMA-D só entra se o SER ficar ruim em `fearful` e `disgusted` na validação,
 
 ### 5.3 Guarda contra vazamento
 
-O build falha em qualquer acerto, e há um teste unitário que exige zero acertos.
+Os clipes que passam pela camada A e são acusados pela camada B saem do conjunto (motivo `mcr_audio`, listados em `removed.csv`). Depois, uma checagem final repete a camada A, o hash e a busca de quase duplicatas sobre o conjunto final, e o build falha em qualquer acerto nela. Há testes unitários que exigem zero acertos. (Emenda de 2026-10-28: a primeira versão deste desenho fazia o build falhar no primeiro acerto da camada B; ver a D18 em `docs/decisoes.md`.)
 
 - **Camada A, por id:**
   - Clotho: id do Freesound e nome do arquivo cru, sem desfazer entidades HTML.

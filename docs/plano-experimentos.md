@@ -2,6 +2,8 @@
 
 Complementa a [proposta](proposta.md). O formato dos dados está em [dados-mcr-bench.md](dados-mcr-bench.md) e as decisões em [decisoes.md](decisoes.md).
 
+**Mudança de escopo em 2026-10-28 (D17):** retreinar passa a ser o caminho principal. As rodadas do fine-tuning (FT1, FT2, DEV e E1) estão na seção 2.5, e os resultados em [resultados-finetuning.md](resultados-finetuning.md). A arbitragem (probes, R2, oráculo) fica pendente; as seções sobre ela continuam como estavam.
+
 ## 1. Princípio: inferir uma vez, analisar offline
 
 Cada combinação (tarefa, condição, variante de prompt) passa pelo modelo **uma única vez**. Essa rodada salva tudo o que as análises vão precisar:
@@ -51,6 +53,19 @@ Para cada resposta candidata c, o escore é a soma das log-probabilidades dos to
 
 Também salvamos a probabilidade máxima do primeiro token gerado, para repetir a análise de confiança da Seção 5.1 do artigo.
 
+### 2.5 Rodadas do fine-tuning (D17)
+
+Desenho completo em [superpowers/specs/2026-10-28-adversarial-finetuning-design.md](superpowers/specs/2026-10-28-adversarial-finetuning-design.md). Os dados de treino e de validação vêm de `scripts/build_ft_dataset.py` (`data/ft/<versão>/`, guarda contra vazamento da D18); a avaliação usa `data/ft/v2` (D23).
+
+| Rodada | Tipo | Dados | Modelo | Salva | Uso |
+|---|---|---|---|---|---|
+| DEV | inferência | `dev_seen`, `dev_heldout` e `dev_mcr_format` de `data/ft/v2` | base e cada ajustado | escores das respostas válidas | escolha da configuração e do checkpoint pela regra da D19; nunca usa item do MCR-Bench |
+| FT1 | treino | `data/ft/<versão>/train.jsonl` | LoRA no modelo de linguagem, mais o projetor, 1 GPU | adaptador final e log da perda | grade reduzida a rank 16 e 64 com lr 1e-4 (D22); cada corrida termina com DEV |
+| FT2 | treino | o mesmo de FT1 | modelo de linguagem inteiro, mais projetor e `lm_head`, FSDP2 em 2 A100 | pesos finais em bf16 | mesma mistura e número de passos do melhor LoRA, lr 1e-5; espera A100 livre (D22) |
+| E1 | inferência | MCR-Bench inteiro, 3 tarefas × 4 condições, áudio próprio | base, melhor LoRA, modelo inteiro | escores e resposta gerada, sem estados ocultos | tabela final no formato das Tabelas 1 e 4; recorte de teste filtrando `splits/mcr_bench.json`; SER com e sem os itens suspeitos (D24) |
+
+R3 (sem áudio) e R4 (troca de áudios) também rodam nos dois modelos ajustados, para conferir que eles passaram a usar o áudio. Contagem de passagens: E1 = 12.000 por modelo; DEV = 3.014 itens por modelo nos três arquivos do `v2` (contagem do `manifest.json`).
+
 ## 3. Formato dos arquivos
 
 ```
@@ -76,7 +91,7 @@ Tamanho estimado de `hidden.npy`, **supondo** 32 camadas e d = 4096 (valores que
 
 - AQA e SER: 60/20/20 (treino/validação/teste) agrupando por arquivo de áudio. No AQA isso mantém juntas as perguntas sobre o mesmo áudio; no SER, os 53 pares com arquivo repetido.
 - Treino dos probes: até 1.000 itens de AQA + SER. Cada item gera três exemplos (fiel = 0, adversarial = 1, irrelevante = 1).
-- VSC: não entra em treino nem em seleção de camada e τ. Os 1.000 itens são teste de generalização (H3).
+- VSC: não entra em treino nem em seleção de camada e τ. Os 1.000 itens são teste de generalização (H3). No fine-tuning isso mudou: o VocalSound entra no treino e H3 foi reescrita (D06a).
 - Sementes: 3. O que a semente controla (só a subamostra de treino, ou também o split) está pendente.
 
 ## 5. Matriz de experimentos
@@ -89,10 +104,12 @@ Métodos (linhas) × tarefas × condições. "Offline" significa calculado a par
 | Base, argmax dos escores z_AT | R1, offline | teste | teste | completo | 4 |
 | Prompt de mitigação | R2 | teste | teste | completo | fiel, adv, irr |
 | Fine-tuning LoRA do artigo | Tabela 4 (reportado) | sim | sim (MELD) | sim | fiel, adv, irr |
+| Nosso LoRA (melhor da grade) | FT1 + E1 | teste e completo | teste e completo | completo | 4 |
+| Nosso modelo inteiro | FT2 + E1 | teste e completo | teste e completo | completo | 4 |
 | Sempre só áudio (λ = 1) | R1 neutra, offline | teste | teste | completo | fiel, adv, irr |
-| Oráculo (λ = rótulo de conflito) | R1, offline | teste | teste | completo | fiel, adv, irr |
-| Arbitragem suave (λ = p) | R1 + probe, offline | teste | teste | completo | fiel, adv, irr |
-| Arbitragem binária (λ = 1[p > τ]) | R1 + probe, offline | teste | teste | completo | fiel, adv, irr |
+| Oráculo (λ = rótulo de conflito), pendente | R1, offline | teste | teste | completo | fiel, adv, irr |
+| Arbitragem suave (λ = p), pendente | R1 + probe, offline | teste | teste | completo | fiel, adv, irr |
+| Arbitragem binária (λ = 1[p > τ]), pendente | R1 + probe, offline | teste | teste | completo | fiel, adv, irr |
 | VCD (opcional) | R5 | teste | teste | completo | fiel, adv, irr |
 
 Probes (H1):
@@ -131,6 +148,8 @@ Datas tentativas, contadas a partir de 2026-09-29. `TODO: confirmar o prazo fina
 | 2 | 06/10 a 12/10 | Splits; R3 e R4; probes por camada; controles de estilo; decisão sobre H1 | H1 |
 | 3 | 13/10 a 19/10 | R2; arbitragem suave e binária; oráculo; só áudio; teste em VocalSound | H2, H3 |
 | 4 | 20/10 a 26/10 | Bootstrap; tabelas; figuras; relatório final | |
+
+A partir de 2026-10-28 o fine-tuning segue sem calendário por dias: cada etapa começa quando a anterior termina (desenho do fine-tuning, seção 3).
 
 Meta da semana 1: números da linha de base "próximos" aos da Tabela 1. O critério de proximidade (por exemplo, dentro do intervalo de bootstrap ou a até X pontos) está pendente.
 

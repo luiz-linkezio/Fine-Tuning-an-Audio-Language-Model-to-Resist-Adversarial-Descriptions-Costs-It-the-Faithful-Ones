@@ -21,20 +21,34 @@ Usar esse sinal interno para corrigir o modelo **na inferência, sem retreiná-l
 2. um detector estatístico leve (probe linear) que lê os estados ocultos;
 3. uma regra explícita de arbitragem que decide quanto confiar na passagem só com áudio.
 
+### 2.1 Mudança de escopo: fine-tuning (2026-10-28, D17)
+
+Em 2026-10-28 a dupla definiu um objetivo mais amplo: que o modelo pare de ser enganado pelo texto por qualquer meio, inclusive retreinando. Retreinar passou a ser o caminho principal (a D17 substitui a D02 e a D07) e a arbitragem ficou pendente. O plano novo:
+
+- fabricar exemplos de treino a partir de áudios das bases de origem que não estão no MCR-Bench (ClothoAQA, MELD, VocalSound), nas quatro condições (fiel, adversarial, irrelevante e sem descrição), sempre com a resposta do áudio como alvo (D18, D20);
+- ajustar o modelo com LoRA (rodada FT1) e depois o modelo de linguagem inteiro (FT2);
+- escolher a configuração só em conjuntos de validação próprios, sem item do MCR-Bench (rodada DEV, D19);
+- avaliar o modelo base e os ajustados no MCR-Bench inteiro com as métricas do artigo (rodada E1), ao lado das Tabelas 1 e 4.
+
+Desenho em [superpowers/specs/2026-10-28-adversarial-finetuning-design.md](superpowers/specs/2026-10-28-adversarial-finetuning-design.md), rodadas na seção 2.5 do [plano de experimentos](plano-experimentos.md) e resultados em [resultados-finetuning.md](resultados-finetuning.md).
+
 ## 3. Objetivos
 
 - **O1.** Verificar se o conflito entre áudio e texto é detectável linearmente nas três tarefas do MCR-Bench, e se o sinal sobrevive a controles que eliminam diferenças de estilo do texto.
 - **O2.** Construir uma arbitragem condicionada ao detector e medir se ela melhora a condição adversarial sem prejudicar a fiel.
-- **O3.** Medir a generalização para uma tarefa não vista (VocalSound) e comparar com o fine-tuning do artigo.
+- **O3.** Medir a generalização para uma tarefa não vista (VocalSound) e comparar com o fine-tuning do artigo. Reescrito em 2026-10-28 (D06a): medir se o modelo ajustado generaliza para estilos de descrição, preâmbulos e tipos de adversarial fora do treino.
 - **O4.** Medir o custo: fração de amostras que exigem a passagem extra e latência.
+- **O5.** Ajustar o modelo (LoRA e modelo inteiro) para que responda pelo áudio quando a descrição contradiz o áudio, sem perder a condição fiel nem a sem descrição (D17).
+
+Desde 2026-10-28, O1, O2 e O4 ficam pendentes junto com a arbitragem.
 
 ## 4. Hipóteses
 
 - **H1.** O conflito é detectável linearmente nos estados ocultos das três tarefas, e o sinal se mantém nos controles de estilo.
-- **H2.** A arbitragem condicionada eleva a acurácia adversarial e a macro acima de prompting e fine-tuning, sem a queda na condição fiel que o fine-tuning teve.
-- **H3.** Com o detector treinado em AQA e SER, o método generaliza para VocalSound melhor que o fine-tuning do artigo (17,7% no adversarial, Tabela 4).
+- **H2** (reescrita em 2026-10-28, D17). O fine-tuning com exemplos fabricados nas quatro condições eleva a acurácia adversarial nas três tarefas acima do SFT do artigo (AQA 42,1; MELD 43,8; VSC 17,7, Tabela 4), sem a queda na condição fiel que ele teve (AQA 100,0 → 90,9; MELD 100,0 → 60,6, Tabela 4): fiel e sem descrição a no máximo 2 pontos do modelo base em cada tarefa, o mesmo limite da regra de escolha (D19). A versão anterior, sobre a arbitragem, fica pendente.
+- **H3** (reescrita em 2026-10-28, D06a). O modelo ajustado generaliza para estilos de descrição, preâmbulos e tipos de adversarial que não viu no treino (`dev_heldout`), e não só para o formato do MCR-Bench. A versão anterior (generalizar para o VocalSound como tarefa não vista) deixou de ser testável porque o VocalSound entrou no treino.
 
-Critérios de decisão concretos (limiares de AUC para aceitar H1, margem para H2) ainda não foram fixados. `TODO: definir antes da semana 2`.
+H1 fica pendente junto com a arbitragem, e o limiar de AUC para aceitá-la ainda não foi fixado (`TODO: definir`). A margem de H2 é a da D19.
 
 ## 5. Método
 
@@ -88,11 +102,12 @@ Pontos em aberto nos controles:
 - Modelo: Qwen2-Audio-7B-Instruct.
 - Divisão por áudio (60/20/20), para o mesmo áudio não aparecer em treino e teste. Itens que compartilham arquivo de áudio ficam no mesmo lado.
 - Até 1.000 amostras de treino de AQA e SER (o mesmo volume do fine-tuning do artigo, Seção 6.2).
-- VocalSound reservado como tarefa não vista.
+- VocalSound reservado como tarefa não vista (no fine-tuning ele entra no treino, D06a).
 - Comparações:
   - modelo base;
   - melhor prompt do artigo (qual prompt exatamente está pendente, ver [decisoes.md](decisoes.md));
-  - fine-tuning com LoRA: valores reportados na Tabela 4, sem reprodução;
+  - fine-tuning com LoRA do artigo: valores reportados na Tabela 4, sem reprodução;
+  - nosso LoRA e nosso ajuste do modelo inteiro (D17), avaliados no MCR-Bench inteiro (E1);
   - "sempre só áudio" (λ = 1 em todas as amostras);
   - oráculo com o rótulo verdadeiro de conflito (limite superior);
   - opcional: decodificação contrastiva entre áudio real e áudio silenciado, no estilo VCD (Leng et al., 2024).
