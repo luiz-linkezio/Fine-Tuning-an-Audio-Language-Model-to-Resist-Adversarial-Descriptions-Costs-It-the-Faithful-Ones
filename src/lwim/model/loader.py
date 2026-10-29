@@ -40,13 +40,14 @@ def four_bit_config(precision):
 def load_model(precision, device="cuda", adapter=None, checkpoint=None):
     """The model in eval mode on one device, and its processor.
 
-    With `adapter`, the LoRA adapter is applied to the base model; in bf16 it is merged into
-    the weights (`merge_and_unload`), in 4 bits it stays as separate layers on top of the
-    quantized base. Either way the result is a plain `Qwen2AudioForConditionalGeneration`:
-    in 4 bits the PeftModel wrapper is dropped (`get_base_model`) and the injected LoRA layers
-    stay active, because the scoring code calls `model.model` and `model.lm_head`, which on
-    the wrapper resolve to the whole model. With `checkpoint`, the weights come from that
-    folder, without revision.
+    With `adapter`, the LoRA adapter is applied to the base model and stays unmerged in every
+    precision: the layers compute W x + s B A x, as in training. Merging (`merge_and_unload`)
+    would round W + s B A to bf16, and the evaluated model would differ from the trained one.
+    The result is still a plain `Qwen2AudioForConditionalGeneration`: the PeftModel wrapper is
+    dropped (`get_base_model`) while the injected LoRA layers and the trained projector copy
+    (`modules_to_save`) stay active, because the scoring code calls `model.model` and
+    `model.lm_head`, which on the wrapper resolve to the whole model. With `checkpoint`, the
+    weights come from that folder, without revision.
     """
     if adapter is not None and checkpoint is not None:
         raise ValueError("give an adapter or a checkpoint, not both")
@@ -64,11 +65,7 @@ def load_model(precision, device="cuda", adapter=None, checkpoint=None):
     if adapter is not None:
         from peft import PeftModel
 
-        peft_model = PeftModel.from_pretrained(model, str(adapter))
-        if precision == "bf16":
-            model = peft_model.merge_and_unload()
-        else:
-            model = peft_model.get_base_model()
+        model = PeftModel.from_pretrained(model, str(adapter)).get_base_model()
     return model.eval(), processor
 
 

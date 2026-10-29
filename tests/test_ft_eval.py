@@ -215,17 +215,59 @@ def tiny_model():
     return loader.Qwen2AudioForConditionalGeneration(config).to(dtype=torch.bfloat16)
 
 
-# Raised by a dependency imported with peft, not by our code.
-@pytest.mark.filterwarnings("ignore:`torch.jit.script_method` is deprecated:DeprecationWarning")
-def test_load_model_merges_adapter_and_reads_checkpoint(tmp_path, monkeypatch):
+def save_tiny_adapter(tmp_path):
+    """The tiny base model and a LoRA adapter on it, with a trained copy of the projector."""
     import torch
     from peft import LoraConfig, get_peft_model
 
     base_dir, adapter_dir = tmp_path / "base", tmp_path / "lora"
     tiny_model().save_pretrained(base_dir)
-    lora = LoraConfig(r=2, target_modules=["q_proj"], init_lora_weights=False)
-    get_peft_model(tiny_model(), lora).save_pretrained(adapter_dir)
+    lora = LoraConfig(
+        r=2,
+        lora_alpha=32,
+        target_modules=["q_proj", "v_proj"],
+        modules_to_save=["multi_modal_projector"],
+        init_lora_weights=False,
+    )
+    peft_model = get_peft_model(tiny_model(), lora)
+    with torch.no_grad():  # the "trained" projector differs from the base one
+        trained = peft_model.base_model.model.model.multi_modal_projector.modules_to_save.default
+        trained.linear.weight.add_(1.0)
+    peft_model.save_pretrained(adapter_dir)
+    return base_dir, adapter_dir
 
+
+def tiny_prompt():
+    import torch
+
+    prompt = {"input_ids": torch.tensor([[1, 2, 3, 4, 5, 6]])}
+    prompt["attention_mask"] = torch.ones_like(prompt["input_ids"])
+    return prompt, [[7], [8, 9], [10, 11, 12]], 13
+
+
+def reference_scores(model, prompt, candidates, end):
+    """Candidate scores from full forward passes of `model` (prompt + candidate + end), no cache."""
+    import torch
+
+    rows = []
+    with torch.inference_mode():
+        for ids in candidates:
+            tail = torch.tensor([ids + [end]])
+            input_ids = torch.cat([prompt["input_ids"], tail], dim=1)
+            logits = model(input_ids=input_ids, attention_mask=torch.ones_like(input_ids)).logits
+            logprobs = torch.log_softmax(logits.float(), dim=-1)[0]
+            n = prompt["input_ids"].shape[1]
+            picked = logprobs[n - 1 : -1].gather(-1, tail[0].unsqueeze(-1)).squeeze(-1)
+            rows.append(torch.stack([picked[: len(ids)].sum(), picked[len(ids)]]))
+    return torch.stack(rows)
+
+
+# Raised by a dependency imported with peft, not by our code.
+@pytest.mark.filterwarnings("ignore:`torch.jit.script_method` is deprecated:DeprecationWarning")
+def test_load_model_reads_adapter_and_checkpoint(tmp_path, monkeypatch):
+    import torch
+
+    base_dir, adapter_dir = save_tiny_adapter(tmp_path)
     processor_calls = []
     monkeypatch.setattr(
         loader.AutoProcessor,
@@ -236,56 +278,73 @@ def test_load_model_merges_adapter_and_reads_checkpoint(tmp_path, monkeypatch):
 
     key = "model.language_model.layers.0.self_attn.q_proj.weight"
     base, _ = loader.load_model("bf16", "cpu")
-    merged, processor = loader.load_model("bf16", "cpu", adapter=adapter_dir)
+    tuned, processor = loader.load_model("bf16", "cpu", adapter=adapter_dir)
     full, _ = loader.load_model("bf16", "cpu", checkpoint=base_dir)
     assert processor == "processor"
     # The processor always comes from the pinned revision, also for fine-tuned weights.
     assert all(kwargs["revision"] == loader.REVISION for _, kwargs in processor_calls)
-    assert type(merged) is loader.Qwen2AudioForConditionalGeneration  # adapter merged away
-    assert not any("lora" in name for name, _ in merged.named_parameters())
-    assert not torch.equal(merged.state_dict()[key], base.state_dict()[key])
     assert torch.equal(full.state_dict()[key], base.state_dict()[key])
-    assert not merged.training and not full.training
+    assert not tuned.training and not full.training
 
 
 @pytest.mark.filterwarnings("ignore:`torch.jit.script_method` is deprecated:DeprecationWarning")
-def test_unmerged_adapter_scores_candidates(tmp_path, monkeypatch):
-    """In 4 bits the adapter stays unmerged, and scoring still runs through its LoRA layers."""
+@pytest.mark.parametrize("precision", ["bf16", "4bit"])
+def test_unmerged_adapter_scores_candidates(tmp_path, monkeypatch, precision):
+    """The adapter stays unmerged in every precision, as in training (W x + s B A x).
+
+    Merging in bf16 would round W + s B A to bf16, and the evaluated model would no longer be
+    the trained one. Scoring and generation run through the LoRA layers and the trained
+    projector.
+    """
     import torch
-    from peft import LoraConfig, get_peft_model
+    from peft import PeftModel
 
     from lwim.model.answer_space import score_candidates
 
-    base_dir, adapter_dir = tmp_path / "base", tmp_path / "lora"
-    tiny_model().save_pretrained(base_dir)
-    lora = LoraConfig(
-        r=2, lora_alpha=32, target_modules=["q_proj", "v_proj"], init_lora_weights=False
-    )
-    get_peft_model(tiny_model(), lora).save_pretrained(adapter_dir)
+    base_dir, adapter_dir = save_tiny_adapter(tmp_path)
     monkeypatch.setattr(loader.AutoProcessor, "from_pretrained", lambda *a, **k: "processor")
     monkeypatch.setattr(loader, "MODEL_ID", str(base_dir))
     # The 4-bit code path without bitsandbytes, which needs a GPU: no quantization config.
     monkeypatch.setattr(loader, "four_bit_config", lambda precision: None)
 
-    unmerged, _ = loader.load_model("4bit", "cpu", adapter=adapter_dir)
-    merged, _ = loader.load_model("bf16", "cpu", adapter=adapter_dir)
-    base, _ = loader.load_model("4bit", "cpu")
+    unmerged, _ = loader.load_model(precision, "cpu", adapter=adapter_dir)
+    base, _ = loader.load_model(precision, "cpu")
     assert type(unmerged) is loader.Qwen2AudioForConditionalGeneration  # no PeftModel wrapper
     assert any("lora" in name for name, _ in unmerged.named_parameters())
     assert not unmerged.training
 
-    prompt = {"input_ids": torch.tensor([[1, 2, 3, 4, 5, 6]])}
-    prompt["attention_mask"] = torch.ones_like(prompt["input_ids"])
-    candidates, end = [[7], [8, 9], [10, 11, 12]], 13
+    # The reference: the adapter on a fresh base model, through the PeftModel wrapper.
+    peft_model = PeftModel.from_pretrained(
+        loader.Qwen2AudioForConditionalGeneration.from_pretrained(base_dir, dtype=torch.bfloat16),
+        str(adapter_dir),
+    ).eval()
+
+    prompt, candidates, end = tiny_prompt()
     scores, hidden = score_candidates(unmerged, prompt, candidates, end, return_hidden=True)
-    merged_scores, _ = score_candidates(merged, prompt, candidates, end)
     base_scores, _ = score_candidates(base, prompt, candidates, end)
     assert scores.shape == (3, 2) and hidden.shape == (3, 16)  # 2 layers + embeddings
     assert torch.isfinite(scores).all()
-    # The LoRA layers are active: the scores follow the merged model, not the base.
-    to_merged = (scores - merged_scores).abs().max()
+    peft_scores = reference_scores(peft_model, prompt, candidates, end)
+    to_peft = (scores - peft_scores).abs().max()
     to_base = (scores - base_scores).abs().max()
-    assert to_merged < 0.1 * to_base
+    assert to_peft < 0.1 * to_base
+    assert to_base > 1e-2
+
+    # The trained projector is the one in use.
+    features = torch.randn(1, 4, 16, dtype=torch.bfloat16)
+    with torch.inference_mode():
+        projected = unmerged.model.multi_modal_projector(features)
+        expected = peft_model.base_model.model.model.multi_modal_projector(features)
+        base_projected = base.model.multi_modal_projector(features)
+    assert torch.equal(projected, expected)
+    assert not torch.equal(projected, base_projected)
+
+    # Generation (E1) runs through the adapter too: same greedy tokens as the PeftModel.
+    with torch.inference_mode():
+        kwargs = {**prompt, "do_sample": False, "max_new_tokens": 4, "pad_token_id": 0}
+        generated = unmerged.generate(**kwargs)
+        expected_ids = peft_model.generate(**kwargs)
+    assert torch.equal(generated, expected_ids)
 
 
 def test_weights_sha256_and_model_source(tmp_path):
