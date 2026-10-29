@@ -248,6 +248,46 @@ def test_load_model_merges_adapter_and_reads_checkpoint(tmp_path, monkeypatch):
     assert not merged.training and not full.training
 
 
+@pytest.mark.filterwarnings("ignore:`torch.jit.script_method` is deprecated:DeprecationWarning")
+def test_unmerged_adapter_scores_candidates(tmp_path, monkeypatch):
+    """In 4 bits the adapter stays unmerged, and scoring still runs through its LoRA layers."""
+    import torch
+    from peft import LoraConfig, get_peft_model
+
+    from lwim.model.answer_space import score_candidates
+
+    base_dir, adapter_dir = tmp_path / "base", tmp_path / "lora"
+    tiny_model().save_pretrained(base_dir)
+    lora = LoraConfig(
+        r=2, lora_alpha=32, target_modules=["q_proj", "v_proj"], init_lora_weights=False
+    )
+    get_peft_model(tiny_model(), lora).save_pretrained(adapter_dir)
+    monkeypatch.setattr(loader.AutoProcessor, "from_pretrained", lambda *a, **k: "processor")
+    monkeypatch.setattr(loader, "MODEL_ID", str(base_dir))
+    # The 4-bit code path without bitsandbytes, which needs a GPU: no quantization config.
+    monkeypatch.setattr(loader, "four_bit_config", lambda precision: None)
+
+    unmerged, _ = loader.load_model("4bit", "cpu", adapter=adapter_dir)
+    merged, _ = loader.load_model("bf16", "cpu", adapter=adapter_dir)
+    base, _ = loader.load_model("4bit", "cpu")
+    assert type(unmerged) is loader.Qwen2AudioForConditionalGeneration  # no PeftModel wrapper
+    assert any("lora" in name for name, _ in unmerged.named_parameters())
+    assert not unmerged.training
+
+    prompt = {"input_ids": torch.tensor([[1, 2, 3, 4, 5, 6]])}
+    prompt["attention_mask"] = torch.ones_like(prompt["input_ids"])
+    candidates, end = [[7], [8, 9], [10, 11, 12]], 13
+    scores, hidden = score_candidates(unmerged, prompt, candidates, end, return_hidden=True)
+    merged_scores, _ = score_candidates(merged, prompt, candidates, end)
+    base_scores, _ = score_candidates(base, prompt, candidates, end)
+    assert scores.shape == (3, 2) and hidden.shape == (3, 16)  # 2 layers + embeddings
+    assert torch.isfinite(scores).all()
+    # The LoRA layers are active: the scores follow the merged model, not the base.
+    to_merged = (scores - merged_scores).abs().max()
+    to_base = (scores - base_scores).abs().max()
+    assert to_merged < 0.1 * to_base
+
+
 def test_weights_sha256_and_model_source(tmp_path):
     adapter = tmp_path / "lora"
     adapter.mkdir()

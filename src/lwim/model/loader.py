@@ -42,7 +42,11 @@ def load_model(precision, device="cuda", adapter=None, checkpoint=None):
 
     With `adapter`, the LoRA adapter is applied to the base model; in bf16 it is merged into
     the weights (`merge_and_unload`), in 4 bits it stays as separate layers on top of the
-    quantized base. With `checkpoint`, the weights come from that folder, without revision.
+    quantized base. Either way the result is a plain `Qwen2AudioForConditionalGeneration`:
+    in 4 bits the PeftModel wrapper is dropped (`get_base_model`) and the injected LoRA layers
+    stay active, because the scoring code calls `model.model` and `model.lm_head`, which on
+    the wrapper resolve to the whole model. With `checkpoint`, the weights come from that
+    folder, without revision.
     """
     if adapter is not None and checkpoint is not None:
         raise ValueError("give an adapter or a checkpoint, not both")
@@ -60,9 +64,11 @@ def load_model(precision, device="cuda", adapter=None, checkpoint=None):
     if adapter is not None:
         from peft import PeftModel
 
-        model = PeftModel.from_pretrained(model, str(adapter))
+        peft_model = PeftModel.from_pretrained(model, str(adapter))
         if precision == "bf16":
-            model = model.merge_and_unload()
+            model = peft_model.merge_and_unload()
+        else:
+            model = peft_model.get_base_model()
     return model.eval(), processor
 
 
