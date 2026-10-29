@@ -204,15 +204,19 @@ def test_columns_and_ids(items):
 
 
 def test_mix_and_faithful_not_below_adversarial(items):
+    assert MIX["faithful"] >= MIX["adversarial"]
+    assert sum(MIX.values()) == pytest.approx(1.0)
     for task, group in items.groupby("task"):
         assert len(group) == 900
         share = group["condition"].value_counts(normalize=True)
         for condition, target in MIX.items():
             assert abs(share[condition] - target) <= 0.02, (task, condition, share[condition])
-    # TODO: verificar. The design asks that faithful never falls below adversarial, but MIX
-    # (Task 5 brief, verbatim) has faithful 0.30 < adversarial 0.35, so the rule cannot hold
-    # with these fractions. What does hold: in SER and VSC every text of a symmetric pair is
-    # seen as faithful as often as as adversarial (`test_symmetric_pairs_share_text`).
+        # the realized faithful share never falls below the adversarial one, on the whole task
+        # and on each split
+        assert share["faithful"] >= share["adversarial"], (task, dict(share))
+        for split, part in group.groupby("split"):
+            n = part["condition"].value_counts()
+            assert n.get("faithful", 0) >= n.get("adversarial", 0), (task, split, dict(n))
 
 
 def test_symmetric_pairs_share_text(items):

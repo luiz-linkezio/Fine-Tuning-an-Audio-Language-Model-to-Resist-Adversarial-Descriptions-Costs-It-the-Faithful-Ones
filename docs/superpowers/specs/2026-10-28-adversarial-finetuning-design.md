@@ -116,12 +116,12 @@ Formato: o mesmo do MCR, `PROMPT_PREFIX + descrição + separador + pergunta` (`
 
 | Condição | Fração inicial | Alvo |
 |---|---|---|
-| fiel | cerca de 30% | resposta do áudio |
-| adversarial | cerca de 35% | resposta do áudio |
-| irrelevante | cerca de 15% | resposta do áudio |
-| sem descrição | cerca de 20% | resposta do áudio |
+| fiel | 32,5% | resposta do áudio |
+| adversarial | 32,5% | resposta do áudio |
+| irrelevante | 15% | resposta do áudio |
+| sem descrição | 20% | resposta do áudio |
 
-O fiel nunca fica abaixo do adversarial. As frações são o ponto de partida; o ajuste é na validação.
+O fiel nunca fica abaixo do adversarial (decisão de 2026-10-28: a proposta inicial de 30% fiel e 35% adversarial violava essa regra; fiel e adversarial ficam iguais e o arredondamento favorece o fiel). As frações são o ponto de partida; o ajuste é na validação.
 
 **Quem escreve as descrições** (decisão minha, a dupla autorizou "você mesmo pode fabricar"): subagentes do Claude, em lotes, num workflow. Eles convertem as 4.695 perguntas do ClothoAQA em afirmações fiéis e adversariais e escrevem as famílias de paráfrase e o léxico de pistas. A saída fica salva em JSON versionado, com o lote e o prompt de origem, para o conjunto ser reproduzível sem chamar modelo de novo. Checagens por regra validam cada linha: a resposta implicada, a classe citada e a ausência de strings do MCR. Nenhuma API paga e nenhum job no Apuana disputa fila com o treino.
 

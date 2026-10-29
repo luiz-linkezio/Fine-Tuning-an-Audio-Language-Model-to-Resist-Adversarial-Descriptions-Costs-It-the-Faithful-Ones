@@ -54,7 +54,9 @@ from lwim.ft.text_bank import (
     render_question,
 )
 
-MIX = {"faithful": 0.30, "adversarial": 0.35, "irrelevant": 0.15, "neutral": 0.20}
+# faithful equals adversarial and apportion breaks the tie toward the earlier key, so the
+# faithful count never falls below the adversarial count (design ruling of 2026-10-28)
+MIX = {"faithful": 0.325, "adversarial": 0.325, "irrelevant": 0.15, "neutral": 0.20}
 MCR_FORMAT_SHARE = 0.275
 DEV_SHARE = 0.05
 SPLITS = ("train", "dev_seen", "dev_heldout", "dev_mcr_format")
