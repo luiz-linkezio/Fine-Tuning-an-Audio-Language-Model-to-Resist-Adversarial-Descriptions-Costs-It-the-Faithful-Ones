@@ -10,18 +10,27 @@ the GPU is computed here, without generation unless stated:
     R3  the 3 text conditions without audio:    candidate scores and hidden states.
     R4  SER and VSC, faithful text with the audio of another class (`faithful_swapped`):
         candidate scores, hidden states and the greedy answer.
+    E1  the 4 conditions with their own audio, for a base or fine-tuned model: candidate
+        scores and the greedy answer, without hidden states (the metrics of the base paper).
+    DEV the items of one of our validation files (`data/ft/<version>/dev_*.jsonl`): candidate
+        scores only. The answer column of the file is the ground truth and its audio paths
+        are relative to the file's folder.
+
+Whether a round generates is the `generate` key of the round, never its name.
 """
 
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import torch
 import transformers
 from tqdm.auto import tqdm
 
-from lwim.data.mcr_bench import ANSWERS, CONDITIONS, TEXT_CONDITIONS, load_audio
-from lwim.inference.storage import ConditionWriter
+from lwim.data.mcr_bench import ANSWERS, CONDITIONS, TASKS, TEXT_CONDITIONS, load_audio
+from lwim.inference.storage import ConditionWriter, read_jsonl
 from lwim.model.answer_space import (
     END_OF_TURN,
     PARTS,
@@ -39,21 +48,69 @@ ROUNDS = {
         "conditions": CONDITIONS,
         "audio": "own",
         "hidden": False,
+        "generate": False,
     },
     "R3": {
         "tasks": ("AQA", "VSC", "SER"),
         "conditions": TEXT_CONDITIONS,
         "audio": "none",
         "hidden": True,
+        "generate": False,
     },
     "R4": {
         "tasks": ("SER", "VSC"),
         "conditions": ("faithful_swapped",),
         "audio": "swapped",
         "hidden": True,
+        "generate": True,
+    },
+    "E1": {
+        "tasks": ("AQA", "VSC", "SER"),
+        "conditions": CONDITIONS,
+        "audio": "own",
+        "hidden": False,
+        "generate": True,
+    },
+    "DEV": {
+        "tasks": TASKS,
+        "conditions": CONDITIONS,
+        "audio": "own",
+        "hidden": False,
+        "generate": False,
+        "items_file": True,  # items from a jsonl file of our validation sets, not MCR-Bench
     },
 }
-R4_MAX_NEW_TOKENS = 64  # as the baseline run
+MAX_NEW_TOKENS = 64  # as the baseline run
+
+
+def load_items_jsonl(path):
+    """The items of one of our dataset files, with the columns that `round_jobs` uses.
+
+    `answer` becomes `gt`, `audio` keeps the path as written in the file and `audio_path`
+    is resolved against the file's folder. `index` is the line of the item in the file.
+    """
+    path = Path(path)
+    records, broken = read_jsonl(path)
+    if broken or not records:
+        raise ValueError(f"{path}: {len(records)} items, {broken} broken lines")
+    items = pd.DataFrame(records).rename(columns={"answer": "gt"})
+    unknown = set(items["task"]) - set(TASKS) | set(items["condition"]) - set(CONDITIONS)
+    if unknown:
+        raise ValueError(f"{path}: unknown tasks or conditions {sorted(unknown)}")
+    items["index"] = range(len(items))
+    items["audio"] = items["audio_path"]
+    items["audio_path"] = [str(path.parent / audio) for audio in items["audio"]]
+    return items
+
+
+def job_item_ids(jobs):
+    """For each task, its item ids in the order of the jobs, each id once."""
+    item_ids = {}
+    for (task, _), calls in jobs.items():
+        ids = item_ids.setdefault(task, [])
+        seen = set(ids)
+        ids += [item_id for item_id in calls["item_id"] if item_id not in seen]
+    return item_ids
 
 
 def round_jobs(round_name, items, swaps=None):
@@ -63,6 +120,16 @@ def round_jobs(round_name, items, swaps=None):
     for task in spec["tasks"]:
         frame = items[items["task"] == task].reset_index(drop=True)
         for condition in spec["conditions"]:
+            if spec.get("items_file"):  # one item per condition: each job has its own items
+                calls = frame[frame["condition"] == condition].reset_index(drop=True)
+                if calls.empty:
+                    continue
+                columns = ["item_id", "index", "task", "gt", "audio", "audio_path", "text"]
+                calls = calls[columns].copy()
+                calls["row"] = range(len(calls))
+                calls["audio_source"] = calls["item_id"]
+                jobs[task, condition] = calls
+                continue
             calls = frame[["item_id", "index", "task", "gt", "audio", "audio_path"]].copy()
             calls["row"] = range(len(calls))
             if spec["audio"] == "swapped":
@@ -92,7 +159,7 @@ def run_settings(round_name, precision, model_id, revision, limit, extra=None):
         "score_parts": list(PARTS),
         "end_token": END_OF_TURN,
         "save_hidden_states": ROUNDS[round_name]["hidden"],
-        "r4_max_new_tokens": R4_MAX_NEW_TOKENS if round_name == "R4" else None,
+        "max_new_tokens": MAX_NEW_TOKENS if ROUNDS[round_name]["generate"] else None,
         **(extra or {}),
     }
 
@@ -172,9 +239,9 @@ def run_round(round_name, model, processor, jobs, run_dir, reference_dir=None):
                 "n_audio_tokens": n_audio_tokens,
                 "best_answer": best_answer(scores, ANSWERS[task]),
             }
-            if round_name == "R4":
+            if spec["generate"]:
                 record["generated_text"], record["n_new_tokens"] = greedy_answer(
-                    model, processor, inputs, R4_MAX_NEW_TOKENS
+                    model, processor, inputs, MAX_NEW_TOKENS
                 )
             record["latency_ms"] = round((time.perf_counter() - start) * 1000, 1)
             if reference is not None:

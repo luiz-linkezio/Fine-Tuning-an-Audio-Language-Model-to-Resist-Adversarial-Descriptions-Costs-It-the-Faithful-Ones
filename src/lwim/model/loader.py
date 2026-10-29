@@ -6,7 +6,14 @@ The precisions are those of `notebooks/reproduction.ipynb` (Section 3):
     "4bit-audio-bf16"  4-bit language model only, the audio path in bf16 (local 12 GB GPU).
 Unlike the notebook, no hook trims the output head: the scoring code computes logits only
 at the positions it needs.
+
+A fine-tuned model comes either as a LoRA adapter (`adapter`, a folder with
+`adapter_model.safetensors`) or as a full checkpoint (`checkpoint`, a folder saved with
+`save_pretrained`). The processor always comes from the pinned revision.
 """
+
+import hashlib
+from pathlib import Path
 
 import torch
 from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2AudioForConditionalGeneration
@@ -30,16 +37,65 @@ def four_bit_config(precision):
     )
 
 
-def load_model(precision, device="cuda"):
-    """The model in eval mode on one device, and its processor."""
+def load_model(precision, device="cuda", adapter=None, checkpoint=None):
+    """The model in eval mode on one device, and its processor.
+
+    With `adapter`, the LoRA adapter is applied to the base model; in bf16 it is merged into
+    the weights (`merge_and_unload`), in 4 bits it stays as separate layers on top of the
+    quantized base. With `checkpoint`, the weights come from that folder, without revision.
+    """
+    if adapter is not None and checkpoint is not None:
+        raise ValueError("give an adapter or a checkpoint, not both")
     if precision not in PRECISIONS:
         raise ValueError(f"precision must be one of {PRECISIONS}, not {precision!r}")
     processor = AutoProcessor.from_pretrained(MODEL_ID, revision=REVISION)
-    kwargs = {"revision": REVISION, "dtype": torch.bfloat16, "device_map": {"": device}}
+    kwargs = {"dtype": torch.bfloat16, "device_map": {"": device}}
     if precision != "bf16":
         kwargs["quantization_config"] = four_bit_config(precision)
-    model = Qwen2AudioForConditionalGeneration.from_pretrained(MODEL_ID, **kwargs).eval()
-    return model, processor
+    if checkpoint is not None:
+        source = str(checkpoint)
+    else:
+        source, kwargs["revision"] = MODEL_ID, REVISION
+    model = Qwen2AudioForConditionalGeneration.from_pretrained(source, **kwargs)
+    if adapter is not None:
+        from peft import PeftModel
+
+        model = PeftModel.from_pretrained(model, str(adapter))
+        if precision == "bf16":
+            model = model.merge_and_unload()
+    return model.eval(), processor
+
+
+def model_source(adapter=None, checkpoint=None):
+    """Where the weights come from: "base", "adapter:<folder>" or "checkpoint:<folder>"."""
+    if adapter is not None:
+        return f"adapter:{Path(adapter).resolve()}"
+    if checkpoint is not None:
+        return f"checkpoint:{Path(checkpoint).resolve()}"
+    return "base"
+
+
+def file_sha256(path):
+    """sha256 of a file, read in 16 MB blocks."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        while block := handle.read(1 << 24):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def weights_sha256(adapter=None, checkpoint=None):
+    """{file name: sha256} of the adapter or of the checkpoint shards; None for the base model."""
+    if adapter is not None:
+        files = [Path(adapter) / "adapter_model.safetensors"]
+    elif checkpoint is not None:
+        files = sorted(Path(checkpoint).glob("*.safetensors"))
+    else:
+        return None
+    missing = [str(path) for path in files if not path.is_file()]
+    if not files or missing:
+        raise FileNotFoundError(f"no weights in {adapter or checkpoint}: {missing}")
+    return {path.name: file_sha256(path) for path in files}
 
 
 def model_shape(model):

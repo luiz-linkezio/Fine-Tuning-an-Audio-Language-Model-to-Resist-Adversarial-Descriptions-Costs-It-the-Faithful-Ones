@@ -1,7 +1,12 @@
-"""Run one inference round of the method (R1 scores, R3, R4) into `outputs/runs/<round>_<precision>/`.
+"""Run one inference round (R1 scores, R3, R4, E1, DEV) into `outputs/runs/<round>_<precision>[_<tag>]/`.
 
 See `lwim.inference.runner` for what each round computes. The run resumes by itself: calls
 already on disk are skipped, so an interrupted or preempted job is resubmitted as is.
+Without `--tag`, a run with `--limit N` goes to `<round>_<precision>_nN/`.
+
+A fine-tuned model is given by `--adapter` (LoRA folder) or `--checkpoint` (full model
+folder); the manifest records its source and the sha256 of its weights. Always give a
+`--tag` with them, so that their runs do not land in the folder of the base model.
 
 Usage:
     python scripts/run_inference.py --round R1 --precision bf16 \
@@ -11,6 +16,11 @@ Usage:
     # smoke test on the local 12 GB GPU: 5 items per task, outputs in R1_4bit-audio-bf16_n5/
     python scripts/run_inference.py --round R1 --precision 4bit-audio-bf16 --limit 5 \
         --reference outputs/runs/repro_4bit-audio-bf16_greedy_base
+    # fine-tuned models on MCR-Bench, and the base model on one of our validation files
+    python scripts/run_inference.py --round E1 --precision bf16 --adapter outputs/ft/<run> \
+        --tag lora_r16
+    python scripts/run_inference.py --round DEV --precision bf16 \
+        --items data/ft/v1/dev_mcr_format.jsonl --tag base_dev_mcr_format
 """
 
 import argparse
@@ -27,13 +37,23 @@ from lwim.data.splits import load_splits
 from lwim.inference.runner import (
     ROUNDS,
     describe_candidates,
+    job_item_ids,
+    load_items_jsonl,
     round_jobs,
     run_environment,
     run_round,
     run_settings,
 )
 from lwim.inference.storage import check_manifest
-from lwim.model.loader import MODEL_ID, PRECISIONS, REVISION, load_model
+from lwim.model.loader import (
+    MODEL_ID,
+    PRECISIONS,
+    REVISION,
+    file_sha256,
+    load_model,
+    model_source,
+    weights_sha256,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SWAP_SEED = 0
@@ -67,8 +87,21 @@ def parse_args():
     parser.add_argument(
         "--reference", default=None, help="R1 only: baseline run whose hidden states must match"
     )
+    parser.add_argument(
+        "--items", default=None, help="DEV only: jsonl file of our dataset (data/ft/<version>/)"
+    )
+    weights = parser.add_mutually_exclusive_group()
+    weights.add_argument("--adapter", default=None, help="LoRA adapter folder")
+    weights.add_argument("--checkpoint", default=None, help="full fine-tuned model folder")
+    parser.add_argument("--tag", default=None, help="suffix of the run folder")
     parser.add_argument("--out", default=str(REPO_ROOT / "outputs" / "runs"))
     return parser.parse_args()
+
+
+def run_folder_name(round_name, precision, tag=None, limit=None):
+    """<round>_<precision>_<tag>, or <round>_<precision>_n<limit> without a tag."""
+    suffix = tag if tag else (f"n{limit}" if limit else None)
+    return f"{round_name}_{precision}" + (f"_{suffix}" if suffix else "")
 
 
 def check_reference(reference_dir, precision):
@@ -86,19 +119,29 @@ def check_reference(reference_dir, precision):
 
 def main():
     args = parse_args()
-    items = load_items(args.root)
+    spec = ROUNDS[args.round]
+    if bool(spec.get("items_file")) != (args.items is not None):
+        raise SystemExit("--items is required by DEV and only applies to it")
+    extra = {}
+    if args.items is not None:
+        items_path = Path(args.items)
+        items = load_items_jsonl(items_path)
+        extra = {"items_file": items_path.name, "items_sha256": file_sha256(items_path)}
+    else:
+        items = load_items(args.root)
     if args.limit is not None:
         items = items.groupby("task", sort=False).head(args.limit).reset_index(drop=True)
 
-    extra = {}
     swaps = None
     if args.round == "R4":
         split_path = Path(args.splits)
         swaps = swap_pairs(items, load_splits(split_path), seed=SWAP_SEED)
-        extra = {
-            "splits_sha256": hashlib.sha256(split_path.read_bytes()).hexdigest(),
-            "swap_seed": SWAP_SEED,
-        }
+        extra.update(
+            {
+                "splits_sha256": hashlib.sha256(split_path.read_bytes()).hexdigest(),
+                "swap_seed": SWAP_SEED,
+            }
+        )
     reference_dir = None
     if args.reference is not None:
         if args.round != "R1":
@@ -107,13 +150,17 @@ def main():
         check_reference(reference_dir, args.precision)
         extra["reference_run"] = reference_dir.name
 
+    extra["model_source"] = model_source(args.adapter, args.checkpoint)
+    extra["weights_sha256"] = weights_sha256(args.adapter, args.checkpoint)
+
     jobs = round_jobs(args.round, items, swaps)
-    run_name = f"{args.round}_{args.precision}" + (f"_n{args.limit}" if args.limit else "")
+    run_name = run_folder_name(args.round, args.precision, args.tag, args.limit)
     run_dir = Path(args.out) / run_name
 
-    model, processor = load_model(args.precision, "cuda" if torch.cuda.is_available() else "cpu")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model, processor = load_model(args.precision, device, args.adapter, args.checkpoint)
     settings = run_settings(args.round, args.precision, MODEL_ID, REVISION, args.limit, extra)
-    item_ids = {task: list(calls["item_id"]) for (task, _), calls in jobs.items()}
+    item_ids = job_item_ids(jobs)
     environment = run_environment(model, git_commit())
     environment["candidates"] = {
         task: describe_candidates(processor.tokenizer, task) for task in item_ids
