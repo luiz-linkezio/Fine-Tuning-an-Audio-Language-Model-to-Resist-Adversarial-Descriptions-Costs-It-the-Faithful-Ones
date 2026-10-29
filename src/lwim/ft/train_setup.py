@@ -184,6 +184,77 @@ class JsonlLogCallback(TrainerCallback):
             handle.write(json.dumps(entry) + "\n")
 
 
+ROTARY_BUFFERS = ("inv_freq", "original_inv_freq")
+
+
+def expected_inv_freq(module):
+    """The inverse frequencies a rotary embedding module's config gives, in fp32 on the CPU."""
+    rope_type = getattr(module, "rope_type", "default")
+    if rope_type == "default":
+        init = module.compute_default_rope_parameters
+    else:
+        from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
+
+        init = ROPE_INIT_FUNCTIONS[rope_type]
+    inv_freq, _ = init(module.config)
+    return inv_freq.detach().float().cpu()
+
+
+def rotary_buffer_problems(model, device):
+    """What is wrong with the rotary buffers (`ROTARY_BUFFERS`) of `model`: not on `device`, not
+    finite, or not the values of the config (within the rounding of their dtype)."""
+    device = torch.device(device)
+    modules = [(n, m) for n, m in model.named_modules() if hasattr(m, "inv_freq")]
+    if not modules:
+        return ["no rotary embedding (a module with inv_freq) in the model"]
+    problems = []
+    for module_name, module in modules:
+        expected = expected_inv_freq(module)
+        for buffer_name in ROTARY_BUFFERS:
+            name = f"{module_name}.{buffer_name}"
+            buffer = getattr(module, buffer_name, None)
+            if buffer is None:
+                continue
+            if buffer.device != device:
+                problems.append(f"{name} is on {buffer.device}, not {device}")
+                continue
+            if not buffer.is_floating_point() or buffer.shape != expected.shape:
+                problems.append(f"{name} is {buffer.dtype} {tuple(buffer.shape)}, expected "
+                                f"floating point {tuple(expected.shape)}")  # fmt: skip
+                continue
+            values = buffer.detach().float().cpu()
+            if not torch.isfinite(values).all():
+                problems.append(f"{name} has non-finite values")
+                continue
+            rtol = 4 * torch.finfo(buffer.dtype).eps
+            if not torch.allclose(values, expected, rtol=rtol, atol=0):
+                worst = ((values - expected).abs() / expected.abs()).max().item()
+                problems.append(
+                    f"{name} differs from the config's values (max rel diff {worst:.3g})"
+                )
+    return problems
+
+
+class RotaryBufferCheck(TrainerCallback):
+    """Raises at the start of training, on every process, when a rotary buffer is wrong.
+
+    inv_freq and original_inv_freq are non-persistent buffers: no checkpoint holds them, so
+    the saved weights and a reload of them cannot show a wrong value. Under FSDP2 with
+    cpu_ram_efficient_loading only rank 0 loads the model; the other ranks get these buffers
+    re-initialized by transformers and re-registered by accelerate after sharding. Wrong but
+    finite values there would train that rank's half of every batch with broken positions.
+    `on_train_begin` runs after the Trainer has prepared (sharded) the model.
+    """
+
+    def on_train_begin(self, args, state, control, model=None, **kwargs):
+        problems = rotary_buffer_problems(model, args.device)
+        if problems:
+            rank = os.environ.get("RANK", "0")
+            raise RuntimeError(
+                f"rank {rank}: rotary position buffers are wrong:\n    " + "\n    ".join(problems)
+            )
+
+
 def is_main_process():
     """Rank 0 under torchrun, or the only process."""
     return int(os.environ.get("RANK", "0")) == 0

@@ -446,3 +446,67 @@ def test_jsonl_log_records_peak_host_memory(tmp_path):
     entry = json.loads(path.read_text())
     assert entry["loss"] == 1.5
     assert entry["peak_host_rss_gb"] > 0
+
+
+# --- rotary position buffers at the start of training ------------------------------------
+
+
+def rotary_module(model):
+    (module,) = [m for m in model.modules() if hasattr(m, "inv_freq")]
+    return module
+
+
+def test_rotary_check_accepts_the_buffers_of_the_config(tmp_path):
+    from lwim.ft.train_setup import RotaryBufferCheck
+
+    args, state, control = callback_inputs(tmp_path)
+    model = tiny_model(vocab_size=1000)
+    RotaryBufferCheck().on_train_begin(args, state, control, model=model)
+    # bf16 buffers (a model cast as a whole) are the config's values rounded to bf16
+    RotaryBufferCheck().on_train_begin(args, state, control, model=model.to(torch.bfloat16))
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        pytest.param(lambda b: torch.zeros_like(b), id="zeros"),
+        pytest.param(lambda b: b * 1.01, id="scaled"),
+        pytest.param(lambda b: torch.full_like(b, math.nan), id="nan"),
+        pytest.param(lambda b: torch.empty_like(b, device="meta"), id="meta"),
+        pytest.param(lambda b: b[:-1].clone(), id="shape"),
+    ],
+)
+@pytest.mark.parametrize("buffer", ["inv_freq", "original_inv_freq"])
+def test_rotary_check_rejects_a_corrupted_buffer(tmp_path, buffer, corrupt):
+    from lwim.ft.train_setup import RotaryBufferCheck
+
+    args, state, control = callback_inputs(tmp_path)
+    model = tiny_model(vocab_size=1000)
+    module = rotary_module(model)
+    setattr(module, buffer, corrupt(getattr(module, buffer)))
+    with pytest.raises(RuntimeError, match=buffer):
+        RotaryBufferCheck().on_train_begin(args, state, control, model=model)
+
+
+def test_rotary_check_needs_a_rotary_embedding(tmp_path):
+    from lwim.ft.train_setup import RotaryBufferCheck
+
+    args, state, control = callback_inputs(tmp_path)
+    with pytest.raises(RuntimeError, match="no rotary"):
+        RotaryBufferCheck().on_train_begin(args, state, control, model=torch.nn.Linear(2, 2))
+
+
+def test_full_run_refuses_broken_rotary_buffers(processor, tmp_path):
+    """The full mode checks the buffers after the Trainer prepared the model (FSDP2 on the
+    cluster), before the first step: training never starts with broken positions."""
+    data = write_dataset(tmp_path / "data")
+    out = tmp_path / "out"
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    module = rotary_module(model)
+    module.inv_freq = torch.rand_like(module.inv_freq)
+    argv = ["--mode", "full", "--data", str(data), "--out", str(out), "--lr", "0",
+            "--max-steps", "2", "--batch-size", "2", "--num-workers", "0", "--cpu"]  # fmt: skip
+    with pytest.raises(RuntimeError, match="inv_freq"):
+        train_ft.main(argv, model=model, processor=processor)
+    assert not (out / "final").exists()
+    assert not (out / "train_log.jsonl").exists()

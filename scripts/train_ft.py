@@ -21,8 +21,9 @@ Modes (see `lwim.ft.train_setup`):
     lora  one process (one GPU); checkpoints every --save-steps and at a time-budget stop,
           only the last one kept; --resume continues from it.
     full  with 2 processes (torchrun), FSDP2 full shard of the decoder and encoder layers,
-          activation checkpointing, rank 0 loads the weights; no checkpoints. Rank 0 writes the
-          gathered weights in bf16.
+          activation checkpointing, rank 0 loads the weights; no checkpoints. Every process
+          checks its rotary position buffers before the first step (`RotaryBufferCheck`).
+          Rank 0 writes the gathered weights in bf16.
 
 The time budget (--time-budget-min) is the wall time from the start of the script, and the save
 margin is taken out of it here and only here: training stops when less than `SAVE_MARGIN_S`
@@ -68,6 +69,7 @@ with warnings.catch_warnings():
     from lwim.ft.collate import AudioCollator
     from lwim.ft.train_setup import (
         JsonlLogCallback,
+        RotaryBufferCheck,
         TimeBudgetCallback,
         TrainItems,
         is_main_process,
@@ -434,12 +436,16 @@ def main(argv=None, model=None, processor=None):
         deadline_unix=deadline, margin_s=SAVE_MARGIN_S, save_on_stop=args.mode == "lora"
     )
     time_budget.install_signal()
+    callbacks = [time_budget, JsonlLogCallback(log_path)]
+    if args.mode == "full":
+        # Before the first step, on every process, after FSDP2 has sharded the model.
+        callbacks.insert(0, RotaryBufferCheck())
     trainer = AnswerOnlyTrainer(
         model=model,
         args=training_args,
         train_dataset=TrainItems(items, processor),
         data_collator=AudioCollator(processor),
-        callbacks=[time_budget, JsonlLogCallback(log_path)],
+        callbacks=callbacks,
     )
     # An explicit folder: True would make the Trainer take the newest checkpoint-*, complete or not.
     trainer.train(resume_from_checkpoint=str(resume_from) if resume_from else None)
