@@ -40,6 +40,11 @@
 #                             MELD_CSV_DIR (default data/meld_csv, pushed by push.sh)
 #     EVALUATE=0|1            run evaluate.py (default 1 for DEV and E1, 0 for R3 and R4)
 #     MIN_VRAM_GB=40          abort if the GPU we got is smaller
+#     ALLOW_PARTIAL=1         evaluate weights of an unfinished training run anyway. Without it
+#                             the job exits before loading the model when ADAPTER/CHECKPOINT
+#                             holds train_end.json with "stopped_early": true (the time budget
+#                             stopped the run), or is a final/ folder without train_end.json
+#                             (cut short while train_ft.py wrote it)
 #
 # Every round resumes by itself: a timed-out job is resubmitted as is.
 
@@ -60,6 +65,7 @@ ITEMS="${ITEMS:-}"
 LIMIT="${LIMIT:-}"
 BASELINE_TAG="${BASELINE_TAG:-}"
 EXCLUDE_SER_SUSPECT="${EXCLUDE_SER_SUSPECT:-0}"
+ALLOW_PARTIAL="${ALLOW_PARTIAL:-0}"
 export MELD_CSV_DIR="${MELD_CSV_DIR:-$SLURM_SUBMIT_DIR/data/meld_csv}"
 MIN_VRAM_GB="${MIN_VRAM_GB:-40}"
 RUNS_DIR="outputs/runs"
@@ -92,6 +98,28 @@ if [[ -n "$CHECKPOINT" && ! -f "$CHECKPOINT/config.json" ]]; then
     echo "ERROR: $CHECKPOINT/config.json not found."
     [[ -f "$CHECKPOINT/final/config.json" ]] && echo "       train_ft.py writes the model to final/: CHECKPOINT=$CHECKPOINT/final"
     exit 1
+fi
+# Weights of an unfinished training run (train_ft.py: final/train_end.json says stopped_early,
+# or final/ has no train_end.json) are refused unless ALLOW_PARTIAL=1.
+WEIGHTS="${ADAPTER:-$CHECKPOINT}"
+if [[ -n "$WEIGHTS" ]]; then
+    PARTIAL=""
+    if [[ -f "$WEIGHTS/train_end.json" ]]; then
+        if grep -Eq '"stopped_early": *true' "$WEIGHTS/train_end.json"; then
+            PARTIAL="is from a run its time budget stopped: $(tr -d '\n' < "$WEIGHTS/train_end.json")"
+        fi
+    elif [[ "$(basename "$(cd "$WEIGHTS" && pwd -P)")" == "final" ]]; then
+        PARTIAL="has no train_end.json: train_ft.py was cut short while writing it"
+    fi
+    if [[ -n "$PARTIAL" ]]; then
+        if [[ "$ALLOW_PARTIAL" != "1" ]]; then
+            echo "ERROR: $WEIGHTS $PARTIAL"
+            echo "       Resume the training (resubmit train_ft.sbatch with the same RUN), or set"
+            echo "       ALLOW_PARTIAL=1 to evaluate these weights anyway."
+            exit 1
+        fi
+        echo "WARNING: $WEIGHTS $PARTIAL (ALLOW_PARTIAL=1)"
+    fi
 fi
 if [[ "$EXCLUDE_SER_SUSPECT" == "1" ]]; then
     if [[ "$ROUND" == "DEV" ]]; then
@@ -191,10 +219,6 @@ if [[ "$ROUND" != "DEV" ]]; then
         export MCR_BENCH_ROOT="$DATA_SRC"
     fi
     echo "data: $MCR_BENCH_ROOT"
-fi
-WEIGHTS="${ADAPTER:-$CHECKPOINT}"
-if [[ -n "$WEIGHTS" ]] && grep -Eq '"stopped_early": *true' "$WEIGHTS/train_end.json" 2>/dev/null; then
-    echo "WARNING: $WEIGHTS is from a run its time budget stopped: $(tr -d '\n' < "$WEIGHTS/train_end.json")"
 fi
 MODEL_DESC="base"
 [[ -n "$ADAPTER" ]] && MODEL_DESC="adapter $ADAPTER"
