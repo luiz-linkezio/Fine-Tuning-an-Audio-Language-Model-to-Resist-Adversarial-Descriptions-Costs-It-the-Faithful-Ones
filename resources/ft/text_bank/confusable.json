@@ -1,4 +1,82 @@
 {
- "SER": [],
- "VSC": []
+ "SER": [
+  [
+   "neutral",
+   "angry"
+  ],
+  [
+   "neutral",
+   "happy"
+  ],
+  [
+   "disgusted",
+   "angry"
+  ],
+  [
+   "sad",
+   "angry"
+  ],
+  [
+   "surprised",
+   "angry"
+  ],
+  [
+   "surprised",
+   "neutral"
+  ],
+  [
+   "angry",
+   "disgusted"
+  ],
+  [
+   "angry",
+   "happy"
+  ],
+  [
+   "disgusted",
+   "surprised"
+  ],
+  [
+   "fearful",
+   "neutral"
+  ],
+  [
+   "fearful",
+   "surprised"
+  ],
+  [
+   "happy",
+   "fearful"
+  ],
+  [
+   "happy",
+   "neutral"
+  ],
+  [
+   "sad",
+   "disgusted"
+  ]
+ ],
+ "VSC": [
+  [
+   "Sniff",
+   "Throat clearing"
+  ],
+  [
+   "Throat clearing",
+   "Cough"
+  ],
+  [
+   "Sniff",
+   "Sigh"
+  ],
+  [
+   "Sneeze",
+   "Cough"
+  ],
+  [
+   "Sneeze",
+   "Throat clearing"
+  ]
+ ]
 }
