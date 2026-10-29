@@ -279,6 +279,13 @@ if [[ "$LONGEST" == "1" ]]; then
     python scripts/longest_ft_items.py --data "$DATA_DIR" --n $(( 2 * BATCH_SIZE * GPUS )) \
         --out "$TRAIN_DIR"
 fi
+# The bf16 save writes about 16 GB (full model) at the very end: check the disk first.
+mkdir -p "$(dirname "$OUT_DIR")"
+FREE_GB=$(df --output=avail -BG "$(dirname "$OUT_DIR")" | tail -1 | tr -dc 0-9)
+if [[ "${FREE_GB:-0}" -lt 25 ]]; then
+    echo "ERROR: only ${FREE_GB:-?} GB free under $(dirname "$OUT_DIR"); the full model needs about 16 GB to save"
+    exit 1
+fi
 echo "smoke | GPUs $GPUS (min VRAM ${VRAM_GB} GB) | data $TRAIN_DIR | out $OUT_DIR | batch $BATCH_SIZE per GPU"
 echo "OMP_NUM_THREADS=$OMP_NUM_THREADS | HF_HOME=$HF_HOME"
 CMD=(torchrun --standalone --nproc_per_node="$GPUS" scripts/train_ft.py --mode full
@@ -322,6 +329,9 @@ memory_peaks "after training"
 if [[ "$status" -ne 0 ]]; then
     echo "FAIL: training exited with $status; see the traceback above."
     exit "$status"
+fi
+if [[ "$loss_status" -ne 0 && "$loss_status" -ne 2 ]]; then
+    echo "WARNING: the step-loss check itself failed (exit $loss_status); loss not checked."
 fi
 if [[ "$loss_status" -eq 2 ]]; then
     echo "FAIL: a step loss is not finite (see above)."

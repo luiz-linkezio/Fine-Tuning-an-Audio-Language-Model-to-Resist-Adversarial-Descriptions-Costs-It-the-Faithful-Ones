@@ -268,6 +268,14 @@ fi
 echo "mode $MODE | GPUs $GPUS (min VRAM ${VRAM_GB} GB) | data $DATA_DIR | out $OUT_DIR"
 echo "budget ${BUDGET_MIN} min incl. 10 min to save ($BUDGET_SOURCE) | OMP_NUM_THREADS=$OMP_NUM_THREADS | HF_HOME=$HF_HOME"
 
+# The bf16 save writes about 16 GB (full model) at the very end: check the disk first.
+mkdir -p "$(dirname "$OUT_DIR")"
+FREE_GB=$(df --output=avail -BG "$(dirname "$OUT_DIR")" | tail -1 | tr -dc 0-9)
+if [[ "$MODE" == full && "${FREE_GB:-0}" -lt 25 ]]; then
+    echo "ERROR: only ${FREE_GB:-?} GB free under $(dirname "$OUT_DIR"); the full model needs about 16 GB to save"
+    exit 1
+fi
+
 # --- training -----------------------------------------------------------------------
 ARGS=(--mode "$MODE" --data "$DATA_DIR" --out "$OUT_DIR" --time-budget-min "$BUDGET_MIN")
 ARGS+=(${RESUME[@]+"${RESUME[@]}"} ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"})
