@@ -449,3 +449,27 @@ def test_source_downloads_records_download_json_hashes(tmp_path):
     }
     assert found["vocalsound"] is None
     assert set(found) == set(build.SOURCE_DIRS)
+
+
+def test_drop_short_clips_removes_empty_audio():
+    build = load_script()
+    allowed = pd.DataFrame(
+        {
+            "source": ["vocalsound", "vocalsound", "meld"],
+            "clip_id": ["a", "b", "c"],
+            "audio_path": ["/x/a.wav", "/x/b.wav", "/x/c.wav"],
+        }
+    )
+    lengths = {"/x/a.wav": 0, "/x/b.wav": 16_000, "/x/c.wav": 100}
+    kept, removed = build.drop_short_clips(allowed, lengths, build.MIN_TRIMMED_SAMPLES)
+    assert list(kept["clip_id"]) == ["b"]
+    assert list(removed["clip_id"]) == ["a", "c"]
+    assert set(removed["reason"]) == {"short_audio"}
+
+
+def test_write_clip_refuses_empty_audio(tmp_path):
+    build = load_script()
+    source = tmp_path / "empty.wav"
+    sf.write(source, np.zeros(0, dtype=np.int16), 16_000, subtype="PCM_16")
+    with pytest.raises(ValueError, match="no samples"):
+        build._write_clip((str(source), str(tmp_path / "out.flac")))

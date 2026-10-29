@@ -391,6 +391,16 @@ def filter_captions(captions, block):
     return kept, removed
 
 
+MIN_TRIMMED_SAMPLES = SAMPLING_RATE // 10  # 0.1 s of sound after trimming silent ends
+
+
+def drop_short_clips(allowed, lengths, min_samples):
+    """(kept rows, removed rows with reason `short_audio`): clips whose trimmed audio is
+    shorter than `min_samples`. Some VocalSound files are a bare WAV header."""
+    short = allowed["audio_path"].map(lambda path: lengths.get(path, 0) < min_samples)
+    return allowed[~short], allowed[short].assign(reason="short_audio")
+
+
 REMOVED_COLUMNS = ["source", "task", "clip_id", "split", "question", "reason", "text"]
 
 
@@ -400,6 +410,8 @@ def _write_clip(job):
     source, target = job
     waveform, _ = librosa.load(source, sr=SAMPLING_RATE, mono=True)
     pcm = np.clip(np.round(waveform * 32768.0), -32768, 32767).astype(np.int16)
+    if len(pcm) == 0:
+        raise ValueError(f"{source} has no samples")
     partial = f"{target}.part"
     sf.write(partial, pcm, SAMPLING_RATE, format="FLAC", subtype="PCM_16")
     os.replace(partial, target)
@@ -530,7 +542,9 @@ def build(args):
     block, allowed, removed, guard_report, layer_b = guard_pool(
         items_mcr, sources, args.workers, args.suspect_seconds
     )
-    log("guard done", started)
+    allowed, removed_short = drop_short_clips(allowed, layer_b.lengths, MIN_TRIMMED_SAMPLES)
+    guard_report["short_audio_rows"] = len(removed_short)
+    log(f"guard done; {len(removed_short)} rows with under 0.1 s of audio dropped", started)
     bank = load_text_bank(args.text_bank)
     problems = validate_text_bank(bank, block)
     if problems:
@@ -545,7 +559,12 @@ def build(args):
     layer_b.final_gate(used, block, items["text"].unique())
     log("final gate passed (ids, PCM hash, near duplicates, texts)", started)
     removed_rows = pd.concat(
-        [removed.reindex(columns=REMOVED_COLUMNS), removed_captions], ignore_index=True
+        [
+            removed.reindex(columns=REMOVED_COLUMNS),
+            removed_short.reindex(columns=REMOVED_COLUMNS),
+            removed_captions,
+        ],
+        ignore_index=True,
     )
     commit, dirty = git_commit()
     manifest = {
