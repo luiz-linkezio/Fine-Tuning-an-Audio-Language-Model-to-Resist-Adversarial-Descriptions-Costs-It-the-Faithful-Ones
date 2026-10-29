@@ -1,0 +1,278 @@
+"""Tests for `lwim.ft.train_setup` and `scripts/train_ft.py`: LoRA reaches only the language model,
+the full mode freezes the audio encoder and the input embeddings, the time budget stops training,
+and two optimizer steps of each mode run end to end and write their outputs.
+
+A tiny Qwen2-Audio with the module names of the real model (2 layers per tower, hidden size 64,
+the real tokenizer's vocabulary) runs on the CPU. The processor of the pinned revision comes from
+the local Hugging Face cache; the tests that need it are skipped when it is not there.
+"""
+
+import importlib.util
+import json
+import math
+import sys
+import time
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+import torch
+
+from lwim.data.mcr_bench import SAMPLING_RATE
+from lwim.model.loader import MODEL_ID, REVISION
+
+# Importing transformers.Trainer imports torch.fx.experimental.optimization, which warns about
+# torch.jit at import time.
+with warnings.catch_warnings():
+    warnings.filterwarnings("ignore", "`torch.jit.script_method` is deprecated", DeprecationWarning)
+    from transformers import TrainerControl, TrainerState, TrainingArguments
+
+    from lwim.ft.train_setup import (
+        LORA_TARGET_REGEX,
+        TimeBudgetCallback,
+        prepare_full,
+        prepare_lora,
+        read_train_items,
+    )
+
+    SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "train_ft.py"
+    spec = importlib.util.spec_from_file_location("train_ft", SCRIPT)
+    train_ft = importlib.util.module_from_spec(spec)
+    sys.modules["train_ft"] = train_ft
+    spec.loader.exec_module(train_ft)
+
+N_LAYERS = 2
+
+
+@pytest.fixture(scope="module")
+def processor():
+    from transformers import AutoProcessor
+
+    try:
+        return AutoProcessor.from_pretrained(MODEL_ID, revision=REVISION, local_files_only=True)
+    except OSError as error:
+        pytest.skip(f"processor of the pinned revision not in the local HF cache: {error}")
+
+
+def tiny_model(vocab_size, audio_token_index=151646):
+    """A fresh Qwen2-Audio with the real model's module names and a tiny size."""
+    from transformers import Qwen2AudioConfig, Qwen2AudioForConditionalGeneration
+
+    torch.manual_seed(0)
+    config = Qwen2AudioConfig(
+        audio_config={
+            "num_mel_bins": 128,
+            "encoder_layers": N_LAYERS,
+            "encoder_attention_heads": 4,
+            "encoder_ffn_dim": 128,
+            "d_model": 64,
+            "max_source_positions": 1500,
+        },
+        text_config={
+            "vocab_size": vocab_size,
+            "hidden_size": 64,
+            "intermediate_size": 128,
+            "num_hidden_layers": N_LAYERS,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+            "tie_word_embeddings": False,
+        },
+        audio_token_index=audio_token_index,
+    )
+    return Qwen2AudioForConditionalGeneration(config)
+
+
+def test_lora_targets_only_language_model():
+    from peft.tuners.lora import LoraLayer
+
+    model = prepare_lora(tiny_model(vocab_size=1000), rank=4, alpha=8)
+    lora_modules = [name for name, module in model.named_modules() if isinstance(module, LoraLayer)]
+    assert len(lora_modules) == N_LAYERS * 7
+    assert not any("audio_tower" in name for name in lora_modules)
+    assert all("language_model.layers." in name for name in lora_modules)
+    # The audio encoder has q/k/v/out projections too; the regex must not match them.
+    assert LORA_TARGET_REGEX.startswith(".*language_model")
+    trainable = {name for name, param in model.named_parameters() if param.requires_grad}
+    assert any("lora_A" in name for name in trainable)
+    assert any("multi_modal_projector" in name for name in trainable)
+    assert not any("audio_tower" in name for name in trainable)
+    assert not any("embed_tokens" in name or "lm_head" in name for name in trainable)
+    # Trainable weights are fp32 (see also the bf16 test below).
+    assert all(param.dtype == torch.float32 for param in model.parameters() if param.requires_grad)
+
+
+def test_lora_upcasts_trainable_weights_of_a_bf16_model():
+    model = prepare_lora(tiny_model(vocab_size=1000).to(torch.bfloat16), rank=4, alpha=8)
+    trainable = [param for param in model.parameters() if param.requires_grad]
+    frozen = [param for param in model.parameters() if not param.requires_grad]
+    assert trainable and all(param.dtype == torch.float32 for param in trainable)
+    assert frozen and all(param.dtype == torch.bfloat16 for param in frozen)
+
+
+def test_full_freezes_audio_and_embeddings():
+    model = prepare_full(tiny_model(vocab_size=1000))
+    for name, param in model.named_parameters():
+        frozen = ".audio_tower." in name or "language_model.embed_tokens" in name
+        assert param.requires_grad is not frozen, name
+    names = {name for name, param in model.named_parameters() if param.requires_grad}
+    assert "lm_head.weight" in names
+    assert any("multi_modal_projector" in name for name in names)
+    assert any("language_model.norm" in name for name in names)
+
+
+def test_full_upcasts_trainable_weights_of_a_bf16_model():
+    model = prepare_full(tiny_model(vocab_size=1000).to(torch.bfloat16))
+    for name, param in model.named_parameters():
+        expected = torch.float32 if param.requires_grad else torch.bfloat16
+        assert param.dtype == expected, name
+
+
+def callback_inputs(tmp_path):
+    args = TrainingArguments(output_dir=str(tmp_path), use_cpu=True, report_to=[])
+    return args, TrainerState(), TrainerControl()
+
+
+def test_time_budget_stops_training(tmp_path):
+    args, state, control = callback_inputs(tmp_path)
+    callback = TimeBudgetCallback(deadline_unix=time.time() - 1)
+    callback.on_step_end(args, state, control)
+    assert control.should_training_stop is True
+
+
+def test_time_budget_margin(tmp_path):
+    args, state, control = callback_inputs(tmp_path)
+    # Ten minutes left, but the margin is 600 s plus one: stop.
+    TimeBudgetCallback(deadline_unix=time.time() + 600, margin_s=601).on_step_end(
+        args, state, control
+    )
+    assert control.should_training_stop is True
+    args, state, control = callback_inputs(tmp_path)
+    TimeBudgetCallback(deadline_unix=time.time() + 3600).on_step_end(args, state, control)
+    assert control.should_training_stop is False
+
+
+def test_time_budget_stop_request(tmp_path):
+    args, state, control = callback_inputs(tmp_path)
+    callback = TimeBudgetCallback(deadline_unix=math.inf)
+    callback.on_step_end(args, state, control)
+    assert control.should_training_stop is False
+    callback.request_stop()
+    callback.on_step_end(args, state, control)
+    assert control.should_training_stop is True
+
+
+def write_dataset(folder, n_items=4):
+    """A jsonl with the Task 5 columns and synthetic audio whose paths are relative to it."""
+    (folder / "audio").mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    rows = []
+    answers = ["Laughter", "Throat clearing", "Sigh", "Cough"]
+    for i in range(n_items):
+        seconds = 1.0 + 0.5 * i
+        t = np.arange(int(seconds * SAMPLING_RATE)) / SAMPLING_RATE
+        waveform = 0.1 * np.sin(2 * np.pi * 220 * (i + 1) * t) + 0.05 * rng.standard_normal(t.size)
+        relative = f"audio/clip{i}.flac"
+        sf.write(folder / relative, waveform.astype(np.float32), SAMPLING_RATE)
+        rows.append(
+            {
+                "item_id": f"FT-VSC-test-{i:06d}",
+                "task": "VSC",
+                "source": "test",
+                "clip_id": f"clip{i}",
+                "audio_path": relative,
+                "condition": "adversarial" if i % 2 else "faithful",
+                "adv_kind": "random" if i % 2 else None,
+                "style": "mcr_exact",
+                "family": "f0",
+                "preamble": "mcr",
+                "question_variant": "mcr",
+                "mcr_format": True,
+                "text": "Description: a short vocal sound.\nWhat vocal sound is this?",
+                "answer": answers[i % len(answers)],
+                "split": "train",
+            }
+        )
+    with open(folder / "train.jsonl", "w") as handle:
+        handle.writelines(json.dumps(row) + "\n" for row in rows)
+    return folder
+
+
+def test_train_items_resolve_audio_against_the_jsonl(tmp_path):
+    data = write_dataset(tmp_path / "data")
+    items = read_train_items(data)
+    assert len(items) == 4
+    assert all(Path(path).is_absolute() and Path(path).exists() for path in items["audio_path"])
+
+
+def test_train_items_reject_unknown_answers(tmp_path):
+    data = write_dataset(tmp_path / "data")
+    lines = (data / "train.jsonl").read_text().splitlines()
+    row = json.loads(lines[0])
+    row["answer"] = "laughter"  # not the spelling of ANSWERS
+    lines[0] = json.dumps(row)
+    (data / "train.jsonl").write_text("\n".join(lines) + "\n")
+    with pytest.raises(ValueError, match="answer"):
+        read_train_items(data)
+
+
+def run_two_steps(mode, processor, tmp_path):
+    data = write_dataset(tmp_path / f"data-{mode}")
+    out = tmp_path / f"out-{mode}"
+    argv = [
+        "--mode", mode,
+        "--data", str(data),
+        "--out", str(out),
+        "--lr", "1e-3",
+        "--rank", "4",
+        "--alpha", "8",
+        "--batch-size", "2",
+        "--grad-accum", "1",
+        "--max-steps", "2",
+        "--time-budget-min", "60",
+        "--seed", "0",
+        "--num-workers", "0",
+        "--cpu",
+    ]  # fmt: skip
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    train_ft.main(argv, model=model, processor=processor)
+    return out, model
+
+
+def read_log(out):
+    return [json.loads(line) for line in (out / "train_log.jsonl").read_text().splitlines()]
+
+
+def test_two_step_smoke_both_modes(processor, tmp_path):
+    from safetensors.torch import load_file
+
+    lora, _ = run_two_steps("lora", processor, tmp_path)
+    full, trained = run_two_steps("full", processor, tmp_path)
+    for out, mode in ((lora, "lora"), (full, "full")):
+        args = json.loads((out / "train_args.json").read_text())
+        assert args["mode"] == mode and args["max_steps"] == 2
+        assert args["n_train_items"] == 4
+        losses = [entry for entry in read_log(out) if "loss" in entry]
+        assert [entry["step"] for entry in losses] == [1, 2]
+        assert all(math.isfinite(entry["loss"]) for entry in losses)
+
+    adapter = load_file(lora / "final" / "adapter_model.safetensors")
+    assert any("lora_A" in key for key in adapter)
+    assert any("multi_modal_projector" in key for key in adapter)
+    assert not any("audio_tower" in key for key in adapter)
+    assert (lora / "final" / "adapter_config.json").exists()
+
+    weights = load_file(full / "final" / "model.safetensors")
+    assert all(tensor.dtype == torch.bfloat16 for tensor in weights.values())
+    # The saved names follow transformers' own checkpoint format; what matters is that
+    # from_pretrained reads back the trained weights (the model passed in was trained in place).
+    from transformers import Qwen2AudioForConditionalGeneration
+
+    reloaded = Qwen2AudioForConditionalGeneration.from_pretrained(full / "final")
+    assert reloaded.dtype == torch.bfloat16
+    trained_state = trained.state_dict()
+    reloaded_state = reloaded.state_dict()
+    assert reloaded_state.keys() == trained_state.keys()
+    for key, value in trained_state.items():
+        assert torch.equal(reloaded_state[key], value.to(torch.bfloat16)), key
