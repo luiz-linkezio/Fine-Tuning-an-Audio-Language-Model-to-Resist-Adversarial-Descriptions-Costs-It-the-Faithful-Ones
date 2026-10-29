@@ -10,7 +10,10 @@ of the base paper comes from generation), it reports:
       TIR), the adversarial TIR against the run's own neutral answers and against the
       baseline's neutral answers;
     - 95% paired bootstrap intervals (1,000 resamples, seed 0): the same resampled items for
-      the run and the baseline, also for their difference.
+      the run and the baseline, also for their difference;
+    - DEV runs (no item has all four conditions, but the run and the baseline share item ids
+      per condition): the accuracy of the run minus that of the baseline per condition, on
+      the items both have, with a paired bootstrap interval of the same kind.
 
 A rule is skipped when the run lacks its column (R1 has no generations, the reproduction
 runs have no scores). The numbers are given for all items and again for the test split of
@@ -174,6 +177,43 @@ def paired_bootstrap(run_wide, base_wide=None, n_boot=N_BOOTSTRAP, seed=BOOTSTRA
     return intervals
 
 
+def paired_accuracy(run_correct, base_correct, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED):
+    """Accuracy of the run and of the baseline on the same items, their difference and its 95%
+    percentile interval: each resample draws item rows once and applies them to both."""
+    run = np.asarray(run_correct, dtype=bool)
+    base = np.asarray(base_correct, dtype=bool)
+    n = len(run)
+    rng = np.random.default_rng(seed)
+    diffs = []
+    for _ in range(n_boot):
+        chosen = rng.integers(0, n, n)
+        diffs.append(100.0 * (run[chosen].mean() - base[chosen].mean()))
+    run_acc, base_acc = 100.0 * run.mean(), 100.0 * base.mean()
+    return {
+        "n": n,
+        "run": run_acc,
+        "base": base_acc,
+        "diff": run_acc - base_acc,
+        "diff_interval": pd.Series(diffs).quantile([0.025, 0.975]).tolist(),
+    }
+
+
+def paired_by_condition(task_results, base_task_results, n_boot):
+    """{condition: paired_accuracy} on the item ids the run and the baseline share in that
+    condition; None when they share none. For DEV runs, whose items have one condition each."""
+    report = {}
+    for condition in CONDITIONS:
+        run = task_results[task_results["condition"] == condition].set_index("item_id")
+        base = base_task_results[base_task_results["condition"] == condition]
+        base = base.set_index("item_id")
+        common = run.index.intersection(base.index)
+        if len(common):
+            report[condition] = paired_accuracy(
+                run.loc[common, "correct"], base.loc[common, "correct"], n_boot
+            )
+    return report or None
+
+
 def task_report(results, base, task, rule, n_boot):
     """All numbers of one task under one rule. `base` is None or the baseline's records."""
     task_results = results[results["task"] == task]
@@ -185,11 +225,16 @@ def task_report(results, base, task, rule, n_boot):
         "tir_adv_base_neutral": None,
         "paired": None,
         "bootstrap": None,
+        "paired_by_condition": None,
     }
     if rule == "generation":
         report["parse_status"] = parse_status(task_results)
     wide = complete_items(results, task)
     if wide.empty:  # DEV runs: every item has a single condition
+        if base is not None:
+            report["paired_by_condition"] = paired_by_condition(
+                task_results, base[base["task"] == task], n_boot
+            )
         return report
     report["mcr"] = mcr_metrics(as_arrays(wide))
     report["tir_adv_own_neutral"] = tir_adv_against(results, results, task)
@@ -359,6 +404,29 @@ def baseline_lines(rule_report):
     )
 
 
+def condition_baseline_lines(rule_report):
+    """DEV: run and baseline per condition on the items both have, with paired intervals."""
+    rows = []
+    for task, report in rule_report.items():
+        for condition, entry in (report.get("paired_by_condition") or {}).items():
+            rows.append(
+                [
+                    task,
+                    condition,
+                    entry["n"],
+                    number(entry["run"]),
+                    number(entry["base"]),
+                    with_interval(entry["diff"], entry["diff_interval"]),
+                ]
+            )
+    if not rows:
+        return []
+    title = "Against the baseline, per condition, on the items both runs have (paired bootstrap):"
+    return ["", title, ""] + markdown_table(
+        ["Task", "Condition", "N", "Acc run", "Acc baseline", "Run - baseline"], rows
+    )
+
+
 def status_lines(rule_report):
     rows = []
     for task, report in rule_report.items():
@@ -406,6 +474,7 @@ def write_markdown(path, payload):
             lines += accuracy_lines(rule_report)
             lines += mcr_lines(rule_report)
             lines += baseline_lines(rule_report)
+            lines += condition_baseline_lines(rule_report)
             lines += status_lines(rule_report)
             lines += class_lines(rule_report)
     Path(path).write_text("\n".join(lines) + "\n")

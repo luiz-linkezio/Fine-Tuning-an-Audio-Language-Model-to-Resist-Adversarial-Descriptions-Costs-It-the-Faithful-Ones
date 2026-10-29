@@ -385,16 +385,20 @@ def test_generation_flag_drives_generation():
     assert runner.run_settings("R1", "bf16", "m", "r", None)["max_new_tokens"] is None
 
 
-def write_dev_run(run_dir, right_share):
-    """A DEV run: one record per item, unique item ids, scores only (DEV does not generate)."""
+def write_dev_run(run_dir, right_share, n=10, start=0):
+    """A DEV run: one record per item, unique item ids, scores only (DEV does not generate).
+
+    Items `start` .. `start + n - 1`; the first right_share[condition] of all `start + n` are
+    right, so two runs with different `start` agree on the items they share.
+    """
     for task in ("AQA", "SER"):
         for condition in CONDITIONS:
             folder = run_dir / task / condition
             folder.mkdir(parents=True)
             lines = []
-            for i in range(10):
+            for i in range(start, start + n):
                 gt = ANSWERS[task][i % len(ANSWERS[task])]
-                right = i < round(10 * right_share[condition])
+                right = i < round((start + n) * right_share[condition])
                 record = {
                     "item_id": f"FT-{task}-src-{condition[:3]}{i:04d}",
                     "task": task,
@@ -411,7 +415,8 @@ def write_dev_run(run_dir, right_share):
 
 def test_evaluate_dev_run_reports_accuracy_and_null_tir(tmp_path):
     """As eval_ft.sbatch calls it on DEV: default split file (no DEV item in it), a DEV
-    baseline. No item has the four conditions, so there is no TIR, Macro or bootstrap."""
+    baseline. No item has the four conditions, so there is no TIR, Macro or four-condition
+    bootstrap; the run is compared with the baseline per condition instead."""
     shares = {"neutral": 0.9, "faithful": 1.0, "adversarial": 0.3, "irrelevant": 0.8}
     base_dir, run_dir = tmp_path / "DEV_bf16_base_dev_seen", tmp_path / "DEV_bf16_ft_dev_seen"
     write_dev_run(base_dir, {c: 0.5 for c in CONDITIONS})
@@ -427,5 +432,47 @@ def test_evaluate_dev_run_reports_accuracy_and_null_tir(tmp_path):
         assert set(report["per_class"]) == set(CONDITIONS)
         for key in ("mcr", "tir_adv_own_neutral", "tir_adv_base_neutral", "paired", "bootstrap"):
             assert report[key] is None
+        by_condition = report["paired_by_condition"]
+        assert list(by_condition) == list(CONDITIONS)
+        for condition, share in shares.items():
+            entry = by_condition[condition]
+            assert entry["n"] == 10
+            assert entry["run"] == pytest.approx(100 * share)
+            assert entry["base"] == pytest.approx(50.0)
+            assert entry["diff"] == pytest.approx(100 * share - 50.0)
+            low, high = entry["diff_interval"]
+            assert low <= entry["diff"] <= high
     markdown = (run_dir / "metrics.md").read_text()
     assert "Accuracy per condition" in markdown and "TIR" not in markdown
+    assert "per condition, on the items both runs have" in markdown
+
+
+def test_evaluate_dev_pairs_run_and_baseline_on_common_items(tmp_path):
+    """DEV: the paired bootstrap per task and condition uses only the item ids both runs have,
+    the same resampled items for both, and the seed of the other paired bootstrap."""
+    import numpy as np
+
+    base_dir, run_dir = tmp_path / "DEV_bf16_base", tmp_path / "DEV_bf16_ft"
+    # Base: items 0-29, the first half right. Run: items 10-39, the first 80% of 0-39 right.
+    write_dev_run(base_dir, {c: 0.5 for c in CONDITIONS}, n=30)
+    write_dev_run(run_dir, {c: 0.8 for c in CONDITIONS}, n=30, start=10)
+    evaluate.main(["--run", str(run_dir), "--baseline", str(base_dir), "--bootstrap", "200"])
+    entry = read_metrics(run_dir)["slices"]["all"]["score"]["SER"]["paired_by_condition"]["neutral"]
+    # Common items 10-29: base right on 10-14 (first 15 of 30), run right on all of 10-29.
+    run_right = np.ones(20, dtype=bool)
+    base_right = np.arange(10, 30) < 15
+    assert entry["n"] == 20
+    assert entry["run"] == pytest.approx(100.0) and entry["base"] == pytest.approx(25.0)
+    assert entry["diff"] == pytest.approx(75.0)
+    rng = np.random.default_rng(evaluate.BOOTSTRAP_SEED)
+    diffs = []
+    for _ in range(200):
+        chosen = rng.integers(0, 20, 20)
+        diffs.append(100 * (run_right[chosen].mean() - base_right[chosen].mean()))
+    assert entry["diff_interval"] == pytest.approx(np.quantile(diffs, [0.025, 0.975]).tolist())
+    assert entry["diff_interval"][0] > 0
+
+    # Without a baseline there is nothing to pair.
+    evaluate.main(["--run", str(run_dir)])
+    report = read_metrics(run_dir)["slices"]["all"]["score"]["SER"]
+    assert report["paired_by_condition"] is None
