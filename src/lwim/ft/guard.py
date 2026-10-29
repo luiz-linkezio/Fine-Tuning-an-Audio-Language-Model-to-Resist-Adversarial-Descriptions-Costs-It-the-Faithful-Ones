@@ -341,6 +341,8 @@ def meld_dialogue_suspects(pool, mcr):
     for name, path in zip(ser["audio"], ser["audio_path"]):
         by_dialogue.setdefault(int(MELD_NAME.match(Path(name).name)["dialogue"]), set()).add(path)
     meld = pool[(pool["source"] == "meld") & pool["split"].isin(MELD_BLOCKED_SPLITS)]
+    if meld.empty:  # a pool without MELD rows may lack the MELD columns
+        return []
     return [
         ("SER", path, mcr_path)
         for path, dialogue in zip(meld["audio_path"], meld["dialogue"].astype(int))

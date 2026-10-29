@@ -12,6 +12,7 @@ from lwim.ft.guard import (
     assert_no_leak,
     filter_pool,
     fingerprint_file,
+    hash_pcm,
     mcr_blocklist,
     near_duplicate,
     pcm_hash,
@@ -342,3 +343,50 @@ def test_item_descriptions_are_aqa_and_irrelevant_only(block):
         "women speaking followed by phone ringing",
         "wood is being cracked and split",
     }
+
+
+def load_build_script():
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "build_ft_dataset.py"
+    spec = importlib.util.spec_from_file_location("build_ft_dataset", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["build_ft_dataset"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_layer_b_final_gate_catches_a_near_duplicate(block, tmp_path):
+    """The build's final gate recomputes the suspect pairs on the pool it gets, so a clip
+    that is an MCR-Bench wav with its gain changed (another PCM hash, the same trimmed
+    length) raises even when layer B never flagged it; a clean pool passes."""
+    from lwim.ft.guard import decode_trimmed
+
+    build = load_build_script()
+    rng = np.random.default_rng(4)
+    mcr_audio = textured_noise(rng)
+    mcr_wav = write_signal(tmp_path / "f9999_0_cough.wav", mcr_audio, SR)
+    copy_wav = write_signal(tmp_path / "copy.wav", 0.7 * mcr_audio, SR)
+    other_wav = write_signal(tmp_path / "other.wav", textured_noise(rng, seconds=4), SR)
+    paths = [mcr_wav, copy_wav, other_wav]
+    pcm = {path: decode_trimmed(path) for path in paths}
+    hashes = {path: hash_pcm(pcm[path]) for path in paths}
+    assert hashes[copy_wav] != hashes[mcr_wav]
+    mcr = pd.DataFrame({"task": ["VSC"], "audio": ["f9999_0_cough.wav"], "audio_path": [mcr_wav]})
+    layer_b = build.LayerB(
+        hashes=hashes,
+        mcr_hashes={hashes[mcr_wav]},
+        lengths={path: len(samples) for path, samples in pcm.items()},
+        fingerprints={},
+        mcr=mcr,
+        tolerance=int(0.02 * SR),
+    )
+    allowed, _ = filter_pool(make_sources()["vocalsound"], block)
+    with pytest.raises(LeakError) as error:
+        layer_b.final_gate(allowed.assign(audio_path=copy_wav), block, ["A fine text."])
+    assert [leak.split(" (")[0] for leak in error.value.leaks] == [
+        "near duplicate of MCR-Bench wav f9999_0_cough.wav"
+    ]
+    layer_b.final_gate(allowed.assign(audio_path=other_wav), block, ["A fine text."])
