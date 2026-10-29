@@ -13,7 +13,8 @@ clips and texts it uses and writes `data/ft/<version>/`:
   item uses are deleted;
 - `removed.csv`: what the guard removed and why (source rows and captions);
 - `manifest.json`: counts by task, condition, style and split, the sha256 of each jsonl, the
-  seed, the commit, the sha256 of the text bank files and the guard report.
+  seed, the commit, the sha256 of the text bank files, the sha256 of each source's
+  `DOWNLOAD.json` and of the files it lists, and the guard report.
 
 The guard:
 
@@ -482,6 +483,26 @@ def write_dataset(out_dir, items, pool, removed, manifest, workers):
     return manifest
 
 
+SOURCE_DIRS = ("clotho_aqa", "meld", "vocalsound", "audiocaps")
+
+
+def source_downloads(sources_root):
+    """{source: {sha256 of its DOWNLOAD.json, sha256 of each downloaded file}} of the folders
+    of `scripts/download_ft_sources.py`; None for a source without DOWNLOAD.json."""
+    found = {}
+    for name in SOURCE_DIRS:
+        path = Path(sources_root) / name / "DOWNLOAD.json"
+        if not path.exists():
+            found[name] = None
+            continue
+        record = json.loads(path.read_text())
+        found[name] = {
+            "download_json_sha256": _sha256(path),
+            "files_sha256": {entry["file"]: entry.get("sha256") for entry in record["files"]},
+        }
+    return found
+
+
 def git_commit():
     """(HEAD commit, True when the working tree has changes), or (None, None) without git."""
     try:
@@ -536,8 +557,11 @@ def build(args):
         "commit": commit,
         "worktree_dirty": dirty,
         "text_bank_sha256": {
-            path.name: _sha256(path) for path in sorted(Path(args.text_bank).iterdir())
+            str(path.relative_to(args.text_bank)): _sha256(path)
+            for path in sorted(Path(args.text_bank).rglob("*"))
+            if path.is_file()
         },
+        "source_downloads": source_downloads(args.sources_root),
         "captions": {"kept": len(captions), "removed": len(removed_captions)},
         "guard": {**guard_report, "assert_no_leak": "clean"},
     }

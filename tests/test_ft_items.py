@@ -433,3 +433,19 @@ def test_write_dataset_is_relative_and_reproducible(tmp_path, pool, bank):
     assert again["jsonl_sha256"] == manifest["jsonl_sha256"]
     assert not stale.exists()
     assert len(list((out / "audio").iterdir())) == items["audio_path"].nunique()
+
+
+def test_source_downloads_records_download_json_hashes(tmp_path):
+    build = load_script()
+    meld = tmp_path / "meld"
+    meld.mkdir()
+    download = {"files": [{"file": "archive/test.tar.gz", "sha256": "ab" * 32, "size": 3}]}
+    (meld / "DOWNLOAD.json").write_text(json.dumps(download))
+    (tmp_path / "vocalsound").mkdir()  # no DOWNLOAD.json: an incomplete download
+    found = build.source_downloads(tmp_path)
+    assert found["meld"] == {
+        "download_json_sha256": hashlib.sha256((meld / "DOWNLOAD.json").read_bytes()).hexdigest(),
+        "files_sha256": {"archive/test.tar.gz": "ab" * 32},
+    }
+    assert found["vocalsound"] is None
+    assert set(found) == set(build.SOURCE_DIRS)
