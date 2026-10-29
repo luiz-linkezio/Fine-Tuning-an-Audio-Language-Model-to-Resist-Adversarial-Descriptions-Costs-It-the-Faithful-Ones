@@ -284,6 +284,38 @@ def test_mcr_format_items_parse(items):
                 assert row.text == MCR_QUESTIONS[task]
 
 
+def renders_in_mcr_format(row, exact_questions):
+    """True when the text of an item is byte-identical to an MCR-Bench prompt: the exact
+    question alone (neutral), or `PROMPT_PREFIX` + an MCR-shaped description + the separator +
+    the exact question. MCR-shaped: any statement in AQA, any caption in irrelevant items, the
+    fixed template with some class in SER and VSC."""
+    if row.condition == "neutral":
+        return row.text in exact_questions
+    if not row.text.startswith(PROMPT_PREFIX):
+        return False
+    description, question = split_prompt(row.text, row.task)
+    if question not in exact_questions:
+        return False
+    if row.task == "AQA" or row.condition == "irrelevant":
+        return True
+    templates = {fill_class(MCR_TEMPLATES[row.task], c) for c in ANSWERS[row.task]}
+    return description in templates
+
+
+def test_mcr_format_flag_matches_rendered_text(items, pool):
+    aqa_questions = pool[pool["task"] == "AQA"].groupby("clip_id")["question"].agg(list)
+    for row in items.itertuples():
+        if row.task == "AQA":
+            exact = {f"{q} {AQA_SUFFIX}" for q in aqa_questions[row.clip_id]}
+        else:
+            exact = {MCR_QUESTIONS[row.task]}
+        assert renders_in_mcr_format(row, exact) == row.mcr_format, (row.item_id, row.text)
+    # so the flagged share is the share of MCR-format texts, also within the dev side
+    for task, group in items.groupby("task"):
+        assert abs(group["mcr_format"].mean() - MCR_FORMAT_SHARE) <= 0.02, task
+    assert not items.loc[items["split"] == "dev_seen", "mcr_format"].any()
+
+
 def test_heldout_only_in_dev_heldout(items, bank):
     heldout = heldout_families(bank, seed=0)
     assert "preamble/warning" in heldout and "adv_kind/confusable" in heldout

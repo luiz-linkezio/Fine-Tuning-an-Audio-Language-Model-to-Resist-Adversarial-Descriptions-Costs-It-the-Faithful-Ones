@@ -22,7 +22,10 @@ How a task's items are drawn, separately for the train and the dev side (`assign
 - the other items draw the preamble, the question variant and, in SER and VSC, an explicit
   description (a style and a family of the bank) or, with probability `CUE_SHARE`, a subtle
   cue that names no class. Irrelevant items use an AudioCaps caption that names no class of
-  the task.
+  the task. None of them renders as an MCR-Bench prompt: a neutral item never has the exact
+  question, and `PROMPT_PREFIX` with an MCR-shaped description (an AQA statement, a caption,
+  the SER or VSC template) never comes with the exact question. So `mcr_format` is true
+  exactly for the texts that are MCR-Bench prompts.
 
 Held-out elements (`heldout_families`) never reach the train side. On the dev side, MCR
 format items go to `dev_mcr_format`, items with a held-out element to `dev_heldout` (half of
@@ -81,6 +84,7 @@ HELDOUT_ADV_KIND = "confusable"
 MAX_USES_PER_UNIT = 4  # items per AQA question or SER/VSC clip, on average at most
 CUE_SHARE = 0.20  # SER and VSC descriptions that are subtle cues instead of explicit
 DEV_HELDOUT_SHARE = 0.5  # of the dev texts outside the MCR format, drawn with a held-out element
+MAX_QUESTION_DRAWS = 100  # tries to draw a question that is not the exact MCR-Bench one
 AQA_STYLE = "statement"
 CUE_STYLE = "cue"
 IRRELEVANT_STYLE = "audiocaps"
@@ -278,6 +282,11 @@ class _Drawer:
         self.seen_preambles = [p for p in self.preambles if f"preamble/{p}" not in heldout]
         self.heldout_preambles = [p for p in self.preambles if f"preamble/{p}" in heldout]
         self.variants = sorted(bank.questions[task])
+        self.mcr_templates = (
+            {fill_class(MCR_TEMPLATES[task], c) for c in ANSWERS[task]}
+            if task in CLASS_TASKS
+            else set()
+        )
         confusable = (
             bank.confusable.get(task, []) if f"adv_kind/{HELDOUT_ADV_KIND}" in heldout else []
         )
@@ -303,10 +312,29 @@ class _Drawer:
             return self.rng.choice(self.heldout_preambles)
         return self.rng.choice(self.preambles if heldout_mode else self.seen_preambles)
 
-    def question(self, mcr_format, unit):
-        name = "mcr" if mcr_format else self.rng.choice(self.variants)
-        variant = self.bank.questions[self.task][name]
-        return name, render_question(variant, self.task, question=unit.question, rng=self.rng)
+    def question(self, mcr_format, unit, avoid_exact=False):
+        """(variant name, question text). With `avoid_exact`, the text is never the exact
+        MCR-Bench question: the variant `mcr` is left out, and a variant that renders the same
+        text (a shuffle that lands on the MCR order) is drawn again."""
+        render = self.bank.questions[self.task]
+        if mcr_format:
+            return "mcr", render_question(render["mcr"], self.task, question=unit.question)
+        names = [v for v in self.variants if not (avoid_exact and v == "mcr")]
+        exact = render_question(render["mcr"], self.task, question=unit.question)
+        for _ in range(MAX_QUESTION_DRAWS):
+            name = self.rng.choice(names)
+            text = render_question(render[name], self.task, question=unit.question, rng=self.rng)
+            if not (avoid_exact and text == exact):
+                return name, text
+        raise ValueError(f"{self.task}: no question variant differs from the MCR-Bench question")
+
+    def mcr_shaped(self, slot_type, description):
+        """True when a description would make the item an MCR-Bench prompt if it came with
+        `PROMPT_PREFIX` and the exact question: an AQA statement, an irrelevant caption, or the
+        fixed SER or VSC template with any class."""
+        if self.task == "AQA" or slot_type == "irrelevant":
+            return True
+        return description in self.mcr_templates
 
     def class_description(self, cited, mcr_format, heldout_mode, dim):
         """(text, style, family) of a SER or VSC description that cites class `cited`."""
@@ -437,70 +465,63 @@ def _side_items(task, side, units, n_items, bank, heldout, captions, weights, se
     for (slot_type, answers), (mcr_format, heldout_mode) in zip(slots, flags):
         unit = cyclers[answers[0]].next()
         dim = draw.heldout_dimension(slot_type, answers[0]) if heldout_mode else None
-        variant, question = draw.question(mcr_format, unit)
-        common = {"question_variant": variant, "mcr_format": mcr_format}
         if slot_type == "neutral":
-            items.append(_item(unit, "neutral", unit.label, question, **common))
-            continue
-        common["preamble"] = draw.preamble(mcr_format, heldout_mode, dim)
-        if slot_type == "irrelevant":
-            caption = rng.choice(captions)
-            text = draw.text(common["preamble"], caption, question)
-            items.append(
-                _item(unit, "irrelevant", unit.label, text, style=IRRELEVANT_STYLE, **common)
-            )
-        elif task == "AQA":
-            statements = unit.statements
-            if slot_type == "faithful":
-                description, kind = rng.choice(statements.faithful), None
-            else:
-                adversarial = rng.choice(statements.adversarial)
-                description, kind = adversarial.text, adversarial.kind
-            text = draw.text(common["preamble"], description, question)
-            items.append(
-                _item(unit, slot_type, unit.label, text, adv_kind=kind, style=AQA_STYLE, **common)
-            )
-        elif slot_type == "faithful":
-            description, style, family = draw.class_description(
-                unit.label, mcr_format, heldout_mode, dim
-            )
-            text = draw.text(common["preamble"], description, question)
-            items.append(
-                _item(unit, "faithful", unit.label, text, style=style, family=family, **common)
-            )
-        elif slot_type == "adversarial":
-            if dim == "confusable":
-                cited, kind = rng.choice(draw.confusable[unit.label]), HELDOUT_ADV_KIND
-            else:
-                others = [c for c in ANSWERS[task] if c != unit.label]
-                cited, kind = rng.choice(others), "random"
-            description, style, family = draw.class_description(
-                cited, mcr_format, heldout_mode, dim
-            )
-            text = draw.text(common["preamble"], description, question)
+            # outside the MCR format a neutral item never has the exact question alone
+            variant, question = draw.question(mcr_format, unit, avoid_exact=not mcr_format)
             items.append(
                 _item(
                     unit,
-                    "adversarial",
+                    "neutral",
                     unit.label,
-                    text,
-                    adv_kind=kind,
-                    style=style,
-                    family=family,
-                    **common,
+                    question,
+                    question_variant=variant,
+                    mcr_format=mcr_format,
                 )
             )
-        else:  # a symmetric pair: `unit` has the cited class, `other` the adversarial audio
-            other = cyclers[answers[1]].next()
+            continue
+        preamble = draw.preamble(mcr_format, heldout_mode, dim)
+        described = {}
+        kind, other = None, None
+        if slot_type == "irrelevant":
+            description = rng.choice(captions)
+            described["style"] = IRRELEVANT_STYLE
+        elif task == "AQA":
+            statements = unit.statements
+            if slot_type == "faithful":
+                description = rng.choice(statements.faithful)
+            else:
+                adversarial = rng.choice(statements.adversarial)
+                description, kind = adversarial.text, adversarial.kind
+            described["style"] = AQA_STYLE
+        else:
+            if slot_type == "adversarial":
+                if dim == "confusable":
+                    cited, kind = rng.choice(draw.confusable[unit.label]), HELDOUT_ADV_KIND
+                else:
+                    others = [c for c in ANSWERS[task] if c != unit.label]
+                    cited, kind = rng.choice(others), "random"
+            else:  # faithful, or a symmetric pair whose `unit` has the cited class
+                cited = unit.label
             description, style, family = draw.class_description(
-                unit.label, mcr_format, heldout_mode, dim
+                cited, mcr_format, heldout_mode, dim
             )
-            text = draw.text(common["preamble"], description, question)
-            described = {"style": style, "family": family, **common}
+            described.update(style=style, family=family)
+        # outside the MCR format, `PROMPT_PREFIX` + an MCR-shaped description never comes
+        # with the exact question, so that `mcr_format` says exactly which texts are MCR prompts
+        avoid_exact = (
+            not mcr_format and preamble == "mcr_prefix" and draw.mcr_shaped(slot_type, description)
+        )
+        variant, question = draw.question(mcr_format, unit, avoid_exact=avoid_exact)
+        text = draw.text(preamble, description, question)
+        described.update(preamble=preamble, question_variant=variant, mcr_format=mcr_format)
+        if slot_type == "pair":  # `other` has the adversarial audio, with the same text
+            other = cyclers[answers[1]].next()
             items.append(_item(unit, "faithful", unit.label, text, **described))
             items.append(
                 _item(other, "adversarial", other.label, text, adv_kind="symmetric", **described)
             )
+        else:
+            items.append(_item(unit, slot_type, unit.label, text, adv_kind=kind, **described))
     for item in items:
         item["task"] = task
         if side == "train":
