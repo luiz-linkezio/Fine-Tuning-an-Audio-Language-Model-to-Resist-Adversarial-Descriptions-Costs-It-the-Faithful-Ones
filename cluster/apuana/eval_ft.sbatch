@@ -1,0 +1,199 @@
+#!/bin/bash
+#SBATCH --job-name=lwim-eval-ft
+#SBATCH --partition=short-simple          # half node, 2 days, priority 100
+#SBATCH --gres=gpu:1
+#SBATCH --exclude=cluster-node[1-6,8]     # "top" tier; --exclude=cluster-node6 MIN_VRAM_GB=20 widens to any whole GPU
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8                 # audio decoding (librosa)
+#SBATCH --mem=48G                         # bf16 checkpoint (~16 GB) passes through host RAM
+#SBATCH --time=12:00:00                   # TODO: verificar; E1 is 3,000 x 4 calls with generation
+#SBATCH --output=cluster/apuana/logs/%x-%j.out
+
+# Evaluate the base model or a fine-tuned one, in bf16: scripts/run_inference.py and then
+# scripts/evaluate.py on the run it wrote. Submit from the project folder:
+#     # base model on our three validation sets, then on MCR-Bench
+#     ROUND=DEV TAG=base sbatch cluster/apuana/eval_ft.sbatch
+#     ROUND=E1 TAG=base sbatch cluster/apuana/eval_ft.sbatch
+#     # a LoRA adapter and the full model, compared with the base model
+#     ROUND=DEV ADAPTER=outputs/ft/lora_r16 TAG=lora_r16 BASELINE_TAG=base sbatch cluster/apuana/eval_ft.sbatch
+#     ROUND=E1 CHECKPOINT=outputs/ft/full_lr1e-5 TAG=full BASELINE_TAG=base EXCLUDE_SER_SUSPECT=1 \
+#         sbatch cluster/apuana/eval_ft.sbatch
+#     # smoke test: 5 items per task
+#     ROUND=E1 TAG=smoke LIMIT=5 sbatch --time=00:30:00 cluster/apuana/eval_ft.sbatch
+#
+# Knobs (environment variables):
+#     ROUND=DEV|E1|R3|R4      required (R1 needs --reference; use run_method.sbatch)
+#     ADAPTER=<dir>           LoRA adapter folder (outputs/ft/<run>), or
+#     CHECKPOINT=<dir>        full fine-tuned model folder; not both. Either one needs TAG
+#     TAG=<name>              run folder outputs/runs/<ROUND>_bf16_<TAG>
+#     ITEMS="a.jsonl b.jsonl" DEV only: one run per file, tagged <TAG>_<file stem>
+#                             (default: the three dev_*.jsonl of data/ft/<FT_VERSION>)
+#     FT_VERSION=v1           dataset folder for the default ITEMS
+#     LIMIT=5                 first N items per task (smoke test; without TAG the run is *_n5)
+#     BASELINE_TAG=<name>     evaluate.py --baseline outputs/runs/<ROUND>_bf16_<BASELINE_TAG>[_<file stem>]
+#     EXCLUDE_SER_SUSPECT=1   evaluate.py --exclude-ser-suspect
+#     EVALUATE=0|1            run evaluate.py (default 1 for DEV and E1, 0 for R3 and R4)
+#     MIN_VRAM_GB=40          abort if the GPU we got is smaller
+#
+# Every round resumes by itself: a timed-out job is resubmitted as is.
+
+set -euo pipefail
+cd "$SLURM_SUBMIT_DIR"
+
+NODE="${SLURMD_NODENAME:-$(hostname 2>/dev/null || echo unknown)}"
+echo "job ${SLURM_JOB_ID:-?} | node $NODE | partition ${SLURM_JOB_PARTITION:-?} | $(date '+%F %T')"
+[[ -f SOURCE.txt ]] && sed 's/^/source | /' SOURCE.txt
+
+PRECISION=bf16
+ROUND="${ROUND:-}"
+ADAPTER="${ADAPTER:-}"
+CHECKPOINT="${CHECKPOINT:-}"
+TAG="${TAG:-}"
+FT_VERSION="${FT_VERSION:-v1}"
+ITEMS="${ITEMS:-}"
+LIMIT="${LIMIT:-}"
+BASELINE_TAG="${BASELINE_TAG:-}"
+EXCLUDE_SER_SUSPECT="${EXCLUDE_SER_SUSPECT:-0}"
+MIN_VRAM_GB="${MIN_VRAM_GB:-40}"
+RUNS_DIR="outputs/runs"
+VENV="${VENV:-$SLURM_SUBMIT_DIR/.venv}"
+export HF_HOME="${HF_HOME:-${SCRATCH:-$HOME/.cache}/huggingface}"
+export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
+export PYTHONUNBUFFERED=1
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-${SLURM_CPUS_PER_TASK:-4}}"
+
+# --- arguments ----------------------------------------------------------------------
+case "$ROUND" in
+    DEV|E1) EVALUATE="${EVALUATE:-1}" ;;
+    R3|R4)  EVALUATE="${EVALUATE:-0}" ;;
+    *) echo "ERROR: ROUND must be DEV, E1, R3 or R4 (got '${ROUND}')."; exit 1 ;;
+esac
+if [[ -n "$ADAPTER" && -n "$CHECKPOINT" ]]; then
+    echo "ERROR: set ADAPTER or CHECKPOINT, not both."
+    exit 1
+fi
+if [[ -n "$ADAPTER$CHECKPOINT" && -z "$TAG" ]]; then
+    echo "ERROR: a fine-tuned model needs TAG, or its run would land in the base model's folder."
+    exit 1
+fi
+if [[ -n "$ADAPTER" && ! -f "$ADAPTER/adapter_config.json" ]]; then
+    echo "ERROR: $ADAPTER/adapter_config.json not found."
+    exit 1
+fi
+if [[ -n "$CHECKPOINT" && ! -f "$CHECKPOINT/config.json" ]]; then
+    echo "ERROR: $CHECKPOINT/config.json not found."
+    exit 1
+fi
+if [[ -n "$LIMIT" && ! "$LIMIT" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: LIMIT must be a positive integer (got '${LIMIT}')."
+    exit 1
+fi
+
+# Folder name written by run_inference.py: <round>_<precision>_<tag>, or _n<limit> without a tag.
+run_name() {
+    local tag="$1" suffix
+    suffix="${tag:-${LIMIT:+n$LIMIT}}"
+    echo "${ROUND}_${PRECISION}${suffix:+_$suffix}"
+}
+
+# One entry per run: "<items file or ->|<tag>|<baseline tag>".
+PLAN=()
+if [[ "$ROUND" == "DEV" ]]; then
+    if [[ -z "$ITEMS" ]]; then
+        ITEMS="data/ft/$FT_VERSION/dev_seen.jsonl data/ft/$FT_VERSION/dev_heldout.jsonl data/ft/$FT_VERSION/dev_mcr_format.jsonl"
+    fi
+    read -r -a ITEM_FILES <<< "$ITEMS"
+    for file in "${ITEM_FILES[@]}"; do
+        [[ -f "$file" ]] || { echo "ERROR: $file not found (push it with cluster/apuana/push.sh)"; exit 1; }
+        stem="$(basename "$file" .jsonl)"
+        PLAN+=("$file|${TAG:+${TAG}_}$stem|${BASELINE_TAG:+${BASELINE_TAG}_$stem}")
+    done
+else
+    [[ -z "$ITEMS" ]] || { echo "ERROR: ITEMS only applies to ROUND=DEV."; exit 1; }
+    PLAN+=("-|$TAG|$BASELINE_TAG")
+fi
+if [[ "$EVALUATE" == "1" ]]; then
+    for entry in "${PLAN[@]}"; do
+        IFS='|' read -r _ tag baseline_tag <<< "$entry"
+        [[ -n "$baseline_tag" && "$baseline_tag" != "$tag" ]] || continue
+        baseline="$RUNS_DIR/$(run_name "$baseline_tag")"
+        if [[ ! -f "$baseline/manifest.json" ]]; then
+            echo "ERROR: baseline run $baseline not found (run the base model with TAG=$BASELINE_TAG first)."
+            exit 1
+        fi
+    done
+fi
+
+# --- environment and GPU guards -------------------------------------------------
+if [[ ! -f "$VENV/bin/activate" ]]; then
+    echo "ERROR: no environment at $VENV. On the login node: bash cluster/apuana/setup_env.sh"
+    exit 1
+fi
+# shellcheck disable=SC1091
+source "$VENV/bin/activate"
+command -v python >/dev/null 2>&1 || { echo "ERROR: python not on PATH (folder moved after uv sync?)"; exit 1; }
+python -c "import lwim, peft" 2>/dev/null || { echo "ERROR: lwim or peft not importable. Run cluster/apuana/setup_env.sh again"; exit 1; }
+
+nvidia-smi --query-gpu=index,name,memory.total,driver_version --format=csv,noheader || echo "WARNING: nvidia-smi failed"
+if ! python -c "import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)"; then
+    echo "ERROR: torch cannot use the GPU (it would run on CPU)."
+    python -c "import torch; print('torch', torch.__version__, 'cuda', torch.version.cuda, 'archs', torch._C._cuda_getArchFlags() if torch.version.cuda else 'none')" || true
+    exit 1
+fi
+VRAM_GB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null \
+          | sort -n | head -1 | awk '{print int($1/1024)}')
+if [[ "$VRAM_GB" =~ ^[0-9]+$ ]] && [[ "$VRAM_GB" -lt "$MIN_VRAM_GB" ]]; then
+    echo "ERROR: got a ${VRAM_GB} GB GPU, below MIN_VRAM_GB=${MIN_VRAM_GB}."
+    exit 1
+fi
+# The processor (and, without CHECKPOINT, the weights) always come from the pinned revision.
+if ! python -c "
+from transformers import AutoConfig
+AutoConfig.from_pretrained('Qwen/Qwen2-Audio-7B-Instruct', revision='0a095220c30b7b31434169c3086508ef3ea5bf0a')
+" >/dev/null 2>&1; then
+    echo "ERROR: the model is not in HF_HOME=$HF_HOME. On the login node: bash cluster/apuana/setup_env.sh"
+    exit 1
+fi
+
+# --- MCR-Bench on the node's local disk (fastest storage, wiped at the end of the job)
+# Our DEV files are read in place: their audio_path is relative to the jsonl folder.
+if [[ "$ROUND" != "DEV" ]]; then
+    DATA_SRC="$SLURM_SUBMIT_DIR/data/MCR-Bench"
+    if [[ -n "${SLURM_TMPDIR:-}" && -d "$SLURM_TMPDIR" ]]; then
+        rsync -a "$DATA_SRC/" "$SLURM_TMPDIR/MCR-Bench/"
+        export MCR_BENCH_ROOT="$SLURM_TMPDIR/MCR-Bench"
+    else
+        export MCR_BENCH_ROOT="$DATA_SRC"
+    fi
+    echo "data: $MCR_BENCH_ROOT"
+fi
+MODEL_DESC="base"
+[[ -n "$ADAPTER" ]] && MODEL_DESC="adapter $ADAPTER"
+[[ -n "$CHECKPOINT" ]] && MODEL_DESC="checkpoint $CHECKPOINT"
+echo "round $ROUND | model $MODEL_DESC | limit ${LIMIT:-all} | HF_HOME=$HF_HOME"
+
+# --- inference, then metrics ---------------------------------------------------------
+for entry in "${PLAN[@]}"; do
+    IFS='|' read -r items tag baseline_tag <<< "$entry"
+    ARGS=(--round "$ROUND" --precision "$PRECISION" --out "$RUNS_DIR")
+    [[ "$items" != "-" ]] && ARGS+=(--items "$items")
+    [[ -n "$tag" ]] && ARGS+=(--tag "$tag")
+    [[ -n "$LIMIT" ]] && ARGS+=(--limit "$LIMIT")
+    [[ -n "$ADAPTER" ]] && ARGS+=(--adapter "$ADAPTER")
+    [[ -n "$CHECKPOINT" ]] && ARGS+=(--checkpoint "$CHECKPOINT")
+    echo "=== run_inference ${ARGS[*]} | $(date '+%F %T')"
+    python scripts/run_inference.py "${ARGS[@]}"
+
+    [[ "$EVALUATE" == "1" ]] || continue
+    RUN_DIR="$RUNS_DIR/$(run_name "$tag")"
+    EVAL_ARGS=(--run "$RUN_DIR")
+    if [[ -n "$baseline_tag" && "$baseline_tag" != "$tag" ]]; then
+        EVAL_ARGS+=(--baseline "$RUNS_DIR/$(run_name "$baseline_tag")")
+    fi
+    # The MCR-Bench split file only cuts MCR items (E1); our DEV items are not in it.
+    [[ "$ROUND" != "DEV" ]] && EVAL_ARGS+=(--splits splits/mcr_bench.json)
+    [[ "$EXCLUDE_SER_SUSPECT" == "1" ]] && EVAL_ARGS+=(--exclude-ser-suspect)
+    echo "=== evaluate ${EVAL_ARGS[*]} | $(date '+%F %T')"
+    python scripts/evaluate.py "${EVAL_ARGS[@]}"
+done
+echo "done | $(date '+%F %T')"
