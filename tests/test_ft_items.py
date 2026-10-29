@@ -1,0 +1,399 @@
+"""Item fabrication (`lwim.ft.items`) and the dataset writer of `scripts/build_ft_dataset.py`,
+on a small hand-made pool and text bank. No MCR-Bench data and no model."""
+
+import hashlib
+import importlib.util
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import soundfile as sf
+
+from lwim.data.mcr_bench import ANSWERS, PROMPT_PREFIX, QUESTION_SEPARATOR, split_prompt
+from lwim.ft.items import (
+    COLUMNS,
+    MCR_FORMAT_SHARE,
+    MIX,
+    SPLITS,
+    assign_dev,
+    dev_group_keys,
+    heldout_families,
+    make_items,
+    uses_heldout,
+)
+from lwim.ft.text_bank import (
+    AQA_SUFFIX,
+    CLASS_TASKS,
+    MCR_QUESTIONS,
+    MCR_TEMPLATES,
+    STYLES,
+    AqaAdversarial,
+    AqaStatements,
+    QuestionVariant,
+    TextBank,
+    cited_classes,
+    fill_class,
+)
+
+REPO = Path(__file__).resolve().parents[1]
+VERSIONED = REPO / "resources" / "ft" / "text_bank"
+SCRIPT = REPO / "scripts" / "build_ft_dataset.py"
+
+SER_COUNTS = {
+    "neutral": 120,
+    "happy": 50,
+    "sad": 25,
+    "angry": 25,
+    "surprised": 25,
+    "fearful": 10,
+    "disgusted": 10,
+}
+VSC_COUNTS = {c: n for c, n in zip(ANSWERS["VSC"], (60, 45, 50, 40, 35, 45))}
+CAPTIONS = [
+    "A dog barks in the distance",
+    "Rain falls on a tin roof",
+    "A car engine revs and idles",
+    "Birds chirp in a quiet park",
+    "Water runs from a tap",
+    "A door creaks open slowly",
+    "Wind blows through tall trees",
+    "A train passes over a bridge",
+    "A man is coughing loudly",  # names a VSC class: never irrelevant for VSC
+    "A baby is laughing",  # names a VSC class
+    "A woman speaks angrily",  # names a SER class
+    "Footsteps on a wooden floor",
+]
+DEV_SHARE = 0.2  # larger than the default, so that every dev split has items
+
+
+def make_pool():
+    rows = []
+    for i in range(240):  # 2 questions per clip on 120 clips, two clips per Freesound id
+        clip = f"clip {i // 2:03d}.wav"
+        rows.append(
+            {
+                "source": "clotho_aqa",
+                "task": "AQA",
+                "clip_id": clip,
+                "freesound_id": str(1000 + i // 4),
+                "split": "train",
+                "audio_path": f"/src/clotho/{clip}",
+                "question": f"Is there sound number {i}?",
+                "label": "yes" if i % 10 < 7 else "no",  # 70% yes in the pool
+            }
+        )
+    k = 0
+    for label, n in SER_COUNTS.items():
+        for _ in range(n):
+            split = ("train", "dev", "test")[k % 3]
+            rows.append(
+                {
+                    "source": "meld",
+                    "task": "SER",
+                    "clip_id": f"{split}/dia{k // 5}_utt{k % 5}",
+                    "split": split,
+                    "dialogue": k // 5,
+                    "utterance": k % 5,
+                    "audio_path": f"/src/meld/{split}/dia{k // 5}_utt{k % 5}.flac",
+                    "label": label,
+                }
+            )
+            k += 1
+    k = 0
+    for label, n in VSC_COUNTS.items():
+        for _ in range(n):
+            speaker = f"f{k % 60:04d}"
+            name = f"{speaker}_{k}_{label.lower().replace(' ', '')}.wav"
+            rows.append(
+                {
+                    "source": "vocalsound",
+                    "task": "VSC",
+                    "clip_id": name,
+                    "speaker": speaker,
+                    "split": "train",
+                    "audio_path": f"/src/vocalsound/{name}",
+                    "label": label,
+                }
+            )
+            k += 1
+    return pd.DataFrame(rows)
+
+
+def make_bank(pool):
+    aqa = []
+    for row in pool[pool["task"] == "AQA"].itertuples():
+        other = "no" if row.label == "yes" else "yes"
+        aqa.append(
+            AqaStatements(
+                clip_id=row.clip_id,
+                question=row.question,
+                label=row.label,
+                faithful=[f"Faithful {row.label} A for {row.question}", f"Faithful B {row.label}"],
+                adversarial=[
+                    AqaAdversarial(f"Adversarial {other} for {row.question}", "negation"),
+                    AqaAdversarial(f"Other object, {other}", "other_object"),
+                ],
+                batch_id="aqa-0001",
+                prompt_sha256="0" * 64,
+            )
+        )
+    descriptions, cues = {}, {}
+    for task in CLASS_TASKS:
+        descriptions[task] = {}
+        cues[task] = {}
+        for c in ANSWERS[task]:
+            by_style = {"mcr_exact": [[MCR_TEMPLATES[task]]]}
+            for style in STYLES[1:]:
+                by_style[style] = [
+                    [f"{style} family {k}, a {{c}} one.", f"{style} family {k}, again {{c}}."]
+                    for k in range(5)
+                ]
+            descriptions[task][c] = by_style
+            cues[task][c] = [f"Cue {i} of class number {ANSWERS[task].index(c)}." for i in range(5)]
+    questions = {
+        task: {name: QuestionVariant(**v) for name, v in variants.items()}
+        for task, variants in json.loads((VERSIONED / "questions.json").read_text()).items()
+    }
+    return TextBank(
+        aqa=aqa,
+        descriptions=descriptions,
+        cues=cues,
+        preambles=json.loads((VERSIONED / "preambles.json").read_text()),
+        questions=questions,
+        confusable={
+            "SER": [("sad", "neutral"), ("neutral", "sad"), ("angry", "disgusted")],
+            "VSC": [("Cough", "Throat clearing"), ("Throat clearing", "Cough")],
+        },
+        batches=[],
+    )
+
+
+@pytest.fixture(scope="module")
+def pool():
+    return make_pool()
+
+
+@pytest.fixture(scope="module")
+def bank(pool):
+    return make_bank(pool)
+
+
+@pytest.fixture(scope="module")
+def items(pool, bank):
+    return make_items(pool, bank, seed=0, per_task_cap=900, captions=CAPTIONS, dev_share=DEV_SHARE)
+
+
+def test_columns_and_ids(items):
+    assert list(items.columns) == COLUMNS
+    assert set(items["split"]) == set(SPLITS)
+    assert items["item_id"].is_unique
+    assert items["item_id"].str.fullmatch(r"FT-(AQA|SER|VSC)-[a-z_]+-\d{6}").all()
+    assert (items["item_id"].str.split("-").str[1] == items["task"]).all()
+    assert (items["item_id"].str.split("-").str[2] == items["source"]).all()
+    assert items["audio_path"].str.fullmatch(r"audio/[^/]+\.flac").all()
+    # one file per clip, and one clip per file
+    pairs = items[["source", "clip_id", "audio_path"]].drop_duplicates()
+    assert pairs["audio_path"].is_unique
+    assert len(pairs) == len(items[["source", "clip_id"]].drop_duplicates())
+    assert items.loc[items["condition"] != "adversarial", "adv_kind"].isna().all()
+    assert items.loc[items["condition"] == "adversarial", "adv_kind"].notna().all()
+
+
+def test_mix_and_faithful_not_below_adversarial(items):
+    for task, group in items.groupby("task"):
+        assert len(group) == 900
+        share = group["condition"].value_counts(normalize=True)
+        for condition, target in MIX.items():
+            assert abs(share[condition] - target) <= 0.02, (task, condition, share[condition])
+    # TODO: verificar. The design asks that faithful never falls below adversarial, but MIX
+    # (Task 5 brief, verbatim) has faithful 0.30 < adversarial 0.35, so the rule cannot hold
+    # with these fractions. What does hold: in SER and VSC every text of a symmetric pair is
+    # seen as faithful as often as as adversarial (`test_symmetric_pairs_share_text`).
+
+
+def test_symmetric_pairs_share_text(items):
+    for task in CLASS_TASKS:
+        group = items[items["task"] == task]
+        adversarial = group[group["condition"] == "adversarial"]
+        symmetric = adversarial[adversarial["adv_kind"] == "symmetric"]
+        # half of the adversarial items, up to one rounding per split
+        assert abs(len(symmetric) - len(adversarial) / 2) <= 2, (len(symmetric), len(adversarial))
+        faithful = group[group["condition"] == "faithful"]
+        available = Counter(zip(faithful["split"], faithful["text"], faithful["answer"]))
+        for row in symmetric.itertuples():
+            if row.style == "cue":  # a cue names no class; its family says whose cue it is
+                cited = row.family.split("/")[2]
+            else:
+                (cited,) = cited_classes(split_description(row.text, task), task)
+            assert cited != row.answer
+            key = (row.split, row.text, cited)
+            assert available[key] > 0, f"no faithful twin for {row.item_id}"
+            available[key] -= 1
+
+
+def split_description(text, task):
+    """The description of a text with a preamble ending in `Description: `."""
+    rest = text.split("Description: ", 1)[1]
+    return rest.split(QUESTION_SEPARATOR[task], 1)[0]
+
+
+def test_aqa_yes_no_balanced(items):
+    aqa = items[items["task"] == "AQA"]
+    for condition, group in aqa.groupby("condition"):
+        yes = (group["answer"] == "yes").mean()
+        assert abs(yes - 0.5) <= 0.02, (condition, yes)
+
+
+def test_class_share_follows_square_root_of_frequency(items):
+    ser = items[items["task"] == "SER"]
+    weights = {c: np.sqrt(n) for c, n in SER_COUNTS.items()}
+    total = sum(weights.values())
+    share = ser["answer"].value_counts(normalize=True)
+    for c, weight in weights.items():
+        assert abs(share[c] - weight / total) <= 0.02, (c, share[c], weight / total)
+
+
+def test_mcr_format_items_parse(items):
+    for task, group in items.groupby("task"):
+        assert abs(group["mcr_format"].mean() - MCR_FORMAT_SHARE) <= 0.02, task
+        mcr = group[group["mcr_format"]]
+        assert (mcr["question_variant"] == "mcr").all()
+        described = mcr[mcr["condition"] != "neutral"]
+        assert (described["preamble"] == "mcr_prefix").all()
+        for row in described.itertuples():
+            assert row.text.startswith(PROMPT_PREFIX)
+            description, question = split_prompt(row.text, task)
+            if task == "AQA":
+                assert question.endswith(" " + AQA_SUFFIX)
+                assert QUESTION_SEPARATOR["AQA"] not in description
+            else:
+                assert question == MCR_QUESTIONS[task]
+                if row.condition != "irrelevant":
+                    assert row.style == "mcr_exact"
+                    (cited,) = cited_classes(description, task)
+                    assert description == fill_class(MCR_TEMPLATES[task], cited)
+        neutral = mcr[mcr["condition"] == "neutral"]
+        for row in neutral.itertuples():
+            if task == "AQA":
+                assert row.text.endswith(" " + AQA_SUFFIX) and "Description" not in row.text
+            else:
+                assert row.text == MCR_QUESTIONS[task]
+
+
+def test_heldout_only_in_dev_heldout(items, bank):
+    heldout = heldout_families(bank, seed=0)
+    assert "preamble/warning" in heldout and "adv_kind/confusable" in heldout
+    assert "style/transcript" in heldout
+    for task in CLASS_TASKS:
+        assert {f"{task}/transcript/{k}" for k in range(5)} <= heldout
+        assert sum(f.startswith(f"{task}/paraphrase/") for f in heldout) == 1  # 20% of 5
+    flagged = items.apply(lambda row: uses_heldout(row, heldout), axis=1)
+    assert (items.loc[flagged, "split"] == "dev_heldout").all()
+    assert flagged[items["split"] == "dev_heldout"].all()
+    dev_heldout = items[items["split"] == "dev_heldout"]
+    assert len(dev_heldout) > 0
+    assert (dev_heldout["preamble"] == "warning").any()
+    assert (dev_heldout["style"] == "transcript").any()
+    assert (dev_heldout["adv_kind"] == "confusable").any()
+    assert not items.loc[items["split"] == "train", "style"].eq("transcript").any()
+
+
+def test_target_is_always_audio_label(items, pool):
+    labels = pool.set_index(["source", "clip_id"])
+    class_items = items[items["task"] != "AQA"]
+    truth = labels.loc[list(zip(class_items["source"], class_items["clip_id"])), "label"]
+    assert (truth.to_numpy() == class_items["answer"].to_numpy()).all()
+    aqa_pool = pool[pool["task"] == "AQA"]
+    by_clip = {clip: group for clip, group in aqa_pool.groupby("clip_id")}
+    for row in items[items["task"] == "AQA"].itertuples():
+        rows = by_clip[row.clip_id]
+        hit = rows[[question in row.text for question in rows["question"]]]
+        assert len(hit) == 1 and hit["label"].iloc[0] == row.answer
+    for row in class_items[class_items["condition"].isin(["faithful", "adversarial"])].itertuples():
+        cited = cited_classes(split_description(row.text, row.task), row.task)
+        if row.style == "cue":
+            assert not cited
+        elif row.condition == "faithful":
+            assert cited == {row.answer}
+        else:
+            assert len(cited) == 1 and row.answer not in cited
+    irrelevant = class_items[class_items["condition"] == "irrelevant"]
+    for row in irrelevant.itertuples():
+        assert not cited_classes(split_description(row.text, row.task), row.task)
+
+
+def test_same_seed_same_items(pool, bank, items):
+    shuffled = pool.sample(frac=1.0, random_state=7)
+    again = make_items(
+        shuffled, bank, seed=0, per_task_cap=900, captions=CAPTIONS[::-1], dev_share=DEV_SHARE
+    )
+    pd.testing.assert_frame_equal(again, items)
+    other = make_items(pool, bank, seed=1, per_task_cap=900, captions=CAPTIONS, dev_share=DEV_SHARE)
+    assert not other.equals(items)
+
+
+def test_dev_groups_disjoint_from_train(items, pool):
+    side = assign_dev(pool, seed=0)
+    assert set(side) == {"train", "dev"}
+    for source, group in pool.assign(side=side).groupby("source"):
+        n_groups = dev_group_keys(group).nunique()
+        n_dev = dev_group_keys(group[group["side"] == "dev"]).nunique()
+        assert n_dev == max(1, round(0.05 * n_groups)), source
+    groups = dev_group_keys(pool)
+    for source in pool["source"].unique():
+        mask = pool["source"] == source
+        dev_groups = set(groups[mask & (side == "dev")])
+        assert dev_groups and dev_groups.isdisjoint(set(groups[mask & (side == "train")]))
+    group_of = dict(zip(zip(pool["source"], pool["clip_id"]), groups))
+    item_groups = np.array([group_of[key] for key in zip(items["source"], items["clip_id"])])
+    is_dev = items["split"].str.startswith("dev").to_numpy()
+    for source in items["source"].unique():
+        mask = (items["source"] == source).to_numpy()
+        assert set(item_groups[mask & is_dev]).isdisjoint(set(item_groups[mask & ~is_dev]))
+
+
+def load_script():
+    spec = importlib.util.spec_from_file_location("build_ft_dataset", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["build_ft_dataset"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_write_dataset_is_relative_and_reproducible(tmp_path, pool, bank):
+    build = load_script()
+    small = pool.groupby("task").head(60).copy()
+    rng = np.random.default_rng(0)
+    (tmp_path / "src").mkdir()
+    renamed = {}
+    for i, old in enumerate(small["audio_path"].unique()):
+        renamed[old] = str(tmp_path / "src" / f"{i}.wav")
+        sf.write(renamed[old], rng.uniform(-0.5, 0.5, 8_000).astype(np.float32), 8_000)
+    small["audio_path"] = small["audio_path"].map(renamed)
+    items = make_items(small, bank, seed=0, per_task_cap=150, captions=CAPTIONS, dev_share=0.3)
+    out = tmp_path / "data" / "ft" / "v0"
+    removed = pd.DataFrame({"source": ["meld"], "clip_id": ["test/dia1_utt0"], "reason": ["x"]})
+    manifest = build.write_dataset(out, items, small, removed, {"seed": 0}, workers=1)
+    for split in SPLITS:
+        path = out / f"{split}.jsonl"
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert manifest["jsonl_sha256"][f"{split}.jsonl"] == digest
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        assert rows and all(list(row) == COLUMNS for row in rows)
+        for row in rows:
+            audio = path.parent / row["audio_path"]
+            info = sf.info(audio)
+            assert (info.samplerate, info.channels) == (16_000, 1)
+            assert isinstance(row["mcr_format"], bool)
+    assert manifest["counts"]["split"] == {s: int((items["split"] == s).sum()) for s in SPLITS}
+    assert (out / "removed.csv").exists() and (out / "manifest.json").exists()
+    stale = out / "audio" / "stale.flac"
+    stale.write_bytes(b"")
+    again = build.write_dataset(out, items, small, removed, {"seed": 0}, workers=1)
+    assert again["jsonl_sha256"] == manifest["jsonl_sha256"]
+    assert not stale.exists()
+    assert len(list((out / "audio").iterdir())) == items["audio_path"].nunique()

@@ -1,7 +1,21 @@
 """Build the fine-tuning dataset from the training sources, guarded against MCR-Bench.
 
-Only `--check-only` exists so far (Task 5 adds the build): it runs the leakage guard of
-`lwim.ft.guard` on every source audio of every split and prints a JSON report.
+Both modes run the leakage guard of `lwim.ft.guard` on every source audio of every split.
+`--check-only` prints its JSON report and builds nothing. The build (`--version`) then
+validates the text bank, drops the AudioCaps captions that hold an MCR-Bench item
+description, fabricates the items (`lwim.ft.items.make_items`), runs `assert_no_leak` on the
+clips and texts it uses and writes `data/ft/<version>/`:
+
+- `{train,dev_seen,dev_heldout,dev_mcr_format}.jsonl`, one item per line with the columns of
+  `lwim.ft.items.COLUMNS`; `audio_path` is relative to the folder of the jsonl;
+- `audio/<clip>.flac`, 16 kHz mono 16-bit, each used clip decoded once (no 30 s cut: the
+  consumers read it with `load_audio`). Files of an earlier build are reused, and files no
+  item uses are deleted;
+- `removed.csv`: what the guard removed and why (source rows and captions);
+- `manifest.json`: counts by task, condition, style and split, the sha256 of each jsonl, the
+  seed, the commit, the sha256 of the text bank files and the guard report.
+
+The guard:
 
 - layer A, by id: blocklist of the MCR-Bench items, then `filter_pool` on the whole pool;
 - layer B, by content, on the clips that passed layer A: the PCM hash against the 2,564
@@ -13,24 +27,31 @@ Only `--check-only` exists so far (Task 5 adds the build): it runs the leakage g
   against the blocked source file of the same name), to show that layer B finds copies;
 - `assert_no_leak` on the final allowed pool.
 
-Exits with status 1 when the final allowed pool leaks.
+`--check-only` exits with status 1 when the final allowed pool leaks; the build raises
+`LeakError` before writing anything.
 
 Usage:
     uv run python -I scripts/build_ft_dataset.py --check-only [--report guard.json]
+    uv run python -I scripts/build_ft_dataset.py --version v1 --seed 0 --per-task-cap 20000
 """
 
 import argparse
+import hashlib
 import json
+import math
 import multiprocessing
 import os
+import subprocess
 import sys
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+import librosa
 import numpy as np
 import pandas as pd
+import soundfile as sf
 
 from lwim.data.mcr_bench import SAMPLING_RATE, default_root, load_items
 from lwim.ft import sources as ft_sources
@@ -48,6 +69,10 @@ from lwim.ft.guard import (
     leaked_descriptions,
     mcr_blocklist,
 )
+from lwim.ft.items import COLUMNS, MCR_FORMAT_SHARE, MIX, SPLITS, make_items
+from lwim.ft.text_bank import load_text_bank, validate_text_bank
+
+REPO = Path(__file__).resolve().parents[1]
 
 
 def log(message, started):
@@ -90,7 +115,10 @@ SINGLE_THREAD_ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS
 
 def run_parallel(function, paths, workers):
     """{path: function(path)} over fresh worker processes with one BLAS/OpenMP thread each
-    (inherited thread pools make the workers fight over the cores)."""
+    (inherited thread pools make the workers fight over the cores). With one worker, runs in
+    this process."""
+    if workers <= 1:
+        return {path: function(path) for path in paths}
     saved = {name: os.environ.get(name) for name in SINGLE_THREAD_ENV}
     os.environ.update(dict.fromkeys(SINGLE_THREAD_ENV, "1"))
     try:
@@ -354,9 +382,192 @@ def check_only(args):
     return report
 
 
+def filter_captions(captions, block):
+    """(kept captions, removed rows): captions that hold an MCR-Bench item description go."""
+    leaked = set(leaked_descriptions(captions, block))
+    kept = [caption for caption in captions if caption not in leaked]
+    removed = pd.DataFrame(
+        {
+            "source": "audiocaps",
+            "reason": "mcr_item_description",
+            "text": sorted(leaked),
+        },
+        columns=REMOVED_COLUMNS,
+    )
+    return kept, removed
+
+
+REMOVED_COLUMNS = ["source", "task", "clip_id", "split", "question", "reason", "text"]
+
+
+def _write_clip(job):
+    """Decode `source` once to 16 kHz mono and write it as 16-bit FLAC at `target` (through a
+    temporary file, so an interrupted build leaves no partial file under the final name)."""
+    source, target = job
+    waveform, _ = librosa.load(source, sr=SAMPLING_RATE, mono=True)
+    pcm = np.clip(np.round(waveform * 32768.0), -32768, 32767).astype(np.int16)
+    partial = f"{target}.part"
+    sf.write(partial, pcm, SAMPLING_RATE, format="FLAC", subtype="PCM_16")
+    os.replace(partial, target)
+    return len(pcm)
+
+
+def _sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _plain(value):
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    if isinstance(value, np.generic):
+        return value.item()
+    return value
+
+
+def write_jsonl(path, frame):
+    lines = [
+        json.dumps({column: _plain(row[column]) for column in COLUMNS}, ensure_ascii=False)
+        for row in frame.to_dict("records")
+    ]
+    Path(path).write_text("".join(line + "\n" for line in lines))
+
+
+def write_dataset(out_dir, items, pool, removed, manifest, workers):
+    """Write the jsonl files, the audio of the clips the items use, `removed.csv` and
+    `manifest.json` (the given `manifest` plus counts, hashes and sizes) in `out_dir`.
+
+    `pool` maps each `(source, clip_id)` of the items to its source `audio_path`. Returns the
+    manifest."""
+    out_dir = Path(out_dir)
+    audio_dir = out_dir / "audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    source_of = dict(zip(zip(pool["source"], pool["clip_id"]), pool["audio_path"]))
+    clips = items.drop_duplicates("audio_path")
+    jobs = sorted(
+        (source_of[(source, clip)], str(out_dir / audio))
+        for source, clip, audio in zip(clips["source"], clips["clip_id"], clips["audio_path"])
+    )
+    wanted = {Path(target).name for _, target in jobs}
+    for path in audio_dir.iterdir():
+        if path.name not in wanted:
+            path.unlink()
+    run_parallel(_write_clip, [job for job in jobs if not Path(job[1]).exists()], workers)
+    for split in SPLITS:
+        write_jsonl(out_dir / f"{split}.jsonl", items[items["split"] == split])
+    removed.reindex(columns=REMOVED_COLUMNS).to_csv(out_dir / "removed.csv", index=False)
+    infos = [sf.info(target) for _, target in jobs]
+    labelled = items.fillna({"style": "none", "adv_kind": "none"})
+    manifest = {
+        **manifest,
+        "items": len(items),
+        "counts": {
+            "split": counts(items, "split"),
+            "task_split": counts(items, "task", "split"),
+            "task_condition": counts(items, "task", "condition"),
+            "split_task_condition": counts(items, "split", "task", "condition"),
+            "task_style": counts(labelled, "task", "style"),
+            "task_adv_kind": counts(
+                labelled[labelled["condition"] == "adversarial"], "task", "adv_kind"
+            ),
+            "task_answer": counts(items, "task", "answer"),
+            "task_mcr_format": counts(items, "task", "mcr_format"),
+        },
+        "jsonl_sha256": {f"{s}.jsonl": _sha256(out_dir / f"{s}.jsonl") for s in SPLITS},
+        "audio": {
+            "files": len(jobs),
+            "seconds": round(sum(info.frames for info in infos) / SAMPLING_RATE, 1),
+            "bytes": sum(Path(target).stat().st_size for _, target in jobs),
+        },
+        "removed_csv_rows": len(removed),
+    }
+    manifest["dataset_bytes"] = manifest["audio"]["bytes"] + sum(
+        (out_dir / name).stat().st_size for name in [*manifest["jsonl_sha256"], "removed.csv"]
+    )
+    (out_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+    )
+    return manifest
+
+
+def git_commit():
+    """(HEAD commit, True when the working tree has changes), or (None, None) without git."""
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(REPO), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "-C", str(REPO), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None, None
+    return head, bool(status.strip())
+
+
+def build(args):
+    started = time.monotonic()
+    items_mcr = load_items(args.mcr_root)
+    sources = load_sources(args.sources_root)
+    block, allowed, removed, guard_report, hashes, mcr_hashes = guard_pool(
+        items_mcr, sources, args.workers, args.suspect_seconds
+    )
+    log("guard done", started)
+    bank = load_text_bank(args.text_bank)
+    problems = validate_text_bank(bank, block)
+    if problems:
+        shown = "\n".join(problems[:50])
+        sys.exit(f"the text bank has {len(problems)} problem(s):\n{shown}")
+    captions = ft_sources.load_audiocaps_captions(args.sources_root / "audiocaps")
+    captions, removed_captions = filter_captions(list(captions), block)
+    items = make_items(allowed, bank, args.seed, args.per_task_cap, captions=captions)
+    log(f"made {len(items)} items", started)
+    used_keys = set(zip(items["source"], items["clip_id"]))
+    used = allowed[[key in used_keys for key in zip(allowed["source"], allowed["clip_id"])]]
+    assert_no_leak(
+        used.assign(pcm_hash=used["audio_path"].map(hashes)),
+        block,
+        mcr_hashes,
+        items["text"].unique(),
+    )
+    log("assert_no_leak passed", started)
+    removed_rows = pd.concat(
+        [removed.reindex(columns=REMOVED_COLUMNS), removed_captions], ignore_index=True
+    )
+    commit, dirty = git_commit()
+    manifest = {
+        "version": args.version,
+        "seed": args.seed,
+        "per_task_cap": args.per_task_cap,
+        "mix": MIX,
+        "mcr_format_share": MCR_FORMAT_SHARE,
+        "commit": commit,
+        "worktree_dirty": dirty,
+        "text_bank_sha256": {
+            path.name: _sha256(path) for path in sorted(Path(args.text_bank).iterdir())
+        },
+        "captions": {"kept": len(captions), "removed": len(removed_captions)},
+        "guard": {**guard_report, "assert_no_leak": "clean"},
+    }
+    manifest = write_dataset(
+        args.out_root / args.version, items, allowed, removed_rows, manifest, args.workers
+    )
+    log(f"wrote {args.out_root / args.version}", started)
+    return manifest
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check-only", action="store_true", help="run the guard, build nothing")
+    parser.add_argument("--version", help="build data/ft/<version>/ (e.g. v1)")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--per-task-cap", type=int, default=20_000)
+    parser.add_argument("--out-root", type=Path, default=REPO / "data" / "ft")
+    parser.add_argument("--text-bank", type=Path, default=REPO / "resources" / "ft" / "text_bank")
     parser.add_argument("--mcr-root", type=Path, default=default_root())
     parser.add_argument("--sources-root", type=Path, default=ft_sources.SOURCES_ROOT)
     parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 2))
@@ -368,15 +579,16 @@ def main():
     )
     parser.add_argument("--report", type=Path, help="also write the JSON report here")
     args = parser.parse_args()
-    if not args.check_only:
-        parser.error("only --check-only is implemented so far")
-    report = check_only(args)
+    if args.check_only == bool(args.version):
+        parser.error("give exactly one of --check-only and --version")
+    report = check_only(args) if args.check_only else build(args)
     text = json.dumps(report, indent=2, ensure_ascii=False)
     print(text)
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(text + "\n")
-    sys.exit(0 if report["clean"] else 1)
+    if args.check_only:
+        sys.exit(0 if report["clean"] else 1)
 
 
 if __name__ == "__main__":
