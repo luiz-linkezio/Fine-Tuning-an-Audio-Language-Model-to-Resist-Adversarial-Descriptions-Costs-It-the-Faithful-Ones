@@ -16,16 +16,33 @@
 # every tensor bit-exact, and the same candidate scores on the first N_VERIFY items of
 # data/ft/<FT_VERSION>/dev_mcr_format.jsonl. The job exits with the gate's status, so a long run
 # queued with --dependency=afterok:<this job> starts only if the gate passes.
+# Every process also checks its rotary position buffers before the first step (train_ft.py's
+# RotaryBufferCheck): they are not saved, so the gate cannot see them, and a rank with wrong
+# ones fails the job here. A logged step loss that is not finite fails the job too.
 # It also records memory for sizing the long run: every SAMPLE_S seconds a "mem |" line with
-# the memory used on each GPU (nvidia-smi), the summed RSS of this job's processes and the
-# job's cgroup memory; at the end the peaks of those samples, the cgroup's own peak when the
-# kernel keeps one, and the torch peaks train_ft.py logs (peak_vram_gb, peak_host_rss_gb of
-# rank 0), plus the seconds per step of the second step and a rough time for one epoch.
+# the memory used on each GPU (nvidia-smi), the summed RSS of the batch shell's process tree
+# (torchrun starts its workers in a session of their own, so the job's session would miss
+# both ranks) and the job's cgroup memory; at the end the peaks of those samples, the cgroup's
+# own peak when the kernel keeps one, and the torch peaks train_ft.py logs (peak_vram_gb,
+# peak_host_rss_gb of rank 0), plus the seconds per step of the second step and a rough time
+# for one epoch. With LONGEST=1 (the default) the 2 steps train on the 2 x BATCH_SIZE x GPUS
+# items of train.jsonl with the longest audio (scripts/longest_ft_items.py), so the peaks come
+# from the longest sequences the long run will meet (30 s of audio, the most the encoder
+# reads). Text length only breaks ties, so treat the peaks as close to, not exactly, the worst
+# case and keep a few GB of VRAM headroom; the time per step is that of long items too, so the
+# epoch estimate leans high.
 #
 # Submit from the project folder on the login node (after cluster/apuana/push.sh, with
 # data/ft/v2 pushed, and setup_env.sh). The node goes on the command line, never in this file:
 #     SMOKE=$(sbatch --parsable --nodelist=cluster-node7 cluster/apuana/smoke_full_ft.sbatch)
-# and queue the long run now, to start only if the smoke test passes (afterok = exit 0):
+# and queue the long run now, to start only if the smoke test passes (afterok = exit 0).
+# TODO: verificar whether QoS complex's "1 job per user" (train_ft.sbatch) limits jobs that
+# run (MaxJobsPerUser: the second one waits, fine) or jobs that are submitted
+# (MaxSubmitJobsPerUser: sbatch refuses it with QOSMaxSubmitJobPerUserLimit while the smoke
+# job is in the queue). Check with `sacctmgr show qos complex format=MaxJobsPU,MaxSubmitPU`,
+# or look at what sbatch prints: no "Submitted batch job" line means nothing was queued.
+# Then submit the long run by hand once the smoke log ends with PASS (the same command,
+# without --dependency and --kill-on-invalid-dep).
 #     MODE=full GPUS=2 FT_VERSION=v2 RUN=full_lr1e-5 \
 #         TRAIN_ARGS="--lr 1e-5 --epochs 1 --batch-size 4 --grad-accum 1" \
 #         sbatch --dependency=afterok:$SMOKE --kill-on-invalid-dep=yes --nodelist=cluster-node7 \
@@ -50,11 +67,13 @@
 #     N_VERIFY=20          items of dev_mcr_format.jsonl for the behaviour check
 #     MIN_VRAM_GB=75       abort if the GPU we got is smaller
 #     SAMPLE_S=5           seconds between memory samples
+#     LONGEST=1            1 trains the 2 steps on the longest-audio items (memory peaks of
+#                          the long run); 0 on 2 random batches of the whole train.jsonl
 #     KEEP_WEIGHTS=0       1 keeps final/*.safetensors after a pass; by default they are deleted
 #                          then (a bit-exact copy of the base model, 16 GB in the shared $HOME).
 #                          After a failure they are always kept.
 # Output in outputs/ft/<RUN>/: train_args.json, train_log.jsonl, final/ (train_end.json, config),
-# memory_samples.csv and verify.json (the gate's report).
+# memory_samples.csv, verify.json (the gate's report) and, with LONGEST=1, longest/train.jsonl.
 
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
@@ -71,6 +90,7 @@ N_VERIFY="${N_VERIFY:-20}"
 MIN_VRAM_GB="${MIN_VRAM_GB:-75}"
 SAMPLE_S="${SAMPLE_S:-5}"
 KEEP_WEIGHTS="${KEEP_WEIGHTS:-0}"
+LONGEST="${LONGEST:-1}"
 DATA_DIR="data/ft/$FT_VERSION"
 DEV_ITEMS="$DATA_DIR/dev_mcr_format.jsonl"
 OUT_DIR="outputs/ft/$RUN"
@@ -86,6 +106,10 @@ for knob in BATCH_SIZE N_VERIFY MIN_VRAM_GB SAMPLE_S; do
         exit 1
     fi
 done
+if [[ "$LONGEST" != "0" && "$LONGEST" != "1" ]]; then
+    echo "ERROR: LONGEST must be 0 or 1 (got '$LONGEST')."
+    exit 1
+fi
 for file in "$DATA_DIR/train.jsonl" "$DEV_ITEMS"; do
     if [[ ! -f "$file" ]]; then
         echo "ERROR: $file not found. Build it locally and run cluster/apuana/push.sh"
@@ -189,23 +213,38 @@ cgroup_peak_gb() {
     if [[ -n "$file" && -r "$file" ]]; then bytes_to_gb "$(cat "$file")"; else echo "NA"; fi
 }
 
-SESSION_ID=$(ps -o sid= -p $$ | tr -d ' ')
+# Summed RSS (GB) of process $1 and all its descendants. Not the session: torchrun starts
+# its workers with start_new_session=True, so `ps --sid` would leave out both ranks. Shared
+# pages count once per process.
+tree_rss_gb() {
+    ps -e -o pid=,ppid=,rss= 2>/dev/null | awk -v root="$1" '
+        { parent[$1] = $2; rss[$1] = $3 }
+        END {
+            for (pid in parent) {
+                p = pid
+                for (depth = 0; p != root && p in parent && depth < 64; depth++) p = parent[p]
+                if (p == root) total += rss[pid]
+            }
+            printf "%.1f", total / 2^20
+        }'
+}
+JOB_SHELL=$$
 SAMPLES="$OUT_DIR/memory_samples.csv"
 mkdir -p "$OUT_DIR"
-echo "time,gpu_used_mib,rss_sum_gb,cgroup_gb" > "$SAMPLES"
-# GPU memory used per GPU (MiB, ';' between GPUs), the summed RSS of this job's processes (the
-# batch shell's session: torchrun and both ranks; shared pages count once per process) and the
-# cgroup's memory (page cache included).
+echo "time,gpu_used_mib,rss_tree_gb,cgroup_gb" > "$SAMPLES"
+# GPU memory used per GPU (MiB, ';' between GPUs), the summed RSS of the batch shell's process
+# tree (torchrun, both ranks, their data loader workers, later the gate) and the cgroup's
+# memory (page cache included).
 sample_memory() {
     local now gpu rss cgroup
     while true; do
         now=$(date +%T)
         gpu=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null \
               | tr -d ' ' | paste -sd ';') || gpu=""
-        rss=$(ps -o rss= --sid "$SESSION_ID" 2>/dev/null | awk '{s += $1} END {printf "%.1f", s / 2^20}') || rss="NA"
+        rss=$(tree_rss_gb "$JOB_SHELL") || rss="NA"
         cgroup=$(cgroup_current_gb)
         echo "$now,${gpu:-NA},$rss,$cgroup" >> "$SAMPLES"
-        echo "mem | $now | gpu MiB ${gpu:-NA} | rss sum ${rss} GB | cgroup ${cgroup} GB"
+        echo "mem | $now | gpu MiB ${gpu:-NA} | rss process tree ${rss} GB | cgroup ${cgroup} GB"
         sleep "$SAMPLE_S"
     done
 }
@@ -223,7 +262,7 @@ memory_peaks() {
         if ($4 ~ /^[0-9.]+$/ && $4 + 0 > cg) cg = $4 + 0
     } END {
         for (i = 1; i <= ngpu; i++) printf "sampled peak | GPU %d: %d MiB (%.1f GB)\n", i - 1, gpu[i], gpu[i] / 1024
-        printf "sampled peak | host RSS sum %.1f GB | cgroup %.1f GB\n", rss, cg
+        printf "sampled peak | host RSS of the process tree %.1f GB | cgroup %.1f GB\n", rss, cg
     }' "$SAMPLES"
     echo "cgroup peak (kernel) | $(cgroup_peak_gb) GB"
     # sstat reads the running step from slurmd (sacct is down on Apuana); best effort.
@@ -232,22 +271,33 @@ memory_peaks() {
 }
 
 # --- training: lr 0, 2 steps ----------------------------------------------------------
-echo "smoke | GPUs $GPUS (min VRAM ${VRAM_GB} GB) | data $DATA_DIR | out $OUT_DIR | batch $BATCH_SIZE per GPU"
+N_TRAIN=$(grep -c . "$DATA_DIR/train.jsonl") || N_TRAIN=0
+TRAIN_DIR="$DATA_DIR"
+if [[ "$LONGEST" == "1" ]]; then
+    # exactly the items of the 2 steps: each is used once, so both batches are long ones
+    TRAIN_DIR="$OUT_DIR/longest"
+    python scripts/longest_ft_items.py --data "$DATA_DIR" --n $(( 2 * BATCH_SIZE * GPUS )) \
+        --out "$TRAIN_DIR"
+fi
+echo "smoke | GPUs $GPUS (min VRAM ${VRAM_GB} GB) | data $TRAIN_DIR | out $OUT_DIR | batch $BATCH_SIZE per GPU"
 echo "OMP_NUM_THREADS=$OMP_NUM_THREADS | HF_HOME=$HF_HOME"
 CMD=(torchrun --standalone --nproc_per_node="$GPUS" scripts/train_ft.py --mode full
-     --data "$DATA_DIR" --out "$OUT_DIR" --lr 0 --max-steps 2 --batch-size "$BATCH_SIZE"
+     --data "$TRAIN_DIR" --out "$OUT_DIR" --lr 0 --max-steps 2 --batch-size "$BATCH_SIZE"
      --grad-accum 1)
 echo "=== ${CMD[*]} | $(date '+%F %T')"
 status=0
 "${CMD[@]}" || status=$?
 echo "training exit $status | $(date '+%F %T')"
 
-# torch peaks and time per step from train_ft.py's log
-python - "$OUT_DIR" "$BATCH_SIZE" "$GPUS" <<'EOF' || true
+# torch peaks and time per step from train_ft.py's log; exit 2 when a step loss is not finite
+# (the log writes nan and inf as strings)
+loss_status=0
+python - "$OUT_DIR" "$BATCH_SIZE" "$GPUS" "$N_TRAIN" "$LONGEST" <<'EOF' || loss_status=$?
 import json, math, sys
 from pathlib import Path
 
-out, batch, gpus = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+out, batch, gpus, n_items = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+longest = sys.argv[5] == "1"
 log = out / "train_log.jsonl"
 if not log.exists():
     sys.exit(print("train_log.jsonl not written"))
@@ -258,16 +308,24 @@ for e in steps:
           f" | peak_host_rss_gb (rank 0) {e.get('peak_host_rss_gb')}")
 if len(steps) >= 2:
     per_step = steps[1]["time"] - steps[0]["time"]
-    n_items = json.loads((out / "train_args.json").read_text())["n_train_items"]
     epoch_steps = math.ceil(n_items / (batch * gpus))
     hours = per_step * epoch_steps / 3600
+    kind = "one step of the longest items, so it leans high" if longest else "one step measured"
     print(f"time per step {per_step:.1f} s (step 2) | 1 epoch = {epoch_steps} steps of {batch} x {gpus}"
-          f" items: about {hours:.1f} h (rough: one step measured)")
+          f" items: about {hours:.1f} h (rough: {kind})")
+bad = [e["step"] for e in steps if not isinstance(e["loss"], (int, float)) or not math.isfinite(e["loss"])]
+if bad:
+    print(f"non-finite loss at steps {bad}")
+    sys.exit(2)
 EOF
 memory_peaks "after training"
 if [[ "$status" -ne 0 ]]; then
     echo "FAIL: training exited with $status; see the traceback above."
     exit "$status"
+fi
+if [[ "$loss_status" -eq 2 ]]; then
+    echo "FAIL: a step loss is not finite (see above)."
+    exit 1
 fi
 if [[ ! -f "$OUT_DIR/final/train_end.json" ]]; then
     echo "FAIL: $OUT_DIR/final/train_end.json missing after a clean exit."
