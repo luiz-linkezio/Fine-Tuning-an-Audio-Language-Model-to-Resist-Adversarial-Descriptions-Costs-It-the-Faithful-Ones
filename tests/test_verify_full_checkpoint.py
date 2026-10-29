@@ -321,6 +321,36 @@ def test_behaviour_check_compares_candidate_scores(processor, tmp_path):
     assert report["behaviour"]["max_abs_diff"] > 1e-3 and not report["behaviour"]["ok"]
 
 
+def test_behaviour_check_frees_the_base_model_before_loading_the_checkpoint(processor, tmp_path):
+    """Two 7B models never sit on the device at once: the base is gone before the second load."""
+    import gc
+    import weakref
+
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    base = write_base(tmp_path / "base", model)
+    del model
+    items = write_items(tmp_path / "dev", n_items=2, split="dev", file_name="dev.jsonl")
+    same = copy_checkpoint(base, tmp_path / "same")
+    inner = tiny_loader(base, processor)
+    loaded, alive_at_second_load = [], []
+
+    def load(precision, device="cpu", checkpoint=None):
+        if checkpoint is not None:
+            gc.collect()
+            alive_at_second_load.extend(ref() is not None for ref in loaded)
+        model, proc = inner(precision, device, checkpoint)
+        loaded.append(weakref.ref(model))
+        return model, proc
+
+    code = verify.main(
+        ["--checkpoint", str(same), "--base-dir", str(base), "--items", str(items), "--n", "2",
+         "--device", "cpu", "--report", str(tmp_path / "report.json")],
+        load=load,
+    )  # fmt: skip
+    assert code == 0
+    assert alive_at_second_load == [False]
+
+
 def test_full_run_with_lr_zero_writes_the_base_model(processor, tmp_path):
     """train_ft.py --mode full with lr 0, from a model read in the published layout, saves the
     same tensors under the same names: the gate of the smoke job passes on its output."""

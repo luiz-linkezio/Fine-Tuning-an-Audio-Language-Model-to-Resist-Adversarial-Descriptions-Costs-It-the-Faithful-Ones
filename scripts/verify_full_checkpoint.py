@@ -196,13 +196,6 @@ def check_identical(base_files, checkpoint_files):
     }
 
 
-def free(model):
-    del model
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-
-
 def score_items(model, processor, items):
     """Flat candidate scores [n_candidates, 2] and the best answer of every item, in order."""
     tokenizer = processor.tokenizer
@@ -218,15 +211,24 @@ def score_items(model, processor, items):
     return results
 
 
+def load_and_score(load, device, items, checkpoint=None):
+    """`score_items` with a model loaded here and released before returning, so the base model
+    is gone from the device and from host RAM before the checkpoint is loaded."""
+    model, processor = load("bf16", device, checkpoint=checkpoint)
+    try:
+        return score_items(model, processor, items)
+    finally:
+        del model
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
 def check_behaviour(checkpoint, items_path, n, device, expect_identical, load):
     """Candidate scores of the base model and of the checkpoint on the first n items."""
     items = load_items_jsonl(items_path).head(n).reset_index(drop=True)
-    model, processor = load("bf16", device)
-    base = score_items(model, processor, items)
-    free(model)
-    model, processor = load("bf16", device, checkpoint=str(checkpoint))
-    tuned = score_items(model, processor, items)
-    free(model)
+    base = load_and_score(load, device, items)
+    tuned = load_and_score(load, device, items, checkpoint=str(checkpoint))
 
     max_abs_diff, disagreements = 0.0, []
     for row, (base_flat, base_best), (flat, best) in zip(
