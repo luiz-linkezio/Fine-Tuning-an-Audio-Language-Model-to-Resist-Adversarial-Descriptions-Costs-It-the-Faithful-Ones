@@ -61,7 +61,7 @@ Desenho completo em [superpowers/specs/2026-10-28-adversarial-finetuning-design.
 |---|---|---|---|---|---|
 | DEV | inferência | `dev_seen`, `dev_heldout` e `dev_mcr_format` de `data/ft/v2` | base e cada ajustado | escores das respostas válidas | escolha da configuração e do checkpoint pela regra da D19; nunca usa item do MCR-Bench |
 | FT1 | treino | `data/ft/<versão>/train.jsonl` | LoRA no modelo de linguagem, mais o projetor, 1 GPU | adaptador final e log da perda | grade reduzida a rank 16 e 64 com lr 1e-4 (D22); cada corrida termina com DEV |
-| FT2 | treino | o mesmo de FT1 | modelo de linguagem inteiro, mais projetor e `lm_head`, FSDP2 em 2 A100 | pesos finais em bf16 | mesma mistura e número de passos do melhor LoRA, lr 1e-5; espera A100 livre (D22) |
+| FT2 | treino | o mesmo de FT1 | modelo de linguagem inteiro, mais projetor e `lm_head`, FSDP2 em 2 A100 | pesos finais em bf16 | mistura do `v2`, 1 época, lr 1e-5; teste e corrida numa alocação só, job 18363 na fila do node7 desde 2026-10-30 (D22, D27) |
 | E1 | inferência | MCR-Bench inteiro, 3 tarefas × 4 condições, áudio próprio | base, melhor LoRA, modelo inteiro | escores e resposta gerada, sem estados ocultos | tabela final no formato das Tabelas 1 e 4; recorte de teste filtrando `splits/mcr_bench.json`; SER com e sem os itens suspeitos (D24) |
 
 R3 (sem áudio) e R4 (troca de áudios) também rodam nos dois modelos ajustados, para conferir que eles passaram a usar o áudio. Contagem de passagens: E1 = 12.000 por modelo; DEV = 3.014 itens por modelo nos três arquivos do `v2` (contagem do `manifest.json`).

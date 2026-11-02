@@ -19,7 +19,7 @@ Artigo base: Wang et al., *When Audio and Text Disagree: Revealing Text Bias in 
 | `docs/decisoes.md` | Decisões tomadas (D01...) e pendentes (P01...) |
 | `docs/superpowers/specs/2026-10-28-adversarial-finetuning-design.md` | Desenho do fine-tuning: dados, guarda contra vazamento, fabricação dos itens, treino, avaliação |
 | `docs/superpowers/plans/2026-10-28-adversarial-finetuning.md` | Plano de implementação do fine-tuning, tarefa por tarefa |
-| `docs/resultados-finetuning.md` | Resultados do fine-tuning ao lado das Tabelas 1 e 4, grade, validação e procedência; partes ainda com `TODO` |
+| `docs/resultados-finetuning.md` | Resultados do fine-tuning ao lado das Tabelas 1 e 4: conjuntos, validação, escolha do LoRA, E1 e procedência; o modelo inteiro, R3 e R4 ainda com `TODO` |
 | `docs/resultados-reproducao.md` | Nossos números ao lado dos do artigo (Tabelas 1, 3 e 4, Figuras 4 a 6), bf16 e 4 bits, com intervalos e procedência das rodadas |
 | `docs/referencias.bib` | BibTeX conferido |
 | `configs/` | `base.yaml` + `local.yaml` (4 bits) + `apuana.yaml` (bf16) |
@@ -38,7 +38,7 @@ Leia `docs/decisoes.md` antes de mudar qualquer coisa de método.
 - Arbitragem suave (λ = p) e binária (λ = 1[p > τ]); z_A vem da condição neutra.
 - **Uma rodada de inferência por condição** salva geração, escores das respostas válidas e estados ocultos de todas as camadas. Todo o resto é offline.
 - Divisão por arquivo de áudio 60/20/20; até 1.000 itens de treino de AQA + SER; VocalSound só como teste (tarefa não vista). Para o fine-tuning, a D06a pôs o VocalSound no treino e reescreveu H3.
-- Fine-tuning: retreinar é permitido (D17, substitui D02 e D07). LoRA (FT1) e modelo inteiro (FT2) com dados fabricados de áudios fora do MCR-Bench e guarda contra vazamento (D18); escolha só na validação própria, sem item do MCR-Bench (D19); avaliação E1 no MCR-Bench inteiro. Grade de LoRA reduzida a 2 corridas nas RTX 3090 (D22); avaliação DEV no conjunto `v2` (D23).
+- Fine-tuning: retreinar é permitido (D17, substitui D02 e D07). LoRA (FT1) e modelo inteiro (FT2) com dados fabricados de áudios fora do MCR-Bench e guarda contra vazamento (D18); escolha só na validação própria, sem item do MCR-Bench (D19); avaliação E1 no MCR-Bench inteiro. Grade de LoRA reduzida a 2 corridas nas RTX 3090 (D22); avaliação DEV no conjunto `v2` (D23). Nenhum LoRA cumpriu a D19; o rank 16 foi escolhido por uma regra relaxada (D25) e é o avaliado no E1. Corrida extra com mais itens fiéis no conjunto `v3` (D26). O modelo inteiro roda numa alocação só, teste e corrida (D27).
 - Controles de estilo: probe sem áudio (R3) e troca de áudios em SER e VSC (R4).
 - Bootstrap com 1.000 reamostragens pareadas; 3 sementes nos probes.
 - Local (RTX 5070, 12 GB, Blackwell): 4 bits, só desenvolvimento. Final: bf16 no Apuana. Plano B: tudo em 4 bits local, declarado como limitação.
@@ -95,6 +95,7 @@ MODE=lora RUN=lora_r16_lr1e-4 TRAIN_ARGS="--rank 16 --alpha 32 --lr 1e-4 --epoch
 ROUND=DEV TAG=base_v2 FT_VERSION=v2 sbatch cluster/apuana/eval_ft.sbatch
 ROUND=DEV ADAPTER=outputs/ft/<RUN>/final TAG=<RUN>_v2 FT_VERSION=v2 BASELINE_TAG=base_v2 sbatch cluster/apuana/eval_ft.sbatch
 ROUND=E1 ADAPTER=outputs/ft/<RUN>/final TAG=<RUN> BASELINE_TAG=base EXCLUDE_SER_SUSPECT=1 sbatch cluster/apuana/eval_ft.sbatch
+sbatch --nodelist=cluster-node7 cluster/apuana/full_ft_gated.sbatch     # modelo inteiro: teste e corrida na mesma alocação (D27)
 bash cluster/apuana/pull_results.sh
 ```
 
@@ -111,4 +112,9 @@ PyTorch precisa ser build CUDA 12.8 ou mais novo para a RTX 5070; o `pyproject.t
 
 ## Status
 
-Atualizado em 2026-10-29. Feito: reprodução do artigo base em bf16 e 4 bits ([docs/resultados-reproducao.md](docs/resultados-reproducao.md)); código do fine-tuning (fontes, guarda, banco de textos, build, collator, treino, avaliação, scripts do Apuana); conjuntos `data/ft/v1` e `v2`; DEV do modelo base no `v1`; piloto de LoRA. Em andamento no Apuana: as duas corridas de LoRA (jobs 18285 e 18286, RTX 3090) e o DEV do base no `v2`. Bloqueado: o modelo inteiro (FT2), que precisa de 2 A100 e nenhuma está disponível (D22). Depois: DEV dos LoRA, escolha pela D19, FT2, E1, R3 e R4, e a tabela final em [docs/resultados-finetuning.md](docs/resultados-finetuning.md). Pendente: a arbitragem.
+Atualizado em 2026-11-01.
+
+- Feito: reprodução do artigo base em bf16 e 4 bits ([docs/resultados-reproducao.md](docs/resultados-reproducao.md)); análises de onde o texto vence (logit lens, probes de classe, knockout de atenção em 4 bits, `scripts/attention_knockout.py`); código do fine-tuning e conjuntos `data/ft/v1`, `v2` e `v3`; LoRA de rank 16 e 64 e a corrida `v3`, com DEV no `v2`; E1 do base e do rank 16 ([docs/resultados-finetuning.md](docs/resultados-finetuning.md)).
+- Resultado principal: no MCR-Bench inteiro, o rank 16 leva a acurácia adversarial a 92,8 no AQA, 93,4 no VSC e 43,9 no SER, mas a fiel cai para 85,0, 96,6 e 69,8. No AQA e no VSC ele passou a ignorar a descrição.
+- Na fila do Apuana: o modelo inteiro (FT2, job 18363 no node7, D27) e o DEV dele (18364).
+- Falta: E1 do modelo inteiro; E1 do rank 64 e da `v3` (opcionais); R3 e R4; a arbitragem.

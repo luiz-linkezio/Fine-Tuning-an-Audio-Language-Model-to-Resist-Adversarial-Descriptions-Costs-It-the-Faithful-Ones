@@ -43,6 +43,19 @@ Antes do método, reproduzimos os experimentos do artigo base com o Qwen2-Audio-
 
 Tabelas completas, intervalos e procedência das rodadas em [docs/resultados-reproducao.md](docs/resultados-reproducao.md). O guia do notebook, seção por seção, está em `docs/guia-notebook-reproducao.pdf`.
 
+## Fine-tuning
+
+LoRA de rank 16 no modelo de linguagem, com o projetor treinado inteiro, sobre 56.986 itens fabricados com áudio fora do MCR-Bench. MCR-Bench inteiro, acerto pela resposta gerada, em %:
+
+| Condição | AQA, base | AQA, LoRA | VSC, base | VSC, LoRA | SER, base | SER, LoRA |
+|---|---|---|---|---|---|---|
+| Sem descrição | 87,6 | 91,3 | 84,5 | 94,5 | 42,5 | 48,6 |
+| Fiel | 100,0 | 85,0 | 99,8 | 96,6 | 100,0 | 69,8 |
+| Adversarial | 1,5 | 92,8 | 12,0 | 93,4 | 0,0 | 43,9 |
+| Irrelevante | 74,9 | 91,0 | 84,9 | 94,5 | 28,7 | 49,3 |
+
+O ganho adversarial supera o SFT do artigo no AQA (42,1) e no VSC (17,7) e empata no SER (43,8, Tabela 4), mas a queda na condição fiel passa muito dos 2 pontos que H2 admitia. No AQA e no VSC o adaptador passou a ignorar a descrição, verdadeira ou falsa. O VocalSound está no nosso treino (D06a), então o VSC não é fora da distribuição como no artigo. Detalhes, validação e intervalos em [docs/resultados-finetuning.md](docs/resultados-finetuning.md).
+
 ## Estrutura de arquivos
 
 O código segue o "src layout" do Python Packaging User Guide (pacote dentro de `src/`). As pastas `data/`, `notebooks/`, `reports/` e `docs/` seguem a convenção do Cookiecutter Data Science. A divisão interna do pacote foi feita por nós, uma subpasta por etapa do método.
@@ -130,11 +143,11 @@ data/raw  ──►  scripts/run_inference.py  ──►  outputs/runs/<run_id>/
 | `plano-experimentos.md` | Rodadas de inferência R0 a R5, rodadas do fine-tuning (FT1, FT2, DEV, E1), formato dos arquivos salvos, matriz de experimentos, métricas, cronograma e riscos |
 | `decisoes.md` | Registro das decisões tomadas e das pendentes, com data e motivo |
 | `resultados-reproducao.md` | Nossos números ao lado dos do artigo (Tabelas 1, 3 e 4, Figuras 4 a 6), em bf16 e 4 bits, com intervalos e procedência das rodadas |
-| `resultados-finetuning.md` | Resultados do fine-tuning: conjuntos de dados, validação, piloto e grade de LoRA, tabela final no formato da Tabela 4 e procedência; as partes que dependem de jobs em andamento estão com `TODO` |
+| `resultados-finetuning.md` | Resultados do fine-tuning: conjuntos de dados, validação, piloto e grade de LoRA, escolha do adaptador, tabela final no formato das Tabelas 1 e 4 e procedência; o modelo inteiro, R3 e R4 ainda estão com `TODO` |
 | `superpowers/specs/2026-10-28-adversarial-finetuning-design.md` | Desenho do fine-tuning (dados, guarda contra vazamento, fabricação dos itens, treino, avaliação) |
 | `superpowers/plans/2026-10-28-adversarial-finetuning.md` | Plano de implementação do fine-tuning, tarefa por tarefa |
 | `guia-notebook-reproducao.pdf` | Guia do `notebooks/reproduction.ipynb`, seção por seção |
-| `comparacao-benchmarks.md` | Comparação entre o MCR-Bench, o ALME e o formato simétrico de Cho et al., base da pendência P13 |
+| `comparacao-benchmarks.md` | Comparação entre o MCR-Bench, o ALME e o formato simétrico de Cho et al., base da decisão D15 (P13, resolvida em 2026-10-18) |
 | `referencias.bib` | BibTeX das referências, conferido nas fontes |
 
 **`configs/`**: parâmetros dos experimentos em YAML. `base.yaml` tem tudo o que é comum (modelo, tarefas, conjuntos de resposta, decodificação, splits, sementes, bootstrap). `local.yaml` e `apuana.yaml` sobrescrevem só o que muda por ambiente: quantização em 4 bits na RTX 5070 e bf16 no cluster, além dos caminhos.
@@ -219,12 +232,15 @@ Os módulos de dados, modelo, inferência, avaliação e fine-tuning estão impl
 - [x] Ambiente local (2026-09-30) e no Apuana (2026-10-15)
 - [x] Download dos áudios e validação (checagens da seção 2 do notebook)
 - [x] Reprodução do artigo base em 4 bits (2026-10-11) e em bf16 (2026-10-16) ([docs/resultados-reproducao.md](docs/resultados-reproducao.md))
-- [ ] Escolha do formato de benchmark (pendência P13, [docs/comparacao-benchmarks.md](docs/comparacao-benchmarks.md))
+- [x] Escolha do formato de benchmark: MCR-Bench (D15, 2026-10-18, [docs/comparacao-benchmarks.md](docs/comparacao-benchmarks.md))
 - [x] Código do fine-tuning e conjuntos `data/ft/v1` e `v2` (2026-10-28 e 2026-10-29)
 - [x] DEV do modelo base no `v1` e piloto de LoRA no Apuana (2026-10-29)
-- [ ] Grade de LoRA (2 corridas nas RTX 3090, em andamento) e DEV do base no `v2`
-- [ ] Modelo inteiro (bloqueado: precisa de 2 A100, nenhuma disponível)
-- [ ] E1, R3 e R4 nos modelos ajustados e tabela final ([docs/resultados-finetuning.md](docs/resultados-finetuning.md))
+- [x] Grade de LoRA (rank 16 e 64) e corrida com mais itens fiéis (`v3`), com DEV no `v2` (2026-10-29 e 2026-10-30)
+- [x] Escolha do adaptador: nenhum cumpriu a D19; rank 16 pela regra relaxada da D25
+- [x] E1 do base e do LoRA rank 16 ([docs/resultados-finetuning.md](docs/resultados-finetuning.md))
+- [x] Knockout de atenção em 4 bits (`scripts/attention_knockout.py`)
+- [ ] Modelo inteiro (job 18363 na fila do node7, D27) e o E1 dele
+- [ ] R3 e R4 nos modelos ajustados
 - [ ] Probes e controles (pendente, D17)
 - [ ] Arbitragem (pendente, D17)
 - [ ] Intervalos de confiança, figuras e relatório
