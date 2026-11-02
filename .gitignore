@@ -25,3 +25,6 @@ slurm-*.out
 .vscode/
 .idea/
 .DS_Store
+
+# Other
+test.ipynb
