@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "skills": {
+    "nnsight-remote-interpretability": {
+      "source": "zechenzhangAGI/AI-research-SKILLs",
+      "sourceType": "github",
+      "skillPath": "04-mechanistic-interpretability/nnsight/SKILL.md",
+      "computedHash": "ae5d91b37e48e030dd549ca03f0e9fb7761adae904755b1f4a5f4677b1754ea7"
+    },
+    "pyvene-interventions": {
+      "source": "zechenzhangAGI/AI-research-SKILLs",
+      "sourceType": "github",
+      "skillPath": "04-mechanistic-interpretability/pyvene/SKILL.md",
+      "computedHash": "ca50e50ed3dc70b9ac685665e81dd3c0ecf0ade70902694472b4b9ce3353ec1f"
+    },
+    "quantizing-models-bitsandbytes": {
+      "source": "zechenzhangAGI/AI-research-SKILLs",
+      "sourceType": "github",
+      "skillPath": "10-optimization/bitsandbytes/SKILL.md",
+      "computedHash": "aa4de20017c176dc6fc13d7fd573941a83e91647fa7fcffb0c495bdea8411e10"
+    }
+  }
+}
