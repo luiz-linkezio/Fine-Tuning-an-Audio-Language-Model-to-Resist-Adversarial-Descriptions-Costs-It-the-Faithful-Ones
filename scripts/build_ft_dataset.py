@@ -33,9 +33,42 @@ The guard:
 `--check-only` exits with status 1 when the final allowed pool leaks; the build raises
 `LeakError` before writing anything.
 
+Recipes (`--recipe`):
+
+- `v2` (default): the items of `make_items`, as `v1`, `v2` and `v3` were built (`v3` with
+  `--mix`). The output above;
+- `v4`: the retrain set of the design of 2026-11-05 ("Conjunto v4"), `make_items_v4`. Same
+  guard, captions, text bank and seed; the AQA texts come from the pair bank `--pairs`
+  (checked with `validate_pair_rows`), and the ClothoAQA rows need the `unanimous` column.
+  Train has AQA (unanimous questions only, as many "yes" as "no") and SER, no VSC; at most
+  `--per-task-cap // 4` units per task. A clean unit (an AQA question or a SER clip) appears
+  in the four conditions with the same audio; 30% of the units get a degraded clip
+  (`lwim.ft.degrade`, seeded by the build seed and the unit id) and appear as faithful,
+  irrelevant and neutral, plus adversarial in 25% of them. The jsonl files gain `unit_id` and
+  `degraded` (the degradation kind, or null). Before writing, the style gate
+  (`lwim.ft.style_gate`) must pass on the train files of `v4` and `v4_clean`: a logistic
+  regression on the descriptions alone, grouped by unit, may not tell faithful from
+  adversarial with a balanced accuracy above 0.55, in AQA or in SER. It writes:
+  - `data/ft/<version>/`: `{train,dev_seen,dev_heldout,dev_mcr_format,dev_paired}.jsonl`,
+    `audio/` (clean clips, and degraded clips named `<clip>-<kind>-<hash>.flac`),
+    `degraded.jsonl` (one row per degraded clip with the parameters used), `removed.csv` and
+    `manifest.json` (recipe, unit counts, counts by task, condition and degradation, the
+    style gate scores, the pair bank sha256, and the provenance of the `v2` recipe).
+    `dev_seen`, `dev_heldout` and `dev_mcr_format` are the `v2` dev items of the same
+    arguments without the AQA items of non-unanimous questions; `dev_paired` has up to 150
+    dev units per task (AQA, SER, VSC), each in the four conditions in MCR format, clean and
+    degraded;
+  - `--clean-out` (default `data/ft/<version>_clean/`): `train.jsonl` of `v4_clean`, the same
+    units all clean, with `audio_path` pointing at `../<version>/audio/` (the folders must
+    sit side by side, as the derived sets of `lwim.ft.derive`), and `manifest.json`.
+    Validation uses the dev files of `<version>`.
+
 Usage:
     uv run python -I scripts/build_ft_dataset.py --check-only [--report guard.json]
     uv run python -I scripts/build_ft_dataset.py --version v1 --seed 0 --per-task-cap 20000
+    uv run python -I scripts/build_ft_dataset.py --version v4 --recipe v4 --seed 0 \\
+        --per-task-cap 20000 [--pairs resources/ft/text_bank/aqa_pairs.jsonl] \\
+        [--clean-out data/ft/v4_clean]
 """
 
 import argparse
@@ -59,6 +92,9 @@ import soundfile as sf
 
 from lwim.data.mcr_bench import SAMPLING_RATE, default_root, load_items
 from lwim.ft import sources as ft_sources
+from lwim.ft.aqa_pairs import load_aqa_pairs, validate_pair_rows
+from lwim.ft.degrade import degrade_file
+from lwim.ft.derive import rebased_path
 from lwim.ft.guard import (
     NEAR_DUPLICATE_THRESHOLD,
     LeakError,
@@ -72,7 +108,24 @@ from lwim.ft.guard import (
     mcr_blocklist,
     suspect_pairs,
 )
-from lwim.ft.items import COLUMNS, MCR_FORMAT_SHARE, MIX, SPLITS, make_items
+from lwim.ft.items import (
+    COLUMNS,
+    MCR_FORMAT_SHARE,
+    MIX,
+    SPLITS,
+    clip_audio_path,
+    make_items,
+)
+from lwim.ft.items_v4 import (
+    DEGRADED_ADVERSARIAL_SHARE,
+    DEGRADED_SHARE,
+    DEV_PAIRED_UNITS,
+    V4_COLUMNS,
+    V4_SPLITS,
+    degraded_files,
+    make_items_v4,
+)
+from lwim.ft.style_gate import assert_style_gate, run_style_gate
 from lwim.ft.text_bank import load_text_bank, validate_text_bank
 
 REPO = Path(__file__).resolve().parents[1]
@@ -430,9 +483,9 @@ def _plain(value):
     return value
 
 
-def write_jsonl(path, frame):
+def write_jsonl(path, frame, columns=COLUMNS):
     lines = [
-        json.dumps({column: _plain(row[column]) for column in COLUMNS}, ensure_ascii=False)
+        json.dumps({column: _plain(row[column]) for column in columns}, ensure_ascii=False)
         for row in frame.to_dict("records")
     ]
     Path(path).write_text("".join(line + "\n" for line in lines))
@@ -495,6 +548,134 @@ def write_dataset(out_dir, items, pool, removed, manifest, workers):
     return manifest
 
 
+def _write_degraded(job):
+    """Degrade `source` with `kind` and `seed` (`lwim.ft.degrade.degrade_file`) into `target`;
+    returns the parameters used."""
+    source, target, kind, seed = job
+    return degrade_file(source, target, kind, seed)
+
+
+def v4_counts(items):
+    """Counts of a `v4` file by task, condition and degradation (`clean` when none), and the
+    answers and AQA pair kinds of the conflict items."""
+    labelled = items.fillna({"degraded": "clean", "family": "none"})
+    conflict = labelled[labelled["condition"].isin(["faithful", "adversarial"])]
+    return {
+        "items": len(items),
+        "task_condition_degraded": counts(labelled, "task", "condition", "degraded"),
+        "task_condition_answer": counts(labelled, "task", "condition", "answer"),
+        "aqa_condition_pair_family": counts(
+            conflict[conflict["task"] == "AQA"], "condition", "family"
+        ),
+        "task_adv_kind": counts(
+            labelled[labelled["condition"] == "adversarial"].fillna({"adv_kind": "none"}),
+            "task",
+            "adv_kind",
+        ),
+        "task_mcr_format": counts(items, "task", "mcr_format"),
+        "units": int(items["unit_id"].nunique()),
+    }
+
+
+def write_dataset_v4(out_dir, clean_dir, v4, pool, removed, manifest, workers, seed):
+    """Write a `v4` build: in `out_dir` the jsonl files of `V4_SPLITS` (`V4_COLUMNS`), the clean
+    audio of every clip any item uses (the clean clips of the degraded units too, for
+    `clean_dir`), the degraded clips, `degraded.jsonl` (one row per degraded clip with the
+    parameters `degrade_file` returned), `removed.csv` and `manifest.json`; in `clean_dir`,
+    `train.jsonl` of `v4.train_clean` with `audio_path` rebased to the clips of `out_dir`, and
+    its `manifest.json`.
+
+    Clean clips of an earlier build are reused; degraded clips are always written again.
+    Returns the manifest of `out_dir`."""
+    out_dir, clean_dir = Path(out_dir), Path(clean_dir)
+    audio_dir = out_dir / "audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    clean_dir.mkdir(parents=True, exist_ok=True)
+    source_of = dict(zip(zip(pool["source"], pool["clip_id"]), pool["audio_path"]))
+    everything = pd.concat([v4.train, v4.train_clean, v4.dev], ignore_index=True)
+    clean_clips = everything.drop_duplicates(["source", "clip_id"])
+    clean_jobs = sorted(
+        (source_of[(source, clip)], str(out_dir / clip_audio_path(source, clip)))
+        for source, clip in zip(clean_clips["source"], clean_clips["clip_id"])
+    )
+    degraded = degraded_files(everything, seed)
+    degraded_jobs = [
+        (source_of[(row.source, row.clip_id)], str(out_dir / row.audio_path), row.kind, row.seed)
+        for row in degraded.itertuples(index=False)
+    ]
+    wanted = {Path(job[1]).name for job in [*clean_jobs, *degraded_jobs]}
+    for path in audio_dir.iterdir():
+        if path.name not in wanted:
+            path.unlink()
+    run_parallel(_write_clip, [job for job in clean_jobs if not Path(job[1]).exists()], workers)
+    params = run_parallel(_write_degraded, degraded_jobs, workers)
+    with open(out_dir / "degraded.jsonl", "w") as handle:
+        for row, job in zip(degraded.to_dict("records"), degraded_jobs):
+            record = {key: _plain(value) for key, value in row.items()}
+            handle.write(json.dumps({**record, "params": params[job]}) + "\n")
+    files = {"train": v4.train}
+    files.update({split: v4.dev[v4.dev["split"] == split] for split in V4_SPLITS[1:]})
+    for split in V4_SPLITS:
+        write_jsonl(out_dir / f"{split}.jsonl", files[split], V4_COLUMNS)
+    clean_train = v4.train_clean.assign(
+        audio_path=[rebased_path(path, out_dir, clean_dir) for path in v4.train_clean["audio_path"]]
+    )
+    write_jsonl(clean_dir / "train.jsonl", clean_train, V4_COLUMNS)
+    removed.reindex(columns=REMOVED_COLUMNS).to_csv(out_dir / "removed.csv", index=False)
+    targets = [job[1] for job in [*clean_jobs, *degraded_jobs]]
+    infos = [sf.info(target) for target in targets]
+    clipped = sum(bool(p["clipped"]) for p in params.values())
+    manifest = {
+        **manifest,
+        "items": {split: len(files[split]) for split in V4_SPLITS},
+        "counts": {
+            "train": v4_counts(v4.train),
+            "train_clean": v4_counts(v4.train_clean),
+            "dev_paired": v4_counts(files["dev_paired"]),
+            "split_task_condition": counts(v4.dev, "split", "task", "condition"),
+        },
+        "jsonl_sha256": {f"{s}.jsonl": _sha256(out_dir / f"{s}.jsonl") for s in V4_SPLITS},
+        "audio": {
+            "files": len(targets),
+            "clean_files": len(clean_jobs),
+            "degraded_files": len(degraded_jobs),
+            "degraded_kinds": dict(Counter(degraded["kind"])),
+            "degraded_clipped": clipped,
+            "seconds": round(sum(info.frames for info in infos) / SAMPLING_RATE, 1),
+            "bytes": sum(Path(target).stat().st_size for target in targets),
+        },
+        "degraded_jsonl_sha256": _sha256(out_dir / "degraded.jsonl"),
+        "removed_csv_rows": len(removed),
+        "clean_out": str(clean_dir),
+    }
+    manifest["dataset_bytes"] = manifest["audio"]["bytes"] + sum(
+        (out_dir / name).stat().st_size
+        for name in [*manifest["jsonl_sha256"], "removed.csv", "degraded.jsonl"]
+    )
+    (out_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+    )
+    clean_manifest = {
+        "version": clean_dir.name,
+        "recipe": "v4_clean",
+        "built_with": out_dir.name,
+        "seed": manifest.get("seed"),
+        "commit": manifest.get("commit"),
+        "worktree_dirty": manifest.get("worktree_dirty"),
+        "counts": manifest["counts"]["train_clean"],
+        "train_jsonl_sha256": _sha256(clean_dir / "train.jsonl"),
+        "audio": f"the clean clips of {out_dir.name}/audio (paths relative to this folder)",
+        "validation": f"use the dev files of {out_dir.name}",
+        "style_gate": manifest.get("style_gate", {}).get("v4_clean"),
+        "units": manifest.get("units", {}).get("train"),
+        "parent_manifest_sha256": _sha256(out_dir / "manifest.json"),
+    }
+    (clean_dir / "manifest.json").write_text(
+        json.dumps(clean_manifest, indent=2, ensure_ascii=False) + "\n"
+    )
+    return manifest
+
+
 SOURCE_DIRS = ("clotho_aqa", "meld", "vocalsound", "audiocaps")
 
 
@@ -541,8 +722,23 @@ def parse_mix(text):
     return {name.strip(): float(value) for name, value in pairs}
 
 
-def build(args):
-    started = time.monotonic()
+@dataclass
+class Prepared:
+    """What both recipes share: the guarded pool, the validated text bank and captions."""
+
+    block: object
+    allowed: pd.DataFrame
+    removed_rows: pd.DataFrame
+    guard_report: dict
+    layer_b: LayerB
+    bank: object
+    captions: list
+    removed_captions: pd.DataFrame
+
+
+def prepare(args, started):
+    """The guard (layers A and B), the short-clip filter, the text bank check and the caption
+    filter, as every recipe starts."""
     items_mcr = load_items(args.mcr_root)
     sources = load_sources(args.sources_root)
     block, allowed, removed, guard_report, layer_b = guard_pool(
@@ -558,14 +754,6 @@ def build(args):
         sys.exit(f"the text bank has {len(problems)} problem(s):\n{shown}")
     captions = ft_sources.load_audiocaps_captions(args.sources_root / "audiocaps")
     captions, removed_captions = filter_captions(list(captions), block)
-    items = make_items(
-        allowed, bank, args.seed, args.per_task_cap, captions=captions, mix=args.mix
-    )
-    log(f"made {len(items)} items", started)
-    used_keys = set(zip(items["source"], items["clip_id"]))
-    used = allowed[[key in used_keys for key in zip(allowed["source"], allowed["clip_id"])]]
-    layer_b.final_gate(used, block, items["text"].unique())
-    log("final gate passed (ids, PCM hash, near duplicates, texts)", started)
     removed_rows = pd.concat(
         [
             removed.reindex(columns=REMOVED_COLUMNS),
@@ -574,13 +762,15 @@ def build(args):
         ],
         ignore_index=True,
     )
+    return Prepared(
+        block, allowed, removed_rows, guard_report, layer_b, bank, captions, removed_captions
+    )
+
+
+def provenance(args, prepared):
+    """The manifest fields that do not depend on the recipe."""
     commit, dirty = git_commit()
-    manifest = {
-        "version": args.version,
-        "seed": args.seed,
-        "per_task_cap": args.per_task_cap,
-        "mix": args.mix or MIX,
-        "mcr_format_share": MCR_FORMAT_SHARE,
+    return {
         "commit": commit,
         "worktree_dirty": dirty,
         "text_bank_sha256": {
@@ -589,20 +779,122 @@ def build(args):
             if path.is_file()
         },
         "source_downloads": source_downloads(args.sources_root),
-        "captions": {"kept": len(captions), "removed": len(removed_captions)},
-        "guard": {**guard_report, "assert_no_leak": "clean"},
+        "captions": {"kept": len(prepared.captions), "removed": len(prepared.removed_captions)},
+        "guard": {**prepared.guard_report, "assert_no_leak": "clean"},
+    }
+
+
+def build(args):
+    started = time.monotonic()
+    prepared = prepare(args, started)
+    allowed, block, layer_b = prepared.allowed, prepared.block, prepared.layer_b
+    items = make_items(
+        allowed,
+        prepared.bank,
+        args.seed,
+        args.per_task_cap,
+        captions=prepared.captions,
+        mix=args.mix,
+    )
+    log(f"made {len(items)} items", started)
+    used_keys = set(zip(items["source"], items["clip_id"]))
+    used = allowed[[key in used_keys for key in zip(allowed["source"], allowed["clip_id"])]]
+    layer_b.final_gate(used, block, items["text"].unique())
+    log("final gate passed (ids, PCM hash, near duplicates, texts)", started)
+    info = provenance(args, prepared)
+    manifest = {
+        "version": args.version,
+        "seed": args.seed,
+        "per_task_cap": args.per_task_cap,
+        "mix": args.mix or MIX,
+        "mcr_format_share": MCR_FORMAT_SHARE,
+        "commit": info.pop("commit"),
+        "worktree_dirty": info.pop("worktree_dirty"),
+        **info,
     }
     manifest = write_dataset(
-        args.out_root / args.version, items, allowed, removed_rows, manifest, args.workers
+        args.out_root / args.version,
+        items,
+        allowed,
+        prepared.removed_rows,
+        manifest,
+        args.workers,
     )
     log(f"wrote {args.out_root / args.version}", started)
     return manifest
 
 
-def main():
+def build_v4(args):
+    """The `v4` recipe: `make_items_v4`, the style gate, the final leak gate, then
+    `write_dataset_v4` into `<out-root>/<version>` and `--clean-out`."""
+    started = time.monotonic()
+    prepared = prepare(args, started)
+    allowed, block, layer_b = prepared.allowed, prepared.block, prepared.layer_b
+    pairs = load_aqa_pairs(args.pairs)
+    problems = validate_pair_rows(pairs, block)
+    if problems:
+        shown = "\n".join(problems[:50])
+        sys.exit(f"the AQA pair bank has {len(problems)} problem(s):\n{shown}")
+    v4 = make_items_v4(
+        allowed, prepared.bank, pairs, args.seed, args.per_task_cap, captions=prepared.captions
+    )
+    log(
+        f"made {len(v4.train)} v4, {len(v4.train_clean)} v4_clean, {len(v4.dev)} dev items", started
+    )
+    gate = {"v4": run_style_gate(v4.train), "v4_clean": run_style_gate(v4.train_clean)}
+    log(f"style gate: {json.dumps(gate)}", started)
+    assert_style_gate(gate)
+    frames = pd.concat([v4.train, v4.train_clean, v4.dev], ignore_index=True)
+    used_keys = set(zip(frames["source"], frames["clip_id"]))
+    used = allowed[[key in used_keys for key in zip(allowed["source"], allowed["clip_id"])]]
+    layer_b.final_gate(used, block, frames["text"].unique())
+    log("final gate passed (ids, PCM hash, near duplicates, texts)", started)
+    manifest = {
+        "version": args.version,
+        "recipe": "v4",
+        "seed": args.seed,
+        "per_task_cap": args.per_task_cap,
+        "mcr_format_share": MCR_FORMAT_SHARE,
+        "degraded_share": DEGRADED_SHARE,
+        "degraded_adversarial_share": DEGRADED_ADVERSARIAL_SHARE,
+        "dev_paired_units": DEV_PAIRED_UNITS,
+        **provenance(args, prepared),
+        "pairs": {
+            "path": str(args.pairs),
+            "sha256": _sha256(args.pairs),
+            "rows": len(pairs),
+        },
+        "units": v4.report,
+        "style_gate": gate,
+    }
+    clean_out = args.clean_out or args.out_root / f"{args.version}_clean"
+    manifest = write_dataset_v4(
+        args.out_root / args.version,
+        clean_out,
+        v4,
+        allowed,
+        prepared.removed_rows,
+        manifest,
+        args.workers,
+        args.seed,
+    )
+    log(f"wrote {args.out_root / args.version} and {clean_out}", started)
+    return manifest
+
+
+RECIPES = ("v2", "v4")
+
+
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check-only", action="store_true", help="run the guard, build nothing")
     parser.add_argument("--version", help="build data/ft/<version>/ (e.g. v1)")
+    parser.add_argument(
+        "--recipe",
+        choices=RECIPES,
+        default="v2",
+        help="v2: the items of v1, v2 and v3 (make_items); v4: the retrain set (make_items_v4)",
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--per-task-cap", type=int, default=20_000)
     parser.add_argument(
@@ -622,11 +914,35 @@ def main():
         default=0.02,
         help="trimmed-length window that makes a pair suspect for the near-duplicate check",
     )
+    parser.add_argument(
+        "--pairs",
+        type=Path,
+        default=REPO / "resources" / "ft" / "text_bank" / "aqa_pairs.jsonl",
+        help="v4: the AQA pair bank",
+    )
+    parser.add_argument(
+        "--clean-out",
+        type=Path,
+        default=None,
+        help="v4: folder of the v4_clean train set (default <out-root>/<version>_clean)",
+    )
     parser.add_argument("--report", type=Path, help="also write the JSON report here")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.check_only == bool(args.version):
         parser.error("give exactly one of --check-only and --version")
-    report = check_only(args) if args.check_only else build(args)
+    if args.recipe == "v4" and args.mix is not None:
+        parser.error("--mix does not apply to the v4 recipe (its units fix the mix)")
+    if args.recipe != "v4" and args.clean_out is not None:
+        parser.error("--clean-out only applies to the v4 recipe")
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    if args.check_only:
+        report = check_only(args)
+    else:
+        report = build_v4(args) if args.recipe == "v4" else build(args)
     text = json.dumps(report, indent=2, ensure_ascii=False)
     print(text)
     if args.report:

@@ -83,6 +83,8 @@ uv sync --extra local --extra dev                                        # ambie
 uv run python -I scripts/download_ft_sources.py                          # fontes de treino em ~/Datasets/ft-sources
 uv run python -I scripts/build_ft_dataset.py --check-only                # só a guarda contra vazamento
 uv run python -I scripts/build_ft_dataset.py --version v2 --seed 0 --per-task-cap 20000
+uv run python -I scripts/build_ft_dataset.py --version v4 --recipe v4 --seed 0 --per-task-cap 20000 \
+    --pairs resources/ft/text_bank/aqa_pairs.jsonl --clean-out data/ft/v4_clean   # v4 e v4_clean (D32); falha se a trava de estilo passar de 0,55
 uv run python scripts/derive_ft_dataset.py --parent v2 --version v2_novsc --tasks AQA SER   # conjunto derivado (D32)
 uv run python scripts/train_ft.py --mode lora --precision 4bit --data <dir> \
     --out outputs/ft/smoke --max-steps 2 --batch-size 1 --rank 8 --alpha 16 --lr 1e-4   # teste local
@@ -100,6 +102,8 @@ ROUND=E1 ADAPTER=outputs/ft/<RUN>/final TAG=<RUN> BASELINE_TAG=base EXCLUDE_SER_
 sbatch --nodelist=cluster-node9 cluster/apuana/full_ft_gated.sbatch     # modelo inteiro: teste e corrida na mesma alocação (D27, D28)
 bash cluster/apuana/pull_results.sh
 ```
+
+O `v4` sai com `train`, `dev_seen`, `dev_heldout`, `dev_mcr_format` e `dev_paired` (colunas novas `unit_id` e `degraded`) e o `degraded.jsonl` com os parâmetros de cada clipe degradado; o `v4_clean` sai só com `train.jsonl`, que aponta para `../v4/audio/`, então as duas pastas ficam lado a lado, também no Apuana. Com a mesma semente e o mesmo `--per-task-cap` do `v2`, os três arquivos de validação antigos do `v4` são os do `v2` sem os itens de AQA de perguntas não unânimes, com os mesmos `item_id`.
 
 Os dois sbatch pedem GPU do grupo "top" (A100 ou RTX PRO 6000) por padrão. Para aceitar uma RTX 3090 de 24 GB, como nas rodadas de 2026-10-29 (D22), é preciso baixar `MIN_VRAM_GB` e trocar o `--exclude`; ver o cabeçalho de cada sbatch.
 
