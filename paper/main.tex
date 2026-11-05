@@ -1,0 +1,74 @@
+\documentclass[conference]{IEEEtran}
+
+% --- encoding and fonts -----------------------------------------------------
+% Times under pdfLaTeX (Overleaf) and XeTeX (tectonic), as in the other papers of the
+% group: IEEEtran's own Times (ptm) with Computer Modern math under pdfLaTeX, as the
+% official IEEE template does, and TeX Gyre Termes under XeTeX.
+\usepackage{amsmath}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T1]{fontenc}
+  \usepackage[utf8]{inputenc}
+  \usepackage{amssymb}
+\else
+  \usepackage{newtxmath}
+  \usepackage{fontspec}
+  \setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular,
+    BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+\fi
+% Protrusion only: font expansion fails outright if any font is not scalable.
+\usepackage[expansion=false]{microtype}
+
+% --- math, tables, figures --------------------------------------------------
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepgfplotslibrary{groupplots}
+
+% --- references -------------------------------------------------------------
+\usepackage{cite}
+\usepackage[hyphens]{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage[capitalise,nameinlink]{cleveref}
+
+% Visible placeholder for anything the authors still have to supply.
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+% Marks for the comparison table.
+\newcommand{\yes}{$\bullet$}
+\newcommand{\partly}{$\circ$}
+\newcommand{\no}{--}
+% Metric names in math.
+\newcommand{\TIR}{\mathrm{TIR}}
+\newcommand{\MRS}{\mathrm{MRS}}
+\newcommand{\Acc}{\mathrm{Acc}}
+
+\begin{document}
+
+\title{Listen When It Matters: Reproducing, Locating and\\Fine-Tuning Away Text Bias in an Audio-Language Model}
+
+\author{\IEEEauthorblockN{Luiz Henrique Brito Almeida da Silva, Jos\'e Ronaldo de Souza Silva}
+\IEEEauthorblockA{Centro de Inform\'atica, Universidade Federal de Pernambuco, Recife, Brazil\\
+lhbas@cin.ufpe.br, jrss@cin.ufpe.br}}
+
+\maketitle
+
+\input{sections/abstract}
+\input{sections/introduction}
+\input{sections/related}
+\input{sections/benchmark}
+\input{sections/reproduction}
+\input{sections/analysis}
+\input{sections/finetuning}
+\input{sections/results}
+\input{sections/discussion}
+\input{sections/conclusion}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

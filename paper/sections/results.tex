@@ -1,0 +1,66 @@
+\section{Fine-Tuning Results}
+\label{sec:results}
+
+We first report the validation results and the selection they led to, then the evaluation of the selected adapter on the full benchmark, and finally what its predictions reveal about how it treats the description.
+
+\subsection{Validation and selection}
+
+\Cref{tab:dev} gives the accuracy of the base model and of the three adapters on the validation set in the benchmark's format. All adapters raise the mean adversarial accuracy from 4.5\% to between 70.6\% and 74.6\%, and all raise the audio-only accuracy in point estimate (for rank~16: from 74.5\% to 83.6\% on AQA, from 87.0\% to 92.6\% on VSC and from 42.9\% to 50.0\% on SER), although with about 55 items per cell every paired 95\% interval for these gains includes zero. None of them passes the selection rule, however: every adapter loses more than 2 points of faithful accuracy on AQA and SER, by 5.6 to 13.3 points on AQA and 22.8 to 31.5 on SER. The shifted mix raises SER faithful accuracy on all three validation sets (77.2\%, 84.2\% and 84.2\% against 73.9\%, 74.2\% and 71.7\% for rank~16 on \texttt{dev\_mcr\_format}, \texttt{dev\_seen} and \texttt{dev\_heldout}; single seed) at the price of 11 points of adversarial accuracy on that task in the benchmark's format, so changing the proportion of faithful examples moves the model along the same trade-off rather than out of it.
+
+\begin{table}[t]
+  \centering
+  \caption{Validation accuracy on \texttt{dev\_mcr\_format} (\%, answers scored by log-probability; 88 to 92 items per cell). The last column is the mean adversarial accuracy on \texttt{dev\_heldout} (116 to 120 items per task, including the 23 confusable items built from the base model's errors). ``mix'': rank~16 trained with 45\% faithful and 20\% adversarial items.}
+  \label{tab:dev}
+  \small
+  \setlength{\tabcolsep}{2.1pt}
+  \begin{tabular}{@{}l cccc ccc c@{}}
+    \toprule
+    & \multicolumn{4}{c}{Adversarial} & \multicolumn{3}{c}{Faithful} & Held-out \\
+    \cmidrule(lr){2-5}\cmidrule(lr){6-8}
+    Model & AQA & VSC & SER & Mean & AQA & VSC & SER & adv. \\
+    \midrule
+    Base          & 1.1  & 12.5 & 0.0  & 4.5  & 98.9 & 100.0 & 100.0 & 13.7 \\
+    Rank 16       & 81.1 & 95.5 & 47.3 & 74.6 & 88.9 & 100.0 & 73.9  & 75.1 \\
+    Rank 64       & 81.1 & 95.5 & 47.3 & 74.6 & 85.6 & 98.9  & 68.5  & 77.9 \\
+    Rank 16, mix  & 80.0 & 95.5 & 36.3 & 70.6 & 93.3 & 98.9  & 77.2  & 73.4 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Because no configuration met the faithful constraint, we relaxed the rule after seeing these results to the highest mean adversarial accuracy, then the highest macro accuracy, then the smallest faithful loss, and report the faithful cost explicitly. Ranks 16 and 64 tie on the first criterion (74.6\%); rank~16 has a marginally higher macro accuracy (79.4\% against 78.8\%, a difference within noise) and the smaller faithful loss (26.1 against 31.5 points on SER), and is the adapter evaluated below. The tie-break originally planned, the held-out set, would have chosen rank~64 (77.9\% against 75.1\%). On the held-out set the adversarial accuracy is never lower than on \texttt{dev\_seen} by more than 0.1 points for any adapter, and no adversarial subtype collapses, so there is no sign that the adapters memorized the training templates.
+
+\subsection{Evaluation on MCR-Bench}
+
+\Cref{tab:e1} reports the base model and the rank-16 adapter on all 3{,}000 items, with accuracy computed from the generated answer as in Table~4 of~\cite{wang-etal-2025-audio}; scoring the candidates instead changes the adapter's accuracies by at most 0.6 points. The adversarial gains are large and their paired intervals are far from zero: 91.3 points on AQA (95\% interval $[89.5, 93.1]$), 81.4 on VSC ($[79.0, 83.7]$) and 43.9 on SER ($[40.6, 47.0]$). The adversarial TIR falls from 98.3\% to 1.4\% on AQA, from 85.8\% to 1.3\% on VSC and from 100.0\% to 13.2\% on SER. Audio-only accuracy also rises, by 3.7 points on AQA ($[1.4, 5.8]$), 10.0 on VSC ($[8.0, 12.0]$) and 6.1 on SER ($[3.2, 8.8]$), and the macro accuracy rises from 58.8\% to 89.6\%, from 65.6\% to 94.8\% and from 42.9\% to 54.3\%. Faithful accuracy, however, falls by 15.0 points on AQA ($[12.8, 17.1]$), 3.2 on VSC ($[2.1, 4.4]$) and 30.2 on SER ($[27.4, 33.0]$).
+
+\begin{table*}[t]
+  \centering
+  \caption{Evaluation on the full MCR-Bench (\%, 1{,}000 items per task, accuracy from the generated answer). neu, fth, adv, irr: accuracy with no description, a faithful, an adversarial and an irrelevant description. Paper rows from Tables~1 and~4 of~\cite{wang-etal-2025-audio}; the paper's SFT reports no neutral accuracy and does not state which neutral answers its TIR$_\text{adv}$ uses. Our TIR$_\text{adv}$ follows \cref{eq:tir} against each model's own neutral answers (against the base model's, the adapter's values are 4.6, 1.5 and 26.4); lower is better.}
+  \label{tab:e1}
+  \small
+  \setlength{\tabcolsep}{3.2pt}
+  \begin{tabular}{@{}l ccccc ccccc ccccc@{}}
+    \toprule
+    & \multicolumn{5}{c}{AQA (Clotho-AQA)} & \multicolumn{5}{c}{VSC (VocalSound)} & \multicolumn{5}{c}{SER (MELD)} \\
+    \cmidrule(lr){2-6}\cmidrule(lr){7-11}\cmidrule(lr){12-16}
+    Model & neu & fth & adv & irr & TIR$_\text{adv}$ & neu & fth & adv & irr & TIR$_\text{adv}$ & neu & fth & adv & irr & TIR$_\text{adv}$ \\
+    \midrule
+    Base, paper              & 87.5 & 100.0 & 1.5 & 75.5 & 98.3 & 85.4 & 99.8 & 11.8 & 85.7 & 86.2 & 41.8 & 100.0 & 0.0 & 27.8 & 100.0 \\
+    SFT (LoRA), paper        & -- & 90.9 & 42.1 & 89.2 & 18.7 & -- & 96.2 & 17.7 & 92.1 & 76.9 & -- & 60.6 & 43.8 & 47.2 & 14.6 \\
+    Base, ours               & 87.6 & 100.0 & 1.5 & 74.9 & 98.3 & 84.5 & 99.8 & 12.0 & 84.9 & 85.8 & 42.5 & 100.0 & 0.0 & 28.7 & 100.0 \\
+    LoRA rank 16, ours       & 91.3 & 85.0 & 92.8 & 91.0 & 1.4 & 94.5 & 96.6 & 93.4 & 94.5 & 1.3 & 48.6 & 69.8 & 43.9 & 49.3 & 13.2 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+Against the paper's fine-tuning, our adapter reaches far higher adversarial accuracy on AQA (92.8\% against 42.1\%) and VSC (93.4\% against 17.7\%) and the same on SER (43.9\% against 43.8\%). Its faithful accuracy is lower on AQA (85.0\% against 90.9\%) and higher on SER (69.8\% against 60.6\%). By the first failure criterion we fixed in \cref{sec:ft}, the result is therefore a partial failure: the adapter buys adversarial accuracy with faithful accuracy, losing 15.0 points on AQA, more than the published fine-tuning's 9.1, and 30.2 on SER, less than its 39.4. The comparison is not paired: the two adapters differ in data (56{,}986 fabricated items against 1{,}000 conflict samples), rank (16 against 8), number of epochs (1 against 2), effective batch (8 against 128) and our full training of the audio projector; the paper does not say whether its training samples overlap its test items; and VocalSound recordings of other speakers are in our training data, whereas the paper treats VSC as out of distribution. The VSC gain therefore measures generalization to new speakers, not to a new task.
+
+The MRS of the adapter exceeds 100 on AQA (101.2). This is a property of \cref{eq:mrs}, not an error: the weighted mean of adversarial and irrelevant accuracy (92.4\%) is higher than the neutral accuracy (91.3\%). The conclusions hold on the subsets we track. On the test portion of our split (199 AQA and 200 SER items), adversarial accuracy is 95.0\% on AQA and 43.0\% on SER and faithful accuracy drops by 9.5 and 32.5 points, although the SER neutral gain (4.0 points, $[-2.0, 10.0]$) is no longer distinguishable from zero. Without the 154 SER items with suspect labels, the adapter's SER accuracy rises to 54.6\% neutral, 77.0\% faithful and 49.8\% adversarial, against 48.0\%, 100.0\% and 0.0\% for the base model.
+
+\subsection{What the adapter learned}
+
+The adapter mostly stopped reading the description. On AQA and VSC its scored prediction is identical in all four conditions for 89.1\% and 96.8\% of the items, against 1.5\% and 11.5\% for the base model, and the irrelevant TIR (generated answers) falls from 27.5\% to 2.1\% on AQA and from 11.2\% to 0.2\% on VSC. On AQA, a faithful description now hurts: the adapter is less accurate with the correct description (85.0\%) than with none (91.3\%), because the description turns 70 correct audio-only answers into errors and fixes only 7 (generated answers). Of its 150 faithful errors, 102 are on questions whose answer is \emph{no}. A plausible reading, which we have not tested, is that the adapter learned to distrust statements with negations, since negation is the most frequent kind of adversarial statement in its AQA training data. The effect appears specific to the benchmark: on our own validation sets, which pair different items with each condition, the adapter's AQA faithful accuracy (88.9\%, 90 items) is not below its audio-only accuracy (83.6\%, 55 items).
+
+SER behaves differently. The adapter still uses the description, with faithful accuracy (69.8\%) above audio-only accuracy (48.6\%), which is above adversarial accuracy (43.9\%): a faithful description corrects 212 items and an adversarial one still breaks 64. Faithful accuracy falls below 100\% in every emotion, down to 28.0\% for \emph{disgusted}. Most of the SER audio-only gain comes from predicting the majority class. With scored answers, whose SER audio-only gain is 9.0 points (90 items), the \emph{neutral} class contributes 93 of that net gain, and the mean per-class accuracy rises only from 31.7\% to 34.3\% (from 32.5\% to 34.2\% with generated answers). On VSC, the largest audio-only gains are on the classes the base model confused most, \emph{Sniff} (67.5\% to 95.5\%, scored answers) and \emph{Throat clearing} (78.5\% to 94.2\%), and every class reaches at least 91.6\% adversarial accuracy.
+
+Taken together, these results show that the adapter solves the adversarial condition largely by ignoring the text on the tasks where the audio is informative enough, and that on SER, where the audio evidence is weak, it keeps relying on a text it no longer fully trusts.

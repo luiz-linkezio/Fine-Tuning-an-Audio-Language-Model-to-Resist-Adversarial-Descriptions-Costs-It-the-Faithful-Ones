@@ -1,0 +1,42 @@
+\section{Related Work}
+\label{sec:related}
+
+Text bias in LALMs sits at the intersection of three lines of work: models that fuse audio and language, benchmarks that measure which modality wins under conflict, and methods that either correct the behavior or explain it. This section follows that order and closes with how the present work differs.
+
+\subsection{Audio-language models}
+
+Most current LALMs encode the waveform with a pretrained speech or audio encoder, project the encoder states into the embedding space of a language model, and let the language model attend to them as if they were tokens. Qwen-Audio~\cite{chu2023qwenaudio} and its successor Qwen2-Audio~\cite{chu2024qwen2audio} use an encoder initialized from Whisper~\cite{radford2023whisper}; SALMONN~\cite{tang2024salmonn} combines a speech and an audio encoder; Audio Flamingo~2~\cite{ghosh2025af2} targets long audio and reasoning. All of them are trained on large collections of audio paired with text, in which the text usually describes the audio correctly. Nothing in this objective teaches the model what to do when the two disagree, which is the situation studied here.
+
+\subsection{Measuring text dominance}
+
+Wang et al.~\cite{wang-etal-2025-audio} introduced MCR-Bench, built from environmental sounds, emotional speech and non-verbal vocal sounds, and showed that seven LALMs follow adversarial descriptions; we describe the benchmark in \cref{sec:benchmark}. Billa~\cite{billa2026alme} studies the same question on spoken content in eight languages, swapping one element of a transcript (a number, a negation, an adjective or a time expression) and measuring the share of conflicts resolved in favor of the text. On speech, however, an automatic recognizer resolves most such conflicts, which leaves open what happens when the evidence is acoustic rather than lexical, as in emotion or vocal sounds. Wu et al.~\cite{wu2026textdominance} report text dominance across multimodal models more broadly, and the object hallucinations that contrastive decoding addresses in vision-language models~\cite{leng2024vcd} are a related case of language priors overriding perception.
+
+\subsection{Mitigation and explanation}
+
+Wang et al.~\cite{wang-etal-2025-audio} tested three prompts and a LoRA fine-tuning on 1{,}000 conflict samples. The prompts barely move adversarial accuracy, and the fine-tuning raises it at the cost of faithful accuracy and with little transfer to a task outside its training data. Cho et al.~\cite{cho2026whowins} take a mechanistic route on Qwen2-Audio and Ultravox with synthesized speech: they locate circuits in which the text suppresses the audio and propose back-patching, a training-free intervention that copies audio activations from late layers into early ones, which raises the audio-consistent answers of Qwen2-Audio from 0.30 to 0.46 on average (their Table~4; their introduction gives 0.35 as the starting point). Their study is limited to literal speech and leaves acoustic attributes such as emotion aside. Contrastive decoding~\cite{leng2024vcd}, which subtracts the predictions obtained with a degraded input, is a further candidate, which we did not find applied to audio-text conflicts.
+
+The analysis tools we use come from the interpretability literature. Linear probes~\cite{alain2016probes} test whether a property can be read from a layer's activations. The logit lens~\cite{nostalgebraist2020logitlens} decodes intermediate states with the output head, with the caveat that it is noisy in early layers, which the tuned lens~\cite{belrose2023tunedlens} addresses by training one map per layer. Attention knockout~\cite{geva2023dissecting} blocks attention edges between chosen positions and measures the effect on the output, turning attention patterns into causal evidence. This matters because attention weights alone show where information can flow, not whether it is used~\cite{jain-wallace-2019-attention}, and because a large share of attention often goes to a few sink positions~\cite{xiao2024attentionsinks}.
+
+\subsection{Positioning}
+
+The works above either measure the bias, explain it on speech, or mitigate it at a small scale. \Cref{tab:related} summarizes the differences. The present work stays on MCR-Bench, whose answers rest on acoustic rather than lexical evidence (environmental sounds, vocal sounds and the emotion in speech), so that a transcript alone cannot settle the conflict. It checks the published numbers with independent code, localizes the override causally on the full benchmark, and retrains with roughly 57 times more data than the published fine-tuning, with a guard that keeps every benchmark recording out of training.
+
+\begin{table}[t]
+  \centering
+  \caption{Comparison with prior studies of audio-text conflict. \yes: covered; \partly: partly; \no: not covered or not reported.}
+  \label{tab:related}
+  \small
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    & \cite{wang-etal-2025-audio} & \cite{billa2026alme} & \cite{cho2026whowins} & Ours \\
+    \midrule
+    Acoustic evidence (sounds, emotion) & \yes & \no & \no & \yes \\
+    Independent check of published numbers & \no & \no & \no & \yes \\
+    Internal evidence of the conflict & \partly & \no & \yes & \partly \\
+    Causal intervention on the model & \no & \no & \yes & \yes \\
+    Retraining against the bias & \partly & \partly & \no & \yes \\
+    Leakage control for training data & \no & \no & \no & \yes \\
+    \bottomrule
+  \end{tabular}
+\end{table}
