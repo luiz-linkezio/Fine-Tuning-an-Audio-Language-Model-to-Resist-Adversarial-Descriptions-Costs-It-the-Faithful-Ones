@@ -28,7 +28,10 @@
 #                             Either one needs TAG. The checkpoint-*/ folders are Trainer state.
 #     TAG=<name>              run folder outputs/runs/<ROUND>_bf16_<TAG>
 #     ITEMS="a.jsonl b.jsonl" DEV only: one run per file, tagged <TAG>_<file stem>
-#                             (default: the three dev_*.jsonl of data/ft/<FT_VERSION>)
+#                             (default: the three dev_*.jsonl of data/ft/<FT_VERSION>, plus
+#                             dev_paired.jsonl when the folder has it, from v4 on: run
+#                             DEV_bf16_<TAG>_dev_paired, then scripts/shortcut_report.py
+#                             into <run>/shortcuts/)
 #     FT_VERSION=v1           dataset folder for the default ITEMS
 #     LIMIT=5                 first N items per task (smoke test). Without TAG the run is *_n5;
 #                             DEV tags get the suffix _n5 too (<TAG>_<file stem>_n5), so a
@@ -151,6 +154,9 @@ PLAN=()
 if [[ "$ROUND" == "DEV" ]]; then
     if [[ -z "$ITEMS" ]]; then
         ITEMS="data/ft/$FT_VERSION/dev_seen.jsonl data/ft/$FT_VERSION/dev_heldout.jsonl data/ft/$FT_VERSION/dev_mcr_format.jsonl"
+        # v4 on: the paired validation (every unit in the four conditions, clean and degraded).
+        PAIRED="data/ft/$FT_VERSION/dev_paired.jsonl"
+        [[ -f "$PAIRED" ]] && ITEMS="$ITEMS $PAIRED"
     fi
     read -r -a ITEM_FILES <<< "$ITEMS"
     [[ "${#ITEM_FILES[@]}" -gt 0 ]] || { echo "ERROR: ITEMS is empty."; exit 1; }
@@ -252,6 +258,18 @@ for entry in "${PLAN[@]}"; do
     if [[ "$EXCLUDE_SER_SUSPECT" == "1" ]]; then
         echo "=== evaluate ${EVAL_ARGS[*]} --exclude-ser-suspect | $(date '+%F %T')"
         python scripts/evaluate.py "${EVAL_ARGS[@]}" --exclude-ser-suspect
+    fi
+    # dev_paired: rescue, harm, corruption and the selection numbers of this run alone, in
+    # <run>/shortcuts/. The choice between runs is made afterwards with shortcut_report.py
+    # over all candidates. A LIMIT run leaves units incomplete, hence --allow-partial.
+    if [[ "$items" != "-" && "$(basename "$items" .jsonl)" == "dev_paired" ]]; then
+        SHORTCUT_ARGS=(--runs "$RUN_DIR" --items "$items" --out "$RUN_DIR/shortcuts")
+        if [[ -n "$baseline_tag" && "$baseline_tag" != "$tag" ]]; then
+            SHORTCUT_ARGS+=(--baseline "$RUNS_DIR/$(run_name "$baseline_tag")")
+        fi
+        [[ -n "$LIMIT" ]] && SHORTCUT_ARGS+=(--allow-partial)
+        echo "=== shortcut_report ${SHORTCUT_ARGS[*]} | $(date '+%F %T')"
+        python scripts/shortcut_report.py "${SHORTCUT_ARGS[@]}"
     fi
 done
 echo "done | $(date '+%F %T')"
