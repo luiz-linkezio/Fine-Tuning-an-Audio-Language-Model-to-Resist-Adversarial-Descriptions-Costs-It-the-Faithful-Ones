@@ -1,5 +1,7 @@
 # Fine-tuning contra o viés de texto: plano de implementação
 
+> **Partes substituídas:** FT2 abandonado (D31), VSC fora do treino nos retreinos (D32); ver [2026-11-05-retrain-without-vsc-design.md](../specs/2026-11-05-retrain-without-vsc-design.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** ajustar o Qwen2-Audio-7B-Instruct (LoRA e depois o modelo de linguagem inteiro) com itens fabricados a partir de áudio fora do MCR-Bench, e avaliar no MCR-Bench inteiro com as métricas do artigo.
@@ -253,5 +255,5 @@ Sem código novo. Cada passo começa quando o anterior termina. O Claude submete
 - [ ] **Step 2:** `docs/plano-experimentos.md` e `docs/proposta.md`: rodadas FT1 (LoRA), FT2 (modelo inteiro), DEV e E1; H2 e H3 reescritas; arbitração marcada como pendente.
 - [ ] **Step 3:** `docs/resultados-finetuning.md`: a tabela final no formato da Tabela 4 (base, Tabela 4 do artigo, melhor LoRA, modelo inteiro), as Tabelas 1 e 4 do artigo citadas, os intervalos, o recorte de teste, a acurácia por classe, R3 e R4, a grade e a procedência de cada número (job, nó, commit, sha256 dos pesos).
 - [ ] **Step 4:** `AGENTS.md` e `README.md`: status, onde está cada coisa e comandos novos.
-- [ ] **Step 5:** Conferir que não há travessão: `grep -rn "—" docs/ AGENTS.md README.md` só devolve linhas que já existiam antes.
+- [ ] **Step 5:** Conferir que não há travessão: `grep -rn $'\xe2\x80\x94' docs/ AGENTS.md README.md` (o travessão, U+2014) só devolve linhas que já existiam antes.
 - [ ] **Step 6:** Commit: `Document the fine-tuning decisions and results`. Marcar o PR como pronto (`gh pr ready`) só quando nada mais estiver pendente.

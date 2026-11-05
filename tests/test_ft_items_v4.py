@@ -466,9 +466,11 @@ def test_gate_catches_a_style_shortcut():
             "condition": ["faithful" if label == 0 else "adversarial" for label in labels],
             "text": [f"Description: {d}\nQuestion: Is it? {AQA_SUFFIX}" for d in descriptions],
             "unit_id": groups,
+            "answer": [("yes", "no")[g % 2] for g in groups],
         }
     )
     results = run_style_gate(items)
+    assert results["AQA"]["criterion"] == "gain" and results["AQA"]["gain"] > 0.3
     assert not results["AQA"]["passed"]
     with pytest.raises(StyleGateError, match="AQA"):
         assert_style_gate({"v4": results})
@@ -572,3 +574,37 @@ def test_ser_never_has_more_train_units_than_aqa(v4):
     train = v4.report["train"]
     assert train["SER"]["units"] <= train["AQA"]["units"]
     assert train["SER"]["cap"] == min(CAP // 4, train["AQA"]["units"])
+
+
+def test_aqa_gate_passes_a_leak_that_is_only_the_question_prior():
+    # Questions about water almost always get "yes", about dogs "no"; the two sentences of a
+    # unit mirror each other, so the description's words add nothing beyond the question.
+    rng = np.random.default_rng(1)
+    texts, conditions, answers, groups = [], [], [], []
+    for unit in range(400):
+        topic = ("water", "dog")[unit % 2]
+        answer = (
+            ("yes" if rng.random() < 0.85 else "no")
+            if topic == "water"
+            else ("no" if rng.random() < 0.85 else "yes")
+        )
+        present, absent = f"A {topic} sound plays.", f"No {topic} sound plays."
+        faithful, adversarial = (present, absent) if answer == "yes" else (absent, present)
+        for condition, sentence in (("faithful", faithful), ("adversarial", adversarial)):
+            texts.append(f"Description: {sentence}\nQuestion: Is there a {topic}? {AQA_SUFFIX}")
+            conditions.append(condition)
+            answers.append(answer)
+            groups.append(unit)
+    items = pd.DataFrame(
+        {
+            "task": "AQA",
+            "condition": conditions,
+            "text": texts,
+            "answer": answers,
+            "unit_id": groups,
+        }
+    )
+    result = run_style_gate(items)["AQA"]
+    assert result["balanced_accuracy"] > 0.7  # the description alone looks leaky
+    assert result["prior_balanced_accuracy"] > 0.7 and result["gain"] <= 0.03
+    assert result["passed"]

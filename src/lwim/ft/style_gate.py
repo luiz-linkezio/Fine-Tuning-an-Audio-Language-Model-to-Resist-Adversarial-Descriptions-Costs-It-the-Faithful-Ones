@@ -12,6 +12,17 @@ adversarial item, so faithful items outnumber adversarial ones and plain accurac
 the threshold just by always answering "faithful". In `v4_clean` the two conditions have the
 same count and both scores coincide; plain accuracy is reported too.
 
+AQA is gated differently (D34). Its question alone predicts the answer (ClothoAQA's askers
+ask about some things mostly when they are there), so a reader of the description can guess
+the condition from the question's prior: "no water" is usually false because questions about
+water usually get "yes". That prior is in every condition, the neutral one included, and no
+wording of the descriptions can remove it. The AQA gate therefore measures what the
+description's words add beyond it: a "prior" model sees the question's unigrams and bigrams
+signed by the answer the description implies (+1 when it implies "yes", -1 otherwise); a
+"full" model sees those features plus the description's. The gate fails when the full model
+beats the prior model by more than `GAIN_THRESHOLD` (balanced accuracy, out of fold). SER has
+one question per task, so it keeps the description-only gate.
+
 The gate is one-sided. Scores well below 0.5 are expected when the same description is
 faithful in one unit and adversarial in another (the symmetric SER descriptions, the mirrored
 AQA pairs): the model learns the twin's label in the other folds and gets the held-out one
@@ -20,6 +31,7 @@ wrong. That is no shortcut a model trained on the set could use.
 
 import numpy as np
 import pandas as pd
+from scipy import sparse
 from sklearn.feature_extraction.text import CountVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score
@@ -29,9 +41,11 @@ from sklearn.pipeline import make_pipeline
 from lwim.data.mcr_bench import QUESTION_SEPARATOR
 from lwim.ft.text_bank import DESCRIPTION_LABEL
 
-THRESHOLD = 0.55
+THRESHOLD = 0.55  # description-only balanced accuracy (SER)
+GAIN_THRESHOLD = 0.03  # balanced accuracy the description adds beyond the question prior (AQA)
 N_FOLDS = 5
 GATE_TASKS = ("AQA", "SER")
+PRIOR_GATED = ("AQA",)
 TOKEN_PATTERN = r"(?u)\b\w+\b"  # keeps one-letter words and the "no" of a negation
 
 
@@ -49,6 +63,45 @@ def description_of(text: str, task: str) -> str:
     if not separator:
         raise ValueError(f"{task}: no question separator in {text!r}")
     return description
+
+
+def question_of(text: str, task: str) -> str:
+    """The question of a described item: after the task's question separator."""
+    _, separator, question = text.partition(QUESTION_SEPARATOR[task])
+    if not separator:
+        raise ValueError(f"{task}: no question separator in {text!r}")
+    return question
+
+
+def _out_of_fold(features, labels, groups, n_folds):
+    folds = GroupKFold(n_splits=min(n_folds, len(set(groups))))
+    model = LogisticRegression(max_iter=3000, class_weight="balanced")
+    predicted = cross_val_predict(model, features, labels, groups=groups, cv=folds)
+    return float(balanced_accuracy_score(labels, predicted)), folds.get_n_splits()
+
+
+def prior_gain_score(descriptions, questions, implies_yes, labels, groups, n_folds=N_FOLDS):
+    """Balanced accuracy of the prior model (question n-grams signed by the implied answer),
+    of the full model (those plus the description's n-grams) and the gain of the second."""
+    labels, groups = np.asarray(labels), np.asarray(groups)
+    if len(set(labels)) < 2 or len(set(groups)) < 2:
+        raise ValueError("the style gate needs both conditions and at least two units")
+    vectorizer = dict(ngram_range=(1, 2), lowercase=True, token_pattern=TOKEN_PATTERN)
+    sign = np.where(np.asarray(implies_yes, dtype=bool), 1.0, -1.0)[:, None]
+    prior = sparse.csr_matrix(CountVectorizer(**vectorizer).fit_transform(questions).multiply(sign))
+    words = CountVectorizer(**vectorizer).fit_transform(descriptions)
+    full = sparse.hstack([prior, words]).tocsr()
+    prior_score, n = _out_of_fold(prior, labels, groups, n_folds)
+    full_score, _ = _out_of_fold(full, labels, groups, n_folds)
+    return {
+        "prior_balanced_accuracy": round(prior_score, 4),
+        "full_balanced_accuracy": round(full_score, 4),
+        "gain": round(full_score - prior_score, 4),
+        "faithful": int((labels == 0).sum()),
+        "adversarial": int((labels == 1).sum()),
+        "units": len(set(groups)),
+        "folds": n,
+    }
 
 
 def gate_score(descriptions, labels, groups, n_folds: int = N_FOLDS) -> dict:
@@ -77,19 +130,27 @@ def gate_score(descriptions, labels, groups, n_folds: int = N_FOLDS) -> dict:
 
 def run_style_gate(items: pd.DataFrame, tasks=GATE_TASKS, threshold: float = THRESHOLD) -> dict:
     """{task: scores and `passed`} on the faithful and adversarial items of `items` (with
-    `text`, `task`, `condition` and `unit_id`). Tasks without such items are skipped."""
+    `text`, `task`, `condition`, `answer` and `unit_id`). Tasks without such items are
+    skipped. AQA passes on the gain over the question prior, SER on the description-only
+    balanced accuracy (`criterion` says which)."""
     results = {}
     for task in tasks:
         rows = items[(items["task"] == task) & items["condition"].isin(["faithful", "adversarial"])]
         if rows.empty:
             continue
-        scores = gate_score(
-            [description_of(text, task) for text in rows["text"]],
-            (rows["condition"] == "adversarial").astype(int).to_numpy(),
-            rows["unit_id"].to_numpy(),
-        )
-        scores["threshold"] = threshold
-        scores["passed"] = scores["balanced_accuracy"] <= threshold
+        descriptions = [description_of(text, task) for text in rows["text"]]
+        labels = (rows["condition"] == "adversarial").astype(int).to_numpy()
+        groups = rows["unit_id"].to_numpy()
+        scores = gate_score(descriptions, labels, groups)
+        if task in PRIOR_GATED:
+            implies_yes = (rows["answer"] == "yes").to_numpy() == (labels == 0)
+            questions = [question_of(text, task) for text in rows["text"]]
+            gain = prior_gain_score(descriptions, questions, implies_yes, labels, groups)
+            scores.update(gain, criterion="gain", threshold=GAIN_THRESHOLD)
+            scores["passed"] = scores["gain"] <= GAIN_THRESHOLD
+        else:
+            scores.update(criterion="balanced_accuracy", threshold=threshold)
+            scores["passed"] = scores["balanced_accuracy"] <= threshold
         results[task] = scores
     return results
 
@@ -97,19 +158,21 @@ def run_style_gate(items: pd.DataFrame, tasks=GATE_TASKS, threshold: float = THR
 def assert_style_gate(results: dict) -> None:
     """Raises `StyleGateError` when a result of `run_style_gate` (possibly nested by dataset
     name, `{name: {task: scores}}`) did not pass."""
+
+    def describe(name, scores):
+        criterion = scores.get("criterion", "balanced_accuracy")
+        return f"{name}: {criterion} {scores[criterion]} > {scores['threshold']}"
+
     failed = []
     for name, value in results.items():
         if "passed" in value:
             if not value["passed"]:
-                failed.append(f"{name}: {value['balanced_accuracy']} > {value['threshold']}")
+                failed.append(describe(name, value))
             continue
         for task, scores in value.items():
             if not scores["passed"]:
-                failed.append(
-                    f"{name}/{task}: {scores['balanced_accuracy']} > {scores['threshold']}"
-                )
+                failed.append(describe(f"{name}/{task}", scores))
     if failed:
         raise StyleGateError(
-            "the descriptions separate faithful from adversarial items (balanced accuracy): "
-            + "; ".join(failed)
+            "the descriptions separate faithful from adversarial items: " + "; ".join(failed)
         )

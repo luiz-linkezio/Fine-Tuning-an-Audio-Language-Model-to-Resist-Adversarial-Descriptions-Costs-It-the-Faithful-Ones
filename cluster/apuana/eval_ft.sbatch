@@ -12,10 +12,13 @@
 # Evaluate the base model or a fine-tuned one, in bf16: scripts/run_inference.py and then
 # scripts/evaluate.py on the run it wrote. Submit from the project folder:
 #     # base model on our three validation sets, then on MCR-Bench
-#     ROUND=DEV TAG=base sbatch cluster/apuana/eval_ft.sbatch
+#     # every DEV uses the v2 validation files (D23): pass FT_VERSION=v2, the default is v1
+#     ROUND=DEV TAG=base_v2 FT_VERSION=v2 sbatch cluster/apuana/eval_ft.sbatch
 #     ROUND=E1 TAG=base sbatch cluster/apuana/eval_ft.sbatch
-#     # a LoRA adapter and the full model, compared with the base model
-#     ROUND=DEV ADAPTER=outputs/ft/lora_r16/final TAG=lora_r16 BASELINE_TAG=base sbatch cluster/apuana/eval_ft.sbatch
+#     # a LoRA adapter and the full model, compared with the base model (the full model is
+#     # unused since D31, 2026-11-05)
+#     ROUND=DEV ADAPTER=outputs/ft/lora_r16_lr1e-4/final TAG=lora_r16_lr1e-4_v2 FT_VERSION=v2 BASELINE_TAG=base_v2 \
+#         sbatch cluster/apuana/eval_ft.sbatch
 #     ROUND=E1 CHECKPOINT=outputs/ft/full_lr1e-5/final TAG=full BASELINE_TAG=base EXCLUDE_SER_SUSPECT=1 \
 #         sbatch cluster/apuana/eval_ft.sbatch
 #     # smoke test: 5 items per task
@@ -32,7 +35,7 @@
 #                             dev_paired.jsonl when the folder has it, from v4 on: run
 #                             DEV_bf16_<TAG>_dev_paired, then scripts/shortcut_report.py
 #                             into <run>/shortcuts/)
-#     FT_VERSION=v1           dataset folder for the default ITEMS
+#     FT_VERSION=v1           dataset folder for the default ITEMS (DEV evaluations use v2, D23)
 #     LIMIT=5                 first N items per task (smoke test). Without TAG the run is *_n5;
 #                             DEV tags get the suffix _n5 too (<TAG>_<file stem>_n5), so a
 #                             smoke run never shares the folder of a full run
