@@ -1,0 +1,65 @@
+# Artigo
+
+Rascunho do artigo do projeto no formato IEEE de conferência (`IEEEtran`), em inglês, com o
+estado do trabalho em 2026-11-01: reprodução do artigo base, análise de onde o texto vence
+(logit lens, probes, knockout de atenção) e o fine-tuning com LoRA. A arbitragem com probe, o
+ajuste do modelo inteiro e os controles de estilo ainda não rodaram e aparecem como trabalho
+futuro e limitações.
+
+## Compilar
+
+Com TeX Live (pdfLaTeX, o mesmo do Overleaf):
+
+    latexmk -pdf -outdir=build main.tex
+
+Sem TeX Live local, pela imagem Docker do TeX Live:
+
+    docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v "$PWD":/w -w /w \
+      texlive/texlive:latest latexmk -pdf -outdir=build main.tex
+
+Em 2026-11-01 o rascunho compilou com TeX Live 2026 em 11 páginas, sem `Overfull \hbox`.
+
+### Overleaf
+
+Compacte `main.tex`, `references.bib`, `sections/` e `figures/` (sem `build/`) e, no Overleaf,
+use New Project, Upload Project. O padrão (pdfLaTeX, documento principal `main.tex`) funciona
+como está.
+
+## Estrutura
+
+| Arquivo | Conteúdo |
+|---|---|
+| `main.tex` | Preâmbulo, título, autores e a ordem das seções |
+| `sections/abstract.tex` | Resumo e palavras-chave |
+| `sections/introduction.tex` | Problema, lacunas, contribuições |
+| `sections/related.tex` | Trabalho relacionado e Tabela I (comparação) |
+| `sections/benchmark.tex` | MCR-Bench, modelo, métricas (inclui a versão do TIR que reproduz a Tabela 1, P01) |
+| `sections/reproduction.tex` | Reprodução: Tabelas II (Tabela 1 do artigo) e III (prompts), análises dos estados ocultos |
+| `sections/analysis.tex` | Logit lens (Fig. 1), probes de classe do áudio, knockout (Tabela IV), probe de conflito preliminar |
+| `sections/finetuning.tex` | Dados, guarda contra vazamento, fabricação dos itens, treino, regra de escolha (Fig. 2) |
+| `sections/results.tex` | Validação (Tabela V), MCR-Bench inteiro (Tabela VI), o que o adaptador aprendeu |
+| `sections/discussion.tex`, `sections/conclusion.tex` | Discussão, limitações e próximos passos |
+| `references.bib` | Entradas de `docs/referencias.bib` mais as conferidas na fonte em 2026-11-01 |
+
+## De onde vem cada número
+
+| Item | Fonte |
+|---|---|
+| Tabela II, Fig. 4 e 5 do artigo base, Tabela 3 (camada 1) | `docs/resultados-reproducao.md`; rodadas `outputs/runs/repro_bf16_greedy_*` (job 17323) e `repro_4bit-audio-bf16_greedy_*` |
+| Tabela III (prompts) | `docs/resultados-reproducao.md`, seção da Tabela 4 |
+| Fig. 1 (logit lens) e probes de classe do áudio | `notebooks/interpretability.ipynb` executado (branch `dev`, commit `7099708`), seções 3 e 4 |
+| Tabela IV (knockout) | `outputs/interpretability/knockout_summary.txt` (`scripts/attention_knockout.py`, 4 bits, GPU local) |
+| Probe de conflito (camada 22) | `outputs/probes/repro_bf16_greedy_base_audio/sweep.csv` |
+| Dados do fine-tuning e guarda | `data/ft/v2/manifest.json`, `removed.csv`; decisões D18 a D23 |
+| Treino dos LoRA | `outputs/ft/lora_r{16,64}_lr1e-4/train_args.json` e `train_log.jsonl` (jobs 18285 e 18286); a corrida com a mistura 0,45/0,20 (job 18307) só tem os pesos no cluster |
+| Tabela V (validação) | `outputs/runs/DEV_bf16_{base,lora_r16,lora_r64,lora_r16v3}_v2_*/metrics.md` (acerto pelo escore) |
+| Tabela VI e Seção VII-C | `outputs/runs/E1_bf16_base/metrics.md` e `outputs/runs/E1_bf16_lora_r16/metrics.md` (acerto pela resposta gerada; os números pelo escore estão marcados no texto) |
+| SER sem os 154 itens suspeitos | `outputs/runs/E1_bf16_*/metrics_no_ser_suspect.md` (D24) |
+
+## Pendente antes de entregar
+
+A regra de escolha relaxada, a corrida com a mistura `v3` e o ajuste do modelo inteiro numa alocação só estão registrados como D25 a D27 em `docs/decisoes.md`, e `docs/resultados-finetuning.md` tem os mesmos números do artigo (branch `feat/adversarial-finetuning`, commit `409ac7a`).
+
+- Substituir a seção do ajuste do modelo inteiro quando o job no Apuana rodar, e incluir os
+  controles R3 e R4 quando existirem.
+- Leitura final da dupla.

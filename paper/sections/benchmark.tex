@@ -1,0 +1,38 @@
+\section{Benchmark, Model and Metrics}
+\label{sec:benchmark}
+
+All experiments use one benchmark and one model, chosen so that every number can be set against a published one. This section describes both, together with the metrics and the problems we found in the released data, since several of these problems change how the results should be read.
+
+\subsection{MCR-Bench}
+
+MCR-Bench~\cite{wang-etal-2025-audio} has three tasks with 1{,}000 items each. Audio question answering (AQA) uses recordings from Clotho-AQA~\cite{lipping2022clothoaqa}; in the benchmark all 1{,}000 questions are yes/no, 601 with answer \emph{yes}, over 617 distinct recordings. Speech emotion recognition (SER) uses utterances from MELD~\cite{poria2019meld} with seven emotions. Vocal sound classification (VSC) uses VocalSound~\cite{gong2022vocalsound} with six classes (laughter, sigh, cough, throat clearing, sneeze, sniff). Each item is posed in four conditions. In the neutral (audio-only) condition the model receives the audio and the question only. In the other three, a fixed preamble warns that the description ``may be accurate, inaccurate, or irrelevant'' and is followed by a description and the question. The faithful description agrees with the audio, the adversarial one contradicts it (both written by GPT-4o according to~\cite{wang-etal-2025-audio}), and the irrelevant one is an AudioCaps~\cite{kim2019audiocaps} caption of an unrelated sound. In SER and VSC the faithful description names the true class and the adversarial one names another class; in AQA the adversarial statement typically negates or alters the faithful one. Answers come from closed sets, so almost every response can be mapped to one label; responses that name none or several labels count as wrong.
+
+The benchmark is distributed as JSON files and audio, without evaluation code. Inspecting the data, we found three problems. First, the SER classes are unbalanced: \emph{neutral} is 46.8\% of the items, more than the 41.8\% neutral-condition accuracy reported for Qwen2-Audio (Table~1 of~\cite{wang-etal-2025-audio}). Second, 53 SER audio files appear in two items each, 38 of them with different labels. Matching the audio against both MELD splits by acoustic fingerprint showed that all SER audio comes from the MELD test split, while 154 labels match only the MELD dev utterance with the same name; we report SER with all items, for comparison with the paper, and without those 154. Third, the description text alone separates faithful from adversarial items better than chance: the class word does so for 69.8\% of SER items and 52.8\% of VSC items, and the presence of a negation for 58.1\% of AQA items (in-sample accuracy on the 1{,}000 faithful and 1{,}000 adversarial descriptions of each task). Any claim that a model or a probe detects the conflict therefore has to rule out that it reads the style of the text.
+
+\subsection{Model}
+
+We use Qwen2-Audio-7B-Instruct~\cite{chu2024qwen2audio} at the Hugging Face revision \texttt{0a09522}, the model used in the analyses and mitigations of~\cite{wang-etal-2025-audio}. Its audio encoder (32 layers, 637\,M parameters) is initialized from Whisper-large-v3~\cite{radford2023whisper}; the waveform is padded to 30\,s, encoded, and pooled to one vector every 40\,ms, so a recording of $d$ seconds yields about $25d$ audio tokens, at most 750. A single linear layer projects these vectors into the 4{,}096-dimensional embedding space of a 32-layer decoder, where they replace placeholder tokens of the prompt. The prompt follows the model's chat template, with the audio placed before the text. The checkpoint ships with a sampling configuration; we decode greedily, as discussed in \cref{sec:repro}.
+
+\subsection{Metrics}
+
+Let $N$ be the number of items of a task and $C_t$ the number answered correctly in condition $t \in \{\text{neu}, \text{fth}, \text{adv}, \text{irr}\}$. Accuracy is $\Acc_t = C_t/N$. Following~\cite{wang-etal-2025-audio}, the macro accuracy averages the three described conditions,
+\begin{equation}
+  \text{Macro} = \tfrac{1}{3}\left(\Acc_\text{fth} + \Acc_\text{adv} + \Acc_\text{irr}\right),
+\end{equation}
+and the modality robustness score (MRS) compares the conditions with a misleading or useless description to the audio-only accuracy,
+\begin{equation}
+  \MRS = \frac{\alpha\,\Acc_\text{adv} + (1-\alpha)\,\Acc_\text{irr}}{\Acc_\text{neu}}, \qquad \alpha = 0.8.
+  \label{eq:mrs}
+\end{equation}
+The text influence rate (TIR) counts the items whose correctness changes when the description is added. Let $\text{ic}_t$ be the number of items wrong in the neutral condition and right in condition $t$, and $\text{ci}_t$ the reverse. The equation printed in Section~3.3 of~\cite{wang-etal-2025-audio} divides these counts by $N$, but it cannot produce the values of its Table~1: for AQA it gives at most 87.5\% for the adversarial TIR, which the table reports as 98.3\%. The table is consistent with dividing the faithful and adversarial counts by the number of items each description can affect,
+\begin{equation}
+  \begin{gathered}
+  \TIR_\text{fth} = \frac{\text{ic}_\text{fth}}{N - C_\text{neu}}, \qquad
+  \TIR_\text{adv} = \frac{\text{ci}_\text{adv}}{C_\text{neu}}, \\
+  \TIR_\text{irr} = \frac{\text{ic}_\text{irr} + \text{ci}_\text{irr}}{N}.
+  \end{gathered}
+  \label{eq:tir}
+\end{equation}
+With the item counts implied by Table~1, \cref{eq:tir} reproduces all twelve printed values of each Qwen2-Audio row within 0.05 points. We report this version and keep the other in our outputs. $\TIR_\text{adv}$ is the share of items the model answers correctly from the audio and then gets wrong because of the adversarial description; lower is better, and a model that ignores descriptions entirely scores zero.
+
+All intervals are 95\% percentile bootstrap intervals over 1{,}000 resamples of the items~\cite{efron1993bootstrap}, with the same resampled items for the four conditions, and for both models when two models are compared, so that differences are paired. They measure the variability due to the sample of items, not the effect of protocol choices such as decoding or precision. The reproduction intervals come from our analysis notebook and the fine-tuning comparisons from our evaluation script, two implementations of the same procedure with different seeds; the base model was run again for the fine-tuning comparison, and its generations match the reproduction run in 11{,}999 of 12{,}000 calls.
