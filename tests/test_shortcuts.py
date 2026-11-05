@@ -41,6 +41,8 @@ def item_rows(units_per_task):
                             "audio_path": f"audio/{task}-{unit:03d}-{subset}.flac",
                             "answer": ANSWERS[task][unit % len(ANSWERS[task])],
                             "unit_id": f"{task}-u{unit:03d}",
+                            # AQA: two questions per clip, as in the real set
+                            "clip_id": f"{task}-c{unit // 2 if task == 'AQA' else unit:03d}",
                             "degraded": kind,
                             "split": "dev_paired",
                         }
@@ -192,6 +194,7 @@ def test_bootstrap_keeps_the_conditions_of_a_unit_together():
         arrays[f"present_{condition}"] = np.ones(n, dtype=bool)
         arrays[f"correct_{condition}"] = neutral.copy()
     arrays["flip"] = np.zeros(n, dtype=bool)
+    arrays["clips"] = arrays["units"].copy()
     report = shortcuts.subset_metrics(arrays)
     assert report["interval"]["harm"] == [0.0, 0.0]
     assert report["interval"]["rescue"] == [0.0, 0.0]
@@ -242,7 +245,7 @@ def fake_metrics(acc50, acc80, harm_aqa, harm_ser, harm_vsc=50.0):
 def test_selection_rule():
     result = shortcuts.select_candidate(
         {
-            "best_but_harmful": fake_metrics(90.0, 95.0, 1.0, 2.5),
+            "best_but_harmful": fake_metrics(90.0, 95.0, 1.0, 3.5),  # pooled 2.25
             "at_the_limit": fake_metrics(80.0, 70.0, 2.0, 2.0),
             "same_acc50_better_acc80": fake_metrics(80.0, 75.0, 0.0, 1.0),
             "worse": fake_metrics(70.0, 90.0, 0.0, 0.0),
@@ -258,7 +261,15 @@ def test_selection_rule():
         "worse": True,
     }
     harmful = next(e for e in result["candidates"] if e["name"] == "best_but_harmful")
-    assert "SER" in harmful["reasons"][0]
+    assert "pooled" in harmful["reasons"][0]
+    assert harmful["harm_pooled"] == pytest.approx(2.25)
+
+
+def test_pooled_harm_weighs_tasks_by_units():
+    metrics = fake_metrics(80.0, 80.0, 0.0, 4.0)
+    metrics["tasks"]["AQA"]["clean"]["point"]["n_harm"] = 300  # 0 of 300 and 4 of 100 harmed
+    entry = shortcuts.candidate_entry("x", metrics)
+    assert entry["harm_pooled"] == pytest.approx(1.0) and entry["valid"]
 
 
 def test_selection_ignores_vsc_and_reports_no_winner_or_a_tie():
@@ -267,7 +278,7 @@ def test_selection_ignores_vsc_and_reports_no_winner_or_a_tie():
     assert alone["winner"] == "a"
 
     none = shortcuts.select_candidate(
-        {"a": fake_metrics(90.0, 90.0, 3.0, 0.0), "b": fake_metrics(80.0, 80.0, 0.0, None)}
+        {"a": fake_metrics(90.0, 90.0, 5.0, 0.0), "b": fake_metrics(80.0, 80.0, 0.0, None)}
     )
     assert none["outcome"] == "no_valid_candidate"
     assert none["winner"] is None
@@ -391,3 +402,31 @@ def test_report_script_refuses_other_files_and_partial_runs(tmp_path):
     shortcut_report.main(args + ["--allow-partial", "--bootstrap", "20"])
     payload = json.loads((tmp_path / "p" / "metrics.json").read_text())
     assert payload["runs"]["partial"]["n_missing"] == 3
+
+
+def test_bootstrap_draws_whole_clips():
+    clips = np.array(["c0", "c0", "c1", "c2", "c2", "c2"], dtype=object)
+    weights = shortcuts.resample_weights(clips, n_boot=200, seed=0)
+    assert weights.shape == (200, 6)
+    assert (weights[:, 0] == weights[:, 1]).all() and (weights[:, 3] == weights[:, 5]).all()
+    # every resample draws as many clips as there are: 3 clips, so the counts per clip sum to 3
+    per_clip = weights[:, [0, 2, 3]]
+    assert (per_clip.sum(axis=1) == 3).all()
+
+
+def test_degradation_check():
+    metrics = {
+        "tasks": {
+            "AQA": {
+                "clean": {"point": {"acc_neutral": 80.0}},
+                "degraded": {"point": {"acc_neutral": 65.0}},
+            },
+            "SER": {
+                "clean": {"point": {"acc_neutral": 50.0}},
+                "degraded": {"point": {"acc_neutral": 45.0}},
+            },
+        }
+    }
+    check = shortcuts.degradation_check(metrics)
+    assert check["AQA"]["drop"] == 15.0 and check["AQA"]["passes"]
+    assert check["SER"]["passes"] is False

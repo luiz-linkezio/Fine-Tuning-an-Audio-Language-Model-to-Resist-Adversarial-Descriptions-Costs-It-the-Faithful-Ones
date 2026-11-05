@@ -10,7 +10,9 @@ text formats as `lwim.ft.items`, with these changes:
 - train: AQA and SER only (VSC stays in validation). AQA keeps as many "yes" as "no" units
   (the majority label is subsampled), SER draws its clips with class shares proportional to
   the square root of the class frequency, as the answers of `v2`; at most
-  `per_task_cap // ITEMS_PER_UNIT` units per task;
+  `per_task_cap // ITEMS_PER_UNIT` units per task, and SER never more than AQA (D33: the
+  balanced "no" answers limit AQA to about 2,000 units, and without the cap SER would be about
+  70% of the set, against 50% in runs A and r16);
 - a clean unit appears in the four conditions with the same audio, preamble and question.
   `DEGRADED_SHARE` of the units (per label) get a degraded clip (`lwim.ft.degrade`, kind and
   noise drawn from seeds derived from the build seed and the unit id) and appear as faithful,
@@ -517,15 +519,21 @@ def make_items_v4(
             side: [u for u in units if side_of[(u.source, u.clip_id)] == side]
             for side in ("train", "dev")
         }
+        if task == "AQA":
+            report["aqa_pair_coverage"] = {"with_pairs": len(units), "without_pairs": missing}
         if task in TRAIN_TASKS:
             rng = _rng(seed, "v4", "select", task)
-            kept = select_units(task, sides["train"], per_task_cap // ITEMS_PER_UNIT, rng)
+            n_max = per_task_cap // ITEMS_PER_UNIT
+            if task != "AQA" and "AQA" in report["train"]:
+                n_max = min(n_max, report["train"]["AQA"]["units"])
+            kept = select_units(task, sides["train"], n_max, rng)
             clean, v4, task_report = _train_task(task, kept, bank, heldout, task_captions, seed)
             clean_rows += clean
             v4_rows += v4
             report["train"][task] = {
                 "available": len(sides["train"]),
-                "without_pairs": missing,
+                "units": len(kept),
+                "cap": n_max,
                 **task_report,
             }
         rng = _rng(seed, "v4", "dev_select", task)

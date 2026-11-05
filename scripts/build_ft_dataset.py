@@ -126,7 +126,7 @@ from lwim.ft.items_v4 import (
     make_items_v4,
 )
 from lwim.ft.style_gate import assert_style_gate, run_style_gate
-from lwim.ft.text_bank import load_text_bank, validate_text_bank
+from lwim.ft.text_bank import load_text_bank, prompt_sha256, validate_text_bank
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -824,6 +824,9 @@ def build(args):
     return manifest
 
 
+MAX_MISSING_PAIRS = 0.05  # share of unanimous AQA questions the pair bank may lack
+
+
 def build_v4(args):
     """The `v4` recipe: `make_items_v4`, the style gate, the final leak gate, then
     `write_dataset_v4` into `<out-root>/<version>` and `--clean-out`."""
@@ -831,7 +834,8 @@ def build_v4(args):
     prepared = prepare(args, started)
     allowed, block, layer_b = prepared.allowed, prepared.block, prepared.layer_b
     pairs = load_aqa_pairs(args.pairs)
-    problems = validate_pair_rows(pairs, block)
+    expected = prompt_sha256(REPO / "scripts" / "author_aqa_pairs.md")
+    problems = validate_pair_rows(pairs, block, expected_sha256=expected)
     if problems:
         shown = "\n".join(problems[:50])
         sys.exit(f"the AQA pair bank has {len(problems)} problem(s):\n{shown}")
@@ -841,6 +845,13 @@ def build_v4(args):
     log(
         f"made {len(v4.train)} v4, {len(v4.train_clean)} v4_clean, {len(v4.dev)} dev items", started
     )
+    coverage = v4.report.get("aqa_pair_coverage", {"with_pairs": 0, "without_pairs": 0})
+    total = coverage["with_pairs"] + coverage["without_pairs"]
+    if total and coverage["without_pairs"] > MAX_MISSING_PAIRS * total:
+        sys.exit(
+            f"the AQA pair bank covers {coverage['with_pairs']} of {total} unanimous questions; "
+            f"more than {MAX_MISSING_PAIRS:.0%} are missing (re-author them or drop them on purpose)"
+        )
     gate = {"v4": run_style_gate(v4.train), "v4_clean": run_style_gate(v4.train_clean)}
     log(f"style gate: {json.dumps(gate)}", started)
     assert_style_gate(gate)

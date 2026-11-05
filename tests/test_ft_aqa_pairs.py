@@ -376,3 +376,17 @@ def test_export_filters_and_batches(tmp_path):
     assert ids == ["pairs-0001", "pairs-0002"]
     second = (tmp_path / "inputs" / "pairs-0002.jsonl").read_text().splitlines()
     assert [json.loads(line) for line in second] == [rows.to_dict("records")[2]]
+
+
+def test_absence_words_are_negations_outside_the_negation_pair():
+    from lwim.ft.aqa_pairs import implied_absence
+
+    assert implied_absence("The room is silent and empty.") == ["silent", "empty"]
+    assert implied_absence("Soft music plays in the background.") == []
+
+
+def test_absence_word_in_the_other_pair_is_a_problem(block):
+    def mutate(row):
+        row["pairs"][1]["adversarial"] = "The yard stays silent a few times."
+
+    assert any("absence words" in p for p in problems_of(mutate, block))

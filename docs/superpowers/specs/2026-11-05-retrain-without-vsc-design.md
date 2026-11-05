@@ -38,8 +38,8 @@ A e R formam a rodada 1 e já podem rodar. B, C e D formam a rodada 2 e dependem
 
 Mesmas fontes, guarda contra vazamento (D18), semente e mistura de condições do `v2`, com estas mudanças:
 
-1. **Sem VSC no treino.** O VSC fica só nos arquivos de validação.
-2. **AQA só com perguntas unânimes**, em todas as condições. Tirar as perguntas 2 contra 1 só da condição adversarial criaria uma diferença de composição entre as condições; tirar de todas evita isso. Restam cerca de 4.700 perguntas sim/não unânimes antes da guarda (2.765 no train, 818 no val e 1.109 no test do ClothoAQA).
+1. **Sem VSC no treino.** O VSC fica só nos arquivos de validação. O SER do treino nunca tem mais unidades que o AQA (D33).
+2. **AQA só com perguntas unânimes**, em todas as condições. Tirar as perguntas 2 contra 1 só da condição adversarial criaria uma diferença de composição entre as condições; tirar de todas evita isso. Eram 4.692 perguntas sim/não unânimes antes da guarda; depois da camada A, sobram 3.093 (2.765 do train, 147 do val e 181 do test do ClothoAQA, em 1.323 clipes), 1.954 "yes" e 1.139 "no".
 3. **Pares de AQA com uma diferença só.** Para cada pergunta, um banco novo (`resources/ft/text_bank/aqa_pairs.jsonl`) traz pares (fiel, adversarial) no estilo do MCR-Bench ("More than one guy speaks" contra "Only one guy speaks"), escritos por modelo de linguagem com o procedimento de `scripts/author_text_bank.md`:
    - as duas frases diferem num detalhe só e têm o mesmo comprimento, com folga de 2 palavras;
    - cada pergunta recebe dois pares: um com negação e um sem (antônimo, quantidade ou outro objeto). No par com negação, a frase negada é a adversarial quando a resposta é "yes" e a fiel quando é "no" ("Is it raining?", resposta "no": fiel "No rain is falling", adversarial "Rain is falling");
@@ -51,7 +51,7 @@ Mesmas fontes, guarda contra vazamento (D18), semente e mistura de condições d
    - passa-baixa em 400 Hz;
    - silêncio em 40% a 60% do clipe, em trechos de 0,2 a 0,5 s.
 
-   Nos itens com conflito (fiel ou adversarial) dos clipes degradados, a proporção fica em 80 fiéis para 20 adversariais; nos limpos, 50 para 50 (item 6). A degradação precisa ser perceptível: o build mede, no modelo base, a acurácia sem descrição nos clipes degradados da validação e falha se ela não cair pelo menos 10 pontos em relação aos mesmos clipes limpos (`TODO: verificar` o limiar depois da primeira medição).
+   Nos itens com conflito (fiel ou adversarial) dos clipes degradados, a proporção fica em 80 fiéis para 20 adversariais; nos limpos, 50 para 50 (item 6). A degradação precisa ser perceptível: o build mede, no modelo base, a acurácia sem descrição nos clipes degradados da validação e falha se ela não cair pelo menos 10 pontos em relação aos mesmos clipes limpos (`TODO: verificar` o limiar depois da primeira medição). Essa checagem precisa do modelo: roda no relatório pareado do modelo base, antes das corridas C e D (D33).
 6. **Unidades completas e mistura.** Uma unidade é uma pergunta de AQA (clipe e pergunta) ou um clipe de SER.
    - Unidade limpa: aparece nas quatro condições, com o mesmo áudio e quatro textos. A mistura das unidades limpas fica, então, em 25% por condição, no lugar da mistura do `v2` (32,5/32,5/15/20).
    - Unidade degradada: aparece como fiel, irrelevante e neutra, e como adversarial em só 25% das unidades degradadas. Isso dá os 80 fiéis para 20 adversariais do item 5.
@@ -71,7 +71,7 @@ Mesmas fontes, guarda contra vazamento (D18), semente e mistura de condições d
 
 ## Avaliação
 
-**Métricas no `dev_paired`**, por tarefa, com bootstrap agrupado por clipe (1.000 reamostragens):
+**Métricas no `dev_paired`** (`scripts/shortcut_report.py`), por tarefa, com bootstrap agrupado por clipe (1.000 reamostragens, um fluxo aleatório por tarefa):
 - acurácia por condição;
 - resgate: dos clipes que o neutro erra, quantos o fiel acerta;
 - dano: dos clipes que o neutro acerta, quantos o fiel erra;
@@ -79,9 +79,9 @@ Mesmas fontes, guarda contra vazamento (D18), semente e mistura de condições d
 - trocas pelo irrelevante;
 - as mesmas métricas nos clipes degradados.
 
-**Regra de escolha, fixada antes das corridas:**
+**Regra de escolha, fixada antes das corridas (ajustada pela D33 antes de qualquer corrida do `v4`):**
 - Para cada corrida e checkpoint, Acc(π) = π · Acc_fiel + (1 − π) · Acc_adversarial, com π = 0,5 e π = 0,8, na média de AQA e SER.
-- Candidato válido: dano de no máximo 2 pontos no AQA e no SER.
+- Candidato válido: dano de no máximo 2 pontos, medido no AQA e no SER juntos (unidades prejudicadas sobre unidades em que o neutro acerta, nas duas tarefas).
 - Entre os válidos, vence o maior Acc(0,5); empate desempata por Acc(0,8).
 - Se nenhum for válido, nenhum vence: relata-se tudo e a dupla decide.
 - O VSC é só relatado.

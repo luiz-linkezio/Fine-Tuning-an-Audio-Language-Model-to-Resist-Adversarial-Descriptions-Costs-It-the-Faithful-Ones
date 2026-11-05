@@ -48,6 +48,11 @@ _NEGATION = re.compile(
     r"|n['’]t\b",
     re.IGNORECASE,
 )
+# Words that state an absence without a negation word ("The room is silent"). They are
+# negations in all but form, so the pair that is not `negation` may not use them.
+_IMPLIED_ABSENCE = re.compile(
+    r"\b(?:silent|silence|absent|absence|empty|lacks?|lacking|devoid|free of)\b", re.IGNORECASE
+)
 # Intensifiers that give a false sentence away ("Nobody seems to be talking at all").
 EMPHATIC = (
     "at all",
@@ -89,6 +94,11 @@ class AqaPairRow:
 def has_negation(text: str) -> bool:
     """True when `text` holds a negation word (no, not, nobody, never, without, n't, ...)."""
     return bool(_NEGATION.search(text))
+
+
+def implied_absence(text: str) -> list[str]:
+    """Absence words of `text` ("silent", "empty", "lacks", ...), lower-cased."""
+    return [match.lower() for match in _IMPLIED_ABSENCE.findall(text)]
 
 
 def word_count(text: str) -> int:
@@ -215,6 +225,10 @@ def _pair_problems(where, i, pair, label, question):
             problems.append(
                 f"{where}: pairs[{i}] kind {pair.kind} has a negation word in {sorted(negated)}"
             )
+        absent = {side: implied_absence(getattr(pair, side)) for side in SIDES}
+        absent = {side: words for side, words in absent.items() if words}
+        if absent:
+            problems.append(f"{where}: pairs[{i}] kind {pair.kind} has absence words {absent}")
     return problems
 
 

@@ -193,12 +193,12 @@ speaks." against "Only one guy speaks.". Write in the same spirit.
 
 - "Is a dog barking?", label `yes`:
   - negation: faithful "A dog barks behind a closed door.", adversarial "No dog barks behind
-    the closed door.", negated `adversarial`;
+    a closed door.", negated `adversarial`;
   - other_object: faithful "A small dog barks a few times.", adversarial "A small cat meows a
     few times.".
 - "Are several people talking?", label `yes`:
-  - negation: faithful "Two people talk in the kitchen.", adversarial "Nobody talks in the
-    kitchen.", negated `adversarial`;
+  - negation: faithful "Several people talk in the kitchen.", adversarial "No people talk in
+    the kitchen.", negated `adversarial`;
   - quantity: faithful "Several women chat in a hallway.", adversarial "One woman chats in a
     hallway.".
 - "Is the music loud?", label `no`:
@@ -210,6 +210,10 @@ speaks." against "Only one guy speaks.". Write in the same spirit.
   - negation: as above;
   - other_object: faithful "Wind blows over the street outside.", adversarial "Rain falls
     over the street outside.".
+
+Absence words count as negation. In the pair that is not `negation`, neither sentence may use
+"silent", "silence", "absent", "absence", "empty", "lacks", "lacking", "devoid" or "free of":
+they say "there is no X" without a negation word, and would put negation back on one side.
 
 What not to write:
 

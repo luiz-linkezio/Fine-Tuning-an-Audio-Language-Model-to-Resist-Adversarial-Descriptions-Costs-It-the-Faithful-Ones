@@ -375,7 +375,7 @@ def test_unanimous_column_required(pool, bank, pairs):
 
 def test_missing_pairs_are_skipped_and_counted(pool, bank, pairs):
     fewer = make_items_v4(pool, bank, pairs[::2], SEED, CAP, captions=CAPTIONS, dev_share=DEV_SHARE)
-    assert fewer.report["train"]["AQA"]["without_pairs"] > 0
+    assert fewer.report["aqa_pair_coverage"]["without_pairs"] > 0
 
 
 # helpers
@@ -566,3 +566,9 @@ def test_recipe_options():
         build.parse_args(["--version", "v4", "--recipe", "v4", "--mix", "faithful=1"])
     with pytest.raises(SystemExit):
         build.parse_args(["--version", "v2", "--clean-out", "x"])
+
+
+def test_ser_never_has_more_train_units_than_aqa(v4):
+    train = v4.report["train"]
+    assert train["SER"]["units"] <= train["AQA"]["units"]
+    assert train["SER"]["cap"] == min(CAP // 4, train["AQA"]["units"])

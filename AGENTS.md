@@ -25,7 +25,8 @@ Artigo base: Wang et al., *When Audio and Text Disagree: Revealing Text Bias in 
 | `docs/referencias.bib` | BibTeX conferido |
 | `configs/` | `base.yaml` + `local.yaml` (4 bits) + `apuana.yaml` (bf16) |
 | `src/lwim/` | Pacote: data, model, inference, probes, arbitration, eval, reporting, ft |
-| `src/lwim/ft/` | Fine-tuning: fontes de treino (`sources`), guarda contra vazamento (`guard`), banco de textos (`text_bank`), fabricação dos itens (`items`), collator (`collate`), perda só na resposta (`trainer`), preparo de LoRA e modelo inteiro (`train_setup`) |
+| `src/lwim/ft/` | Fine-tuning: fontes de treino (`sources`), guarda contra vazamento (`guard`), banco de textos (`text_bank`), fabricação dos itens (`items`), collator (`collate`), perda só na resposta (`trainer`), preparo de LoRA e modelo inteiro (`train_setup`); no `v4` (D32, D33): banco de pares do AQA (`aqa_pairs`), degradação do áudio (`degrade`), itens do `v4` (`items_v4`), trava de estilo (`style_gate`), conjuntos derivados (`derive`) |
+| `src/lwim/eval/shortcuts.py`, `scripts/shortcut_report.py` | Métricas da validação pareada (resgate, dano, corrupção, Acc(π)), checagem da degradação e regra de escolha do retreino (D32, D33) |
 | `resources/ft/text_bank/` | Banco de textos versionado (afirmações do AQA, famílias de descrição, pistas, preâmbulos, perguntas, pares confundíveis); procedimento de escrita em `scripts/author_text_bank.md` |
 | `data/ft/<versão>/` | Conjunto de treino e validação (`train`, `dev_seen`, `dev_heldout`, `dev_mcr_format`), `audio/`, `removed.csv`, `manifest.json`; fora do git. A avaliação usa o `v2` (D23) |
 | `cluster/apuana/train_ft.sbatch`, `cluster/apuana/eval_ft.sbatch` | Jobs de treino (LoRA ou modelo inteiro) e de avaliação (DEV, E1, R3, R4) no Apuana; uso no cabeçalho de cada um |

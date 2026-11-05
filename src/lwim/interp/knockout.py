@@ -79,15 +79,21 @@ def block_mask(attention_mask, n_heads, heads, query_positions, query_start, key
     return mask.masked_fill(blocked.unsqueeze(0), torch.finfo(mask.dtype).min)
 
 
-def knockout_attention(module, query, key, value, attention_mask, scaling=None, dropout=0.0, **kwargs):
+def knockout_attention(
+    module, query, key, value, attention_mask, scaling=None, dropout=0.0, **kwargs
+):
     """SDPA attention; for the layers in `STATE.blocks`, with the blocked entries masked out."""
     blocks = STATE.blocks
     layer = getattr(module, "layer_idx", None)
     if blocks is not None and layer in blocks.heads:
         n_queries, n_keys = query.shape[2], key.shape[2]
         if attention_mask is None:  # the eager mask function always gives one; keep a safe fallback
-            causal = torch.ones(n_queries, n_keys, dtype=torch.bool, device=query.device).tril(n_keys - n_queries)
-            attention_mask = torch.zeros(1, 1, n_queries, n_keys, dtype=query.dtype, device=query.device)
+            causal = torch.ones(n_queries, n_keys, dtype=torch.bool, device=query.device).tril(
+                n_keys - n_queries
+            )
+            attention_mask = torch.zeros(
+                1, 1, n_queries, n_keys, dtype=query.dtype, device=query.device
+            )
             attention_mask = attention_mask.masked_fill(~causal, torch.finfo(query.dtype).min)
         # With a cache, the queries are the last n_queries of the n_keys positions (no left padding).
         query_positions = torch.arange(n_keys - n_queries, n_keys, device=query.device)
@@ -110,7 +116,9 @@ def install(language_model):
     AttentionMaskInterface.register(IMPLEMENTATION, eager_mask)
     language_model.set_attn_implementation(IMPLEMENTATION)
     if language_model.config._attn_implementation != IMPLEMENTATION:
-        raise RuntimeError(f"attention is {language_model.config._attn_implementation!r}, not the knockout")
+        raise RuntimeError(
+            f"attention is {language_model.config._attn_implementation!r}, not the knockout"
+        )
     return STATE
 
 
@@ -133,7 +141,9 @@ def segment_labels(tokenizer, input_ids, text, task, condition, audio_token_id):
     glued = "".join(pieces)
 
     labels = np.array(["template"] * len(ids), dtype=object)
-    audio_like = [i for i, token in enumerate(ids) if token in marker_ids or token == audio_token_id]
+    audio_like = [
+        i for i, token in enumerate(ids) if token in marker_ids or token == audio_token_id
+    ]
     cursor = int(ends[max(audio_like)]) if audio_like else 0
     spans = {}
     for name, piece in text_pieces(text, task, condition).items():
@@ -198,7 +208,9 @@ def score_from_prefix(
             chunk_cache.batch_repeat_interleave(batch)
             step = model.model(
                 input_ids=tail[rows, :-1],
-                attention_mask=torch.cat([attention_mask.repeat(batch, 1), tail_mask[rows, :-1]], dim=1),
+                attention_mask=torch.cat(
+                    [attention_mask.repeat(batch, 1), tail_mask[rows, :-1]], dim=1
+                ),
                 past_key_values=chunk_cache,
                 use_cache=True,
             )

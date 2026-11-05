@@ -30,6 +30,7 @@ from lwim.eval.shortcuts import (
     BOOTSTRAP_SEED,
     HARM_LIMIT,
     METRIC_KEYS,
+    MIN_DEGRADATION_DROP,
     N_BOOTSTRAP,
     SELECTION_TASKS,
     SUBSETS,
@@ -129,8 +130,8 @@ def selection_lines(payload):
         "",
         (
             'Rule fixed before the runs (design, section "Avaliação"): score = mean over '
-            f"{tasks} of Acc(0.5) and of Acc(0.8) on clean units; valid iff harm <= "
-            f"{HARM_LIMIT:g} points in {tasks} (point estimates); the winner is the valid "
+            f"{tasks} of Acc(0.5) and of Acc(0.8) on clean units; valid iff the harm pooled "
+            f"over {tasks} is at most {HARM_LIMIT:g} points (point estimate); the winner is the valid "
             "candidate with the highest Acc(0.5), ties broken by Acc(0.8). VSC is reported "
             "and never used."
         ),
@@ -153,15 +154,49 @@ def selection_lines(payload):
                 with_interval(scores["acc_pi50"]["point"], scores["acc_pi50"]["interval"]),
                 with_interval(scores["acc_pi80"]["point"], scores["acc_pi80"]["interval"]),
                 *harms,
+                number(entry["harm_pooled"]),
                 "yes" if entry["valid"] else "no",
                 "; ".join(entry["reasons"]) or "-",
             ]
         )
     header = ["Candidate", "Training run", "Checkpoint", "Acc(0.5)", "Acc(0.8)"]
-    header += [f"Harm {task}" for task in SELECTION_TASKS] + ["Valid", "Why not"]
+    header += [f"Harm {task}" for task in SELECTION_TASKS] + ["Harm pooled", "Valid", "Why not"]
     lines += markdown_table(header, rows)
     tied = ", ".join(f"`{name}`" for name in selection["tied"])
     lines += ["", OUTCOME_TEXT[selection["outcome"]].format(winner=selection["winner"], tied=tied)]
+    return lines
+
+
+def degradation_lines(payload):
+    """Neutral accuracy, clean against degraded, per run and task (spec item 5: the base model
+    must lose at least MIN_DEGRADATION_DROP points, or the degradation is not perceptible)."""
+    lines = [
+        "",
+        "## Degradation check",
+        "",
+        (
+            f"Neutral accuracy on clean and degraded units. On the base model the drop must be at "
+            f"least {MIN_DEGRADATION_DROP:g} points per task, or runs C and D should not start."
+        ),
+        "",
+    ]
+    rows = []
+    for name, run in payload["runs"].items():
+        for task, entry in shortcuts.degradation_check(run["metrics"]).items():
+            passes = {True: "yes", False: "NO", None: "-"}[entry["passes"]]
+            rows.append(
+                [
+                    f"`{name}`",
+                    task,
+                    number(entry["clean"]),
+                    number(entry["degraded"]),
+                    number(entry["drop"]),
+                    passes,
+                ]
+            )
+    lines += markdown_table(
+        ["Run", "Task", "Neutral clean", "Neutral degraded", "Drop", "Enough"], rows
+    )
     return lines
 
 
@@ -217,7 +252,7 @@ def write_markdown(path, payload):
         f"- Items: `{payload['items']}` (sha256 {payload['items_sha256'][:12]}...)",
         f"- Answer rule: `{payload['rule']}`",
         (
-            f"- Bootstrap clustered by unit: {payload['n_bootstrap']} resamples, seed "
+            f"- Bootstrap clustered by clip: {payload['n_bootstrap']} resamples, seed "
             f"{payload['bootstrap_seed']}, 95% percentile intervals"
         ),
         f"- Baseline: {'`' + baseline['run'] + '`' if baseline else 'none'}",
@@ -225,6 +260,7 @@ def write_markdown(path, payload):
         "",
     ]
     lines += selection_lines(payload)
+    lines += degradation_lines(payload)
     for name, run in payload["runs"].items():
         lines += run_lines(f"Run `{name}`", run)
     if baseline:
@@ -276,9 +312,13 @@ def main(argv=None):
             "tasks": list(SELECTION_TASKS),
             "subset": "clean",
             "harm_limit_points": HARM_LIMIT,
+            "harm": "pooled over the selection tasks",
             "score": "mean acc_pi50, ties broken by mean acc_pi80",
         },
         "selection": selection,
+        "degradation_check": {
+            name: shortcuts.degradation_check(run["metrics"]) for name, run in runs.items()
+        },
         "runs": runs,
         "baseline": baseline,
         "paired_vs_baseline": paired,

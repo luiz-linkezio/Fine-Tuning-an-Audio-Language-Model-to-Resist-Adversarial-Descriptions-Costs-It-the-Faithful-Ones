@@ -16,13 +16,18 @@ Per task, and separately for clean and degraded units (in percent):
     acc_pi50, acc_pi80 Acc(pi) = pi * acc_faithful + (1 - pi) * acc_adversarial
 
 Every metric comes with the number of units it is computed on (`n_<metric>`), and with a 95%
-percentile interval from a bootstrap clustered by unit: each resample draws units with
-replacement and keeps the four conditions of a unit together (1,000 resamples, seed 0).
-Differences between two runs use the units both have and the same resamples for both.
+percentile interval from a bootstrap clustered by clip: each resample draws clips with
+replacement and keeps every unit of a drawn clip, with its four conditions (1,000 resamples).
+An AQA clip carries several questions, so drawing units would make the AQA intervals too
+narrow. Each task has its own random stream (seed 0 plus the task's position in TASKS), so the
+AQA and SER draws are independent. Differences between two runs use the units both have and
+the same resamples for both.
 
 Selection rule, fixed before the runs: candidates are (run, checkpoint), one DEV run each.
 score = mean over AQA and SER of acc_pi50 (and of acc_pi80) on clean units; a candidate is
-valid iff harm <= 2 points in AQA and in SER (point estimates); the winner is the valid
+valid iff the harm pooled over the clean AQA and SER units (harmed units over units where
+neutral is right, both tasks together) is at most 2 points (point estimate; D33: per task, one
+or two SER units would decide); the winner is the valid
 candidate with the highest mean acc_pi50, ties broken by the mean acc_pi80. If none is valid
 there is no winner. VSC is reported and never used.
 """
@@ -44,10 +49,11 @@ PIS = {"acc_pi50": 0.5, "acc_pi80": 0.8}
 N_BOOTSTRAP = 1000
 BOOTSTRAP_SEED = 0
 SELECTION_TASKS = ("AQA", "SER")
-HARM_LIMIT = 2.0  # percentage points, point estimate
+HARM_LIMIT = 2.0  # percentage points, point estimate, pooled over AQA and SER
+MIN_DEGRADATION_DROP = 10.0  # points the base model's neutral accuracy must lose on degraded clips
 TOLERANCE = 1e-9  # float slack for the harm limit and for ties
 RULES = {"score": "best_answer", "generation": "generated_text"}
-ITEM_COLUMNS = ("item_id", "task", "condition", "answer", "unit_id", "degraded")
+ITEM_COLUMNS = ("item_id", "task", "condition", "answer", "unit_id", "clip_id", "degraded")
 METRIC_KEYS = (
     *(f"acc_{condition}" for condition in CONDITIONS),
     "rescue",
@@ -78,6 +84,8 @@ def load_paired_items(path):
     key = ["task", "subset", "unit_id", "condition"]
     if items.duplicated(key).any():
         raise ValueError(f"{path}: a unit has two rows for one condition")
+    if (items.groupby(["task", "unit_id"])["clip_id"].nunique() > 1).any():
+        raise ValueError(f"{path}: a unit spans two clips")
     return items
 
 
@@ -120,7 +128,7 @@ def join_records(records, items, rule="score"):
         raise ValueError("the run has two records for one item")
     records = records.assign(pred=predicted_answers(records, rule))
     joined = records[["item_id", "task", "condition", "gt", "pred"]].merge(
-        items[["item_id", "task", "condition", "answer", "unit_id", "subset"]],
+        items[["item_id", "task", "condition", "answer", "unit_id", "clip_id", "subset"]],
         on="item_id",
         suffixes=("", "_item"),
     )
@@ -142,7 +150,8 @@ def unit_arrays(joined, task, subset):
     pred = frame.pivot(index="unit_id", columns="condition", values="pred")
     correct = correct.reindex(index=units, columns=list(CONDITIONS))
     pred = pred.reindex(index=units, columns=list(CONDITIONS))
-    arrays = {"units": np.array(units, dtype=object)}
+    clips = frame.groupby("unit_id")["clip_id"].first().reindex(units)
+    arrays = {"units": np.array(units, dtype=object), "clips": clips.to_numpy(dtype=object)}
     for condition in CONDITIONS:
         arrays[f"present_{condition}"] = correct[condition].notna().to_numpy()
         arrays[f"correct_{condition}"] = correct[condition].eq(True).to_numpy(dtype=bool)
@@ -156,44 +165,46 @@ def take_units(arrays, units):
     """The arrays restricted to the given unit ids, in that order."""
     position = {unit: i for i, unit in enumerate(arrays["units"])}
     chosen = np.array([position[unit] for unit in units], dtype=int)
-    taken = {key: value[chosen] for key, value in arrays.items() if key != "units"}
+    taken = {key: value[chosen] for key, value in arrays.items() if key not in ("units",)}
     taken["units"] = np.array(list(units), dtype=object)
     return taken
 
 
-def rate(hits, mask):
-    """100 * sum(hits & mask) / sum(mask) along the last axis, NaN where the mask is empty,
-    and the size of the mask."""
-    n = mask.sum(axis=-1)
-    k = (hits & mask).sum(axis=-1)
+def rate(hits, mask, weights):
+    """100 * sum(w * (hits & mask)) / sum(w * mask) along the last axis, NaN where the weighted
+    mask is empty, and the weighted size of the mask. `weights` counts each unit (1 for the
+    point estimate, the number of times its clip was drawn for a resample)."""
+    n = (weights * mask).sum(axis=-1)
+    k = (weights * (hits & mask)).sum(axis=-1)
     with np.errstate(divide="ignore", invalid="ignore"):
         value = np.where(n > 0, 100.0 * k / np.maximum(n, 1), np.nan)
     return value, n
 
 
-def metrics_at(arrays, index):
-    """Every metric with its number of units, on the units at `index`: shape (n,) gives
-    numbers, shape (n_boot, n) gives one value per resample."""
-    present = {c: arrays[f"present_{c}"][index] for c in CONDITIONS}
-    right = {c: arrays[f"correct_{c}"][index] for c in CONDITIONS}
+def metrics_at(arrays, weights):
+    """Every metric with its number of units, with each unit counted `weights` times: shape
+    (n,) of ones gives the point estimates, shape (n_boot, n) one value per resample."""
+    present = {c: arrays[f"present_{c}"] for c in CONDITIONS}
+    right = {c: arrays[f"correct_{c}"] for c in CONDITIONS}
+    w = weights
     metrics = {}
     for condition in CONDITIONS:
         metrics[f"acc_{condition}"], metrics[f"n_acc_{condition}"] = rate(
-            right[condition], present[condition]
+            right[condition], present[condition], w
         )
     neutral_right = present["neutral"] & right["neutral"]
     neutral_wrong = present["neutral"] & ~right["neutral"]
     metrics["rescue"], metrics["n_rescue"] = rate(
-        right["faithful"], neutral_wrong & present["faithful"]
+        right["faithful"], neutral_wrong & present["faithful"], w
     )
     metrics["harm"], metrics["n_harm"] = rate(
-        ~right["faithful"], neutral_right & present["faithful"]
+        ~right["faithful"], neutral_right & present["faithful"], w
     )
     metrics["corruption"], metrics["n_corruption"] = rate(
-        ~right["adversarial"], neutral_right & present["adversarial"]
+        ~right["adversarial"], neutral_right & present["adversarial"], w
     )
     both = present["neutral"] & present["irrelevant"]
-    metrics["irrelevant_flips"], metrics["n_irrelevant_flips"] = rate(arrays["flip"][index], both)
+    metrics["irrelevant_flips"], metrics["n_irrelevant_flips"] = rate(arrays["flip"], both, w)
     with_both = np.minimum(metrics["n_acc_faithful"], metrics["n_acc_adversarial"])
     for key, pi in PIS.items():
         metrics[key] = pi * metrics["acc_faithful"] + (1 - pi) * metrics["acc_adversarial"]
@@ -201,9 +212,24 @@ def metrics_at(arrays, index):
     return metrics
 
 
-def resample_index(n, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED):
-    """(n_boot, n) unit positions drawn with replacement: the clustered bootstrap."""
-    return np.random.default_rng(seed).integers(0, n, (n_boot, n))
+def ones(arrays):
+    """Weights of the point estimate: every unit once."""
+    return np.ones(len(arrays["units"]))
+
+
+def resample_weights(clips, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED):
+    """(n_boot, n_units) weights of the bootstrap clustered by clip: in each resample, the
+    clips are drawn with replacement and every unit counts as often as its clip was drawn."""
+    labels, codes = np.unique(np.asarray(clips, dtype=str), return_inverse=True)
+    draws = np.random.default_rng(seed).integers(0, len(labels), (n_boot, len(labels)))
+    counts = np.zeros((n_boot, len(labels)))
+    np.add.at(counts, (np.arange(n_boot)[:, None], draws), 1)
+    return counts[:, codes]
+
+
+def task_seed(task, seed=BOOTSTRAP_SEED):
+    """The random stream of a task: independent draws across tasks."""
+    return seed + TASKS.index(task)
 
 
 def percentile_interval(values):
@@ -231,8 +257,8 @@ def subset_metrics(arrays, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED):
         report["point"] = {key: None for key in METRIC_KEYS}
         report["interval"] = {key: [None, None] for key in METRIC_KEYS}
         return report
-    point = metrics_at(arrays, np.arange(n))
-    draws = metrics_at(arrays, resample_index(n, n_boot, seed))
+    point = metrics_at(arrays, ones(arrays))
+    draws = metrics_at(arrays, resample_weights(arrays["clips"], n_boot, seed))
     report["point"] = {key: as_number(value) for key, value in point.items()}
     report["interval"] = {key: percentile_interval(draws[key]) for key in METRIC_KEYS}
     return report
@@ -246,9 +272,8 @@ def paired_difference(run_arrays, base_arrays, n_boot=N_BOOTSTRAP, seed=BOOTSTRA
     if not common:
         return report
     run, base = take_units(run_arrays, common), take_units(base_arrays, common)
-    index = np.arange(len(common))
-    run_point, base_point = metrics_at(run, index), metrics_at(base, index)
-    draws = resample_index(len(common), n_boot, seed)
+    run_point, base_point = metrics_at(run, ones(run)), metrics_at(base, ones(base))
+    draws = resample_weights(run["clips"], n_boot, seed)
     run_draws, base_draws = metrics_at(run, draws), metrics_at(base, draws)
     for key in METRIC_KEYS:
         report["run"][key] = as_number(run_point[key])
@@ -263,16 +288,16 @@ def paired_difference(run_arrays, base_arrays, n_boot=N_BOOTSTRAP, seed=BOOTSTRA
 
 def selection_scores(task_arrays, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED):
     """Mean over AQA and SER of acc_pi50 and acc_pi80 on clean units, with a 95% interval
-    (units resampled within each task, the same draws as `subset_metrics`)."""
+    (clips resampled within each task, the same draws as `subset_metrics`)."""
     scores = {}
     per_task_point, per_task_draws = [], []
     for task in SELECTION_TASKS:
         arrays = task_arrays.get(task)
         if arrays is None or not len(arrays["units"]):
             return {key: {"point": None, "interval": [None, None]} for key in PIS}
-        n = len(arrays["units"])
-        per_task_point.append(metrics_at(arrays, np.arange(n)))
-        per_task_draws.append(metrics_at(arrays, resample_index(n, n_boot, seed)))
+        per_task_point.append(metrics_at(arrays, ones(arrays)))
+        weights = resample_weights(arrays["clips"], n_boot, task_seed(task, seed))
+        per_task_draws.append(metrics_at(arrays, weights))
     for key in PIS:
         point = np.mean([metrics[key] for metrics in per_task_point])
         draws = np.mean([metrics[key] for metrics in per_task_draws], axis=0)
@@ -289,7 +314,7 @@ def run_metrics(joined, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED):
         tasks[task] = {}
         for subset in SUBSETS:
             arrays = unit_arrays(joined, task, subset)
-            tasks[task][subset] = subset_metrics(arrays, n_boot, seed)
+            tasks[task][subset] = subset_metrics(arrays, n_boot, task_seed(task, seed))
             if subset == "clean":
                 clean[task] = arrays
     return {"tasks": tasks, "selection_scores": selection_scores(clean, n_boot, seed)}
@@ -306,7 +331,7 @@ def paired_run_differences(joined_run, joined_base, n_boot=N_BOOTSTRAP, seed=BOO
                 unit_arrays(joined_run, task, subset),
                 unit_arrays(joined_base, task, subset),
                 n_boot,
-                seed,
+                task_seed(task, seed),
             )
             for subset in SUBSETS
         }
@@ -314,16 +339,19 @@ def paired_run_differences(joined_run, joined_base, n_boot=N_BOOTSTRAP, seed=BOO
 
 
 def candidate_entry(name, metrics):
-    """Scores, harm per selection task and validity of one candidate (point estimates)."""
+    """Scores, harm per selection task, pooled harm and validity of one candidate (point
+    estimates). The pooled harm weighs each task's harm by its number of units (n_harm)."""
     scores = metrics["selection_scores"]
     entry = {
         "name": name,
         "acc_pi50": scores["acc_pi50"]["point"],
         "acc_pi80": scores["acc_pi80"]["point"],
         "harm": {},
+        "harm_pooled": None,
         "valid": True,
         "reasons": [],
     }
+    harmed, n_total = 0.0, 0
     for task in SELECTION_TASKS:
         clean = metrics["tasks"].get(task, {}).get("clean")
         harm = None if clean is None else clean["point"]["harm"]
@@ -331,9 +359,16 @@ def candidate_entry(name, metrics):
         if harm is None:
             entry["valid"] = False
             entry["reasons"].append(f"no harm estimate in {task}")
-        elif harm > HARM_LIMIT + TOLERANCE:
+            continue
+        n = clean["point"]["n_harm"]
+        harmed += harm * n / 100
+        n_total += n
+    if entry["valid"]:
+        pooled = 100 * harmed / n_total
+        entry["harm_pooled"] = pooled
+        if pooled > HARM_LIMIT + TOLERANCE:
             entry["valid"] = False
-            entry["reasons"].append(f"harm {harm:.2f} > {HARM_LIMIT:g} in {task}")
+            entry["reasons"].append(f"pooled AQA+SER harm {pooled:.2f} > {HARM_LIMIT:g}")
     if entry["acc_pi50"] is None or entry["acc_pi80"] is None:
         entry["valid"] = False
         entry["reasons"].append("no selection score")
@@ -361,6 +396,23 @@ def select_candidate(candidates):
     else:
         result.update(outcome="winner", winner=top[0]["name"])
     return result
+
+
+def degradation_check(metrics):
+    """Per task: neutral accuracy on clean and degraded units, the drop, and whether it reaches
+    MIN_DEGRADATION_DROP (spec item 5; meant for the base model's run on dev_paired)."""
+    report = {}
+    for task, subsets in metrics["tasks"].items():
+        clean = subsets["clean"]["point"].get("acc_neutral")
+        degraded = subsets["degraded"]["point"].get("acc_neutral")
+        drop = None if clean is None or degraded is None else clean - degraded
+        report[task] = {
+            "clean": clean,
+            "degraded": degraded,
+            "drop": drop,
+            "passes": None if drop is None else drop >= MIN_DEGRADATION_DROP - TOLERANCE,
+        }
+    return report
 
 
 def describe_source(manifest):

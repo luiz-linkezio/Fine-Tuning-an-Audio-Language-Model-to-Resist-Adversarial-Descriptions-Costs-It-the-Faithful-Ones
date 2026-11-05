@@ -33,7 +33,10 @@
 #     RUN=<name>              output folder outputs/ft/<RUN> (default <MODE>_<job id>)
 #     FT_VERSION=v1           dataset folder data/ft/<FT_VERSION> (pushed by push.sh)
 #     TRAIN_ARGS="..."        the other train_ft.py flags: --lr --rank --alpha --epochs
-#                             --batch-size --grad-accum --max-steps --seed
+#                             --batch-size --grad-accum --max-steps --seed --warmup
+#                             --save-steps --keep-checkpoints (0 keeps every checkpoint)
+#                             --group-by-unit --consistency-beta (run D of the retrain, D32:
+#                             one unit per micro-batch, LoRA on one GPU only)
 #     MIN_VRAM_GB=75          abort if the GPU we got is smaller
 #     TIME_BUDGET_MIN=<int>   override the budget computed from the job's time left (wall minutes
 #                             for train_ft.py, its 10-minute save margin included)
