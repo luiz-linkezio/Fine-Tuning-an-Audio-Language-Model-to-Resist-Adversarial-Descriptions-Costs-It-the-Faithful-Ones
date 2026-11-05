@@ -95,7 +95,7 @@ MODE=lora RUN=lora_r16_lr1e-4 TRAIN_ARGS="--rank 16 --alpha 32 --lr 1e-4 --epoch
 ROUND=DEV TAG=base_v2 FT_VERSION=v2 sbatch cluster/apuana/eval_ft.sbatch
 ROUND=DEV ADAPTER=outputs/ft/<RUN>/final TAG=<RUN>_v2 FT_VERSION=v2 BASELINE_TAG=base_v2 sbatch cluster/apuana/eval_ft.sbatch
 ROUND=E1 ADAPTER=outputs/ft/<RUN>/final TAG=<RUN> BASELINE_TAG=base EXCLUDE_SER_SUSPECT=1 sbatch cluster/apuana/eval_ft.sbatch
-sbatch --nodelist=cluster-node7 cluster/apuana/full_ft_gated.sbatch     # modelo inteiro: teste e corrida na mesma alocação (D27)
+sbatch --nodelist=cluster-node9 cluster/apuana/full_ft_gated.sbatch     # modelo inteiro: teste e corrida na mesma alocação (D27, D28)
 bash cluster/apuana/pull_results.sh
 ```
 
@@ -116,5 +116,5 @@ Atualizado em 2026-11-01.
 
 - Feito: reprodução do artigo base em bf16 e 4 bits ([docs/resultados-reproducao.md](docs/resultados-reproducao.md)); análises de onde o texto vence (logit lens, probes de classe, knockout de atenção em 4 bits, `scripts/attention_knockout.py`); código do fine-tuning e conjuntos `data/ft/v1`, `v2` e `v3`; LoRA de rank 16 e 64 e a corrida `v3`, com DEV no `v2`; E1 do base e do rank 16 ([docs/resultados-finetuning.md](docs/resultados-finetuning.md)).
 - Resultado principal: no MCR-Bench inteiro, o rank 16 leva a acurácia adversarial a 92,8 no AQA, 93,4 no VSC e 43,9 no SER, mas a fiel cai para 85,0, 96,6 e 69,8. No AQA e no VSC ele passou a ignorar a descrição.
-- Na fila do Apuana: o modelo inteiro (FT2, job 18363 no node7, D27) e o DEV dele (18364).
+- Na fila do Apuana: o modelo inteiro (FT2, job 18363 no node9, D27 e D28) e o DEV dele (18364).
 - Falta: E1 do modelo inteiro; E1 do rank 64 e da `v3` (opcionais); R3 e R4; a arbitragem.

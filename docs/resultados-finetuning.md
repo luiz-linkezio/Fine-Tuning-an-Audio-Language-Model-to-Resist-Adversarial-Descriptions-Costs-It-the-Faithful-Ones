@@ -19,6 +19,8 @@ Decisão (D22): avaliação em bf16 e LoRA rodam nas 3090; o modelo inteiro (FT2
 
 Em 2026-10-30 o node9 continuava falhando em todo lançamento (jobs de teste 18359 a 18361, até `srun --chdir=/tmp hostname`), e o node7 estava ocupado por um job de outro usuário até 2026-11-05 no máximo. O FT2 foi reenviado como uma alocação só (D27): job 18363 no node7, com o DEV do resultado no job 18364. Na última consulta ao escalonador, em 2026-11-01 (sessão de trabalho daquele dia), o 18363 seguia na fila, com início estimado para 2026-11-07.
 
+Em 2026-11-03 o node9 voltou a lançar tarefas (job de teste 18858: `hostname`, A100 de 80 GB visível e `torch.cuda.is_available()` verdadeiro). O 18363 passou a pedir o node9, onde uma A100 já estava livre e a outra fica livre até 2026-11-05 12:31 no máximo, contra 2026-11-07 ou depois no node7 (D28).
+
 ## 2. Conjuntos de dados
 
 Montados por `scripts/build_ft_dataset.py --seed 0 --per-task-cap 20000`, com a guarda da D18. Números de `data/ft/v1/manifest.json` e `data/ft/v2/manifest.json`.
@@ -252,7 +254,7 @@ A mistura `v3` troca acurácia adversarial por acurácia fiel, quase só no SER.
 
 ## 7. Modelo inteiro (FT2)
 
-Ainda não rodou. Em 2026-10-29 nenhuma A100 estava disponível (seção 1). Os jobs 18291 (teste) e 18292 (corrida), enfileirados no node7, foram trocados em 2026-10-30 por uma alocação só (D27): `cluster/apuana/full_ft_gated.sbatch`, job 18363 no node7 (`short-complex`, 2 dias). Ele roda primeiro o teste (lr 0, 2 passos, 2 GPUs, confere que os pesos saem idênticos e que os escores batem com os do base em 20 itens de `dev_mcr_format`) e, se passar, a corrida longa nas mesmas GPUs: lr 1e-5, 1 época, lote 4 por GPU com 2 GPUs, sem acumulação, dados `v2`, pesos finais em bf16. O DEV do resultado é o job 18364 (node5, só depois do 18363). Em 2026-11-01 o 18363 seguia na fila.
+Ainda não rodou. Em 2026-10-29 nenhuma A100 estava disponível (seção 1). Os jobs 18291 (teste) e 18292 (corrida), enfileirados no node7, foram trocados em 2026-10-30 por uma alocação só (D27): `cluster/apuana/full_ft_gated.sbatch`, job 18363 no node7 (`short-complex`, 2 dias). Ele roda primeiro o teste (lr 0, 2 passos, 2 GPUs, confere que os pesos saem idênticos e que os escores batem com os do base em 20 itens de `dev_mcr_format`) e, se passar, a corrida longa nas mesmas GPUs: lr 1e-5, 1 época, lote 4 por GPU com 2 GPUs, sem acumulação, dados `v2`, pesos finais em bf16. O DEV do resultado é o job 18364 (node5, só depois do 18363). Em 2026-11-03 o 18363 foi movido para o node9 (D28) e segue na fila, esperando a segunda A100.
 
 | Medida | Valor |
 |---|---|
@@ -415,7 +417,7 @@ Os `manifest.json` das rodadas DEV e E1 têm `git_commit: null`; o commit abaixo
 | DEV `v3` | `lora_r16_lr1e-4_v3` | 18309 | RTX 3090 | `TODO: verificar` | `v2` | `9b82a2f2…516771` | concluída |
 | E1 base | base | 18288 | node5, RTX 3090 | `7a4d871` | MCR-Bench | pesos publicados | concluída |
 | E1 r16 | `lora_r16_lr1e-4` | 18308 | RTX 3090 | `TODO: verificar` | MCR-Bench | `7b535915…a1a783` | concluída |
-| FT2 (teste e corrida) | modelo inteiro | 18363 | node7, 2 A100 (pedido) | `TODO: verificar` | `v2` | `TODO: preencher após o FT2` | na fila desde 2026-10-30 |
+| FT2 (teste e corrida) | modelo inteiro | 18363 | node9, 2 A100 (pedido; era node7 até 2026-11-03, D28) | `TODO: verificar` | `v2` | `TODO: preencher após o FT2` | na fila desde 2026-10-30 |
 | DEV FT2 | modelo inteiro | 18364 | node5 | `TODO: verificar` | `v2` | `TODO: preencher após o FT2` | espera o 18363 |
 | E1 r64 e `v3` | os dois adaptadores | | | | MCR-Bench | | não rodou (opcional) |
 | R3 e R4 | LoRA rank 16, modelo inteiro | | | | MCR-Bench | | não rodou |
