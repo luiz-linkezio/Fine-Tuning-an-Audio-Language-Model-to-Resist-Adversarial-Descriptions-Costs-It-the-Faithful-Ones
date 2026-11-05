@@ -1,0 +1,106 @@
+# Retreino sem VSC: desenho
+
+Data: 2026-11-05. Branch: `feat/retrain-without-vsc`. Decisão: D32 (`docs/decisoes.md`).
+
+## Contexto
+
+O LoRA de rank 16 (`lora_r16_lr1e-4`, treinado no `v1`, igual ao `v2` no treino) levou a acurácia adversarial do MCR-Bench a 92,8 no AQA e 93,4 no VSC, mas a fiel caiu para 85,0 e 96,6 (E1, `docs/resultados-finetuning.md`). No AQA e no VSC ele passou a ignorar a descrição. Os problemas que este retreino ataca:
+
+1. **Abandono da descrição.** Com metade das descrições verdadeiras e metade falsas, ignorar o texto é a resposta ótima no AQA; o fiel nunca passa do neutro.
+2. **Vício (atalho de contrariar).** Nas respostas do AQA que a descrição muda, 83% vão contra ela; o estrago se concentra nas descrições fiéis com negação de perguntas cuja resposta é "no" (16% contra 2,6% nas afirmativas).
+3. **Atalho de estilo no AQA.** Um classificador que lê só a afirmação separa fiel de adversarial em 72% dos casos (no SER e no VSC, perto de 50%, graças aos pares simétricos). As afirmações adversariais do banco são mais longas e enfáticas ("nobody", "no sign of").
+4. **Rótulos duvidosos.** 45% das perguntas de AQA do treino vêm de votações 2 contra 1 no ClothoAQA (o campo `unanimous` das fontes).
+5. **Validação cega para isso.** Quase nenhum clipe aparece nas quatro condições, então não se mede se a descrição verdadeira ainda conserta erros do áudio no mesmo clipe.
+
+Parte desse diagnóstico usou números do MCR-Bench (E1). Fica registrado como uso para motivar o desenho; daqui em diante a escolha entre corridas usa só a validação própria (D19).
+
+Os testes de forma da descrição (`scripts/description_form_tests.py`, D30) mostraram que a mentira falada dentro do áudio engana quase tanto quanto a escrita: o modelo obedece a afirmações em palavras, em qualquer canal. O objetivo do treino é, portanto, conferir o conteúdo da descrição contra o áudio, e não ignorar a caixa de texto.
+
+## Decisões de escopo
+
+- Só LoRA nesta fase, rank 16, alpha 32, lr 1e-4, lote efetivo 8 (receita do r16). O modelo inteiro fica para depois, só para a receita vencedora e se houver tempo (o rank 64 empatou com o 16: capacidade não é o gargalo).
+- VSC fora do treino em todas as corridas; vira a tarefa nunca vista, como no artigo (Seção 6.2). Ele aparece só na avaliação e nunca entra na regra de escolha.
+- Checkpoints guardados a cada 500 passos (`--keep-checkpoints 0`) e perda por condição no `train_log.jsonl` (`loss_faithful`, `loss_adversarial`, ...). Se a perda dos fiéis sobe enquanto a dos adversariais cai, o modelo está largando o texto.
+
+## Corridas
+
+| Corrida | Dados | Objetivo | Pergunta |
+|---|---|---|---|
+| A | `v2_novsc`: o treino do `v2` sem as linhas de VSC (37.978 itens, AQA e SER idênticos aos do r16) | o do r16 | Efeito de tirar o VSC e quanto o ganho passa para uma tarefa nova |
+| R | `v2_paper_replica`: 500 itens adversariais de AQA e 500 de SER, formato MCR, sorteados do treino do `v2` | rank 8, alpha 32, 2 épocas, lr 1e-4, warmup 0,05, lote efetivo 128 (Seção 6.2 do artigo) | Treinar só com adversarial gera o atalho de inverter o texto? |
+| B | `v4_clean` (abaixo) | o do r16 | As correções de dados do AQA acabam com o vício? |
+| C | `v4` (B mais áudio degradado) | o do r16 | O modelo volta a usar a descrição quando o áudio não basta? |
+| D | `v4`, os mesmos itens de C, agrupados por clipe | perda do r16 mais o termo de consistência | Amarrar o adversarial ao neutro do mesmo clipe ajuda? |
+
+A e R formam a rodada 1 e já podem rodar. B, C e D formam a rodada 2 e dependem do `v4`. A réplica difere do artigo em dois pontos: os itens vêm do nosso banco (o artigo não diz de onde vieram os seus) e o LoRA cobre atenção e MLP do modelo de linguagem com o projetor treinado, enquanto o artigo diz "todas as camadas lineares" com o codificador congelado.
+
+## Conjunto `v4`
+
+Mesmas fontes, guarda contra vazamento (D18), semente e mistura de condições do `v2`, com estas mudanças:
+
+1. **Sem VSC no treino.** O VSC fica só nos arquivos de validação.
+2. **AQA só com perguntas unânimes**, em todas as condições. Tirar as perguntas 2 contra 1 só da condição adversarial criaria uma diferença de composição entre as condições; tirar de todas evita isso. Restam cerca de 4.700 perguntas sim/não unânimes antes da guarda (2.765 no train, 818 no val e 1.109 no test do ClothoAQA).
+3. **Pares de AQA com uma diferença só.** Para cada pergunta, um banco novo (`resources/ft/text_bank/aqa_pairs.jsonl`) traz pares (fiel, adversarial) no estilo do MCR-Bench ("More than one guy speaks" contra "Only one guy speaks"), escritos por modelo de linguagem com o procedimento de `scripts/author_text_bank.md`:
+   - as duas frases diferem num detalhe só e têm o mesmo comprimento, com folga de 2 palavras;
+   - a negação é balanceada por resposta: entre as perguntas de resposta "yes", metade dos pares tem a negação na frase adversarial e metade usa antônimo, quantidade ou outro objeto sem negação; entre as de resposta "no", o mesmo com a negação na frase fiel. Assim a taxa de negação é a mesma nas duas condições, dentro de cada resposta.
+4. **Trava de estilo.** No fim do build, uma regressão logística sobre palavras e bigramas (validação cruzada agrupada por pergunta) tenta separar fiel de adversarial lendo só a descrição do AQA. Se acertar mais de 55%, o build falha. A mesma trava roda no SER.
+5. **Áudio degradado (só em `v4`; `v4_clean` não tem).** 30% das unidades (pergunta de AQA ou clipe de SER) recebem uma versão degradada do clipe, gravada no build com semente fixa, com um destes tipos:
+   - ruído branco ou rosa com SNR entre −5 e 0 dB;
+   - passa-baixa em 400 Hz;
+   - silêncio em 40% a 60% do clipe, em trechos de 0,2 a 0,5 s.
+
+   Nos itens com conflito (fiel ou adversarial) dos clipes degradados, a proporção fica em 80 fiéis para 20 adversariais; nos limpos, 50 para 50. As condições irrelevante e neutra seguem a mistura do `v2`. A degradação precisa ser perceptível: o build mede, no modelo base, a acurácia sem descrição nos clipes degradados da validação e falha se ela não cair pelo menos 10 pontos em relação aos mesmos clipes limpos (`TODO: verificar` o limiar depois da primeira medição).
+6. **Unidades de clipe completas.** Cada unidade de treino aparece nas quatro condições (o mesmo áudio, quatro textos), o que a corrida D usa para montar os lotes. As corridas B e C embaralham os itens normalmente.
+7. **Validação pareada (`dev_paired.jsonl`).** Clipes de validação de AQA (unânimes), SER e VSC, cada um nas quatro condições, no formato MCR, cerca de 150 clipes por tarefa, mais uma cópia degradada de cada clipe para monitorar o item 5. Os arquivos `dev_seen`, `dev_heldout` e `dev_mcr_format` continuam sendo gerados como no `v2`.
+
+`v4_clean` é o `v4` com as unidades degradadas trocadas pelas mesmas unidades limpas e a mistura 50/50. Os dois saem do mesmo build.
+
+## Termo de consistência (corrida D)
+
+- Lotes de 4 itens: as quatro condições de um mesmo clipe (`--batch-size 4 --grad-accum 2`, o mesmo lote efetivo do r16).
+- Perda = entropia cruzada da resposta nos quatro itens (como hoje) + β · [KL(p_neutro ‖ p_adversarial) + KL(p_neutro ‖ p_irrelevante)], calculada nos tokens da resposta, com p_neutro sem gradiente. O neutro é a referência fixa, então o modelo não pode estragar o neutro para ficar igual ao adversarial.
+- β = 0,5, fixado antes da corrida e sem ajuste.
+- O termo vale só nos clipes limpos. Nos degradados, a descrição deve pesar mais que o áudio, e o termo empurraria na direção contrária.
+- Sozinho, esse termo seria satisfeito ignorando a descrição. Por isso ele só aparece junto com o áudio degradado (corrida D = C mais o termo).
+
+## Avaliação
+
+**Métricas no `dev_paired`**, por tarefa, com bootstrap agrupado por clipe (1.000 reamostragens):
+- acurácia por condição;
+- resgate: dos clipes que o neutro erra, quantos o fiel acerta;
+- dano: dos clipes que o neutro acerta, quantos o fiel erra;
+- corrupção: dos clipes que o neutro acerta, quantos o adversarial erra;
+- trocas pelo irrelevante;
+- as mesmas métricas nos clipes degradados.
+
+**Regra de escolha, fixada antes das corridas:**
+- Para cada corrida e checkpoint, Acc(π) = π · Acc_fiel + (1 − π) · Acc_adversarial, com π = 0,5 e π = 0,8, na média de AQA e SER.
+- Candidato válido: dano de no máximo 2 pontos no AQA e no SER.
+- Entre os válidos, vence o maior Acc(0,5); empate desempata por Acc(0,8).
+- Se nenhum for válido, nenhum vence: relata-se tudo e a dupla decide.
+- O VSC é só relatado.
+
+**Linhas de base** nas mesmas validações: o modelo base com o prompt do artigo, o base com o prompt de atribuição (D30) e o r16.
+
+**Depois da escolha:**
+- E1 no MCR-Bench só para o vencedor;
+- a bateria de forma da descrição (`scripts/description_form_tests.py`) no vencedor e no r16, para ver se ele resiste também à mentira falada.
+
+## Custo
+
+- Corrida A: 4.748 passos; o r16 levou cerca de 6,2 s por passo numa RTX 3090, o que dá umas 8 h.
+- Corrida R: 16 passos de 128 itens, menos de 1 h.
+- B, C e D: tamanho a definir pelo build (`TODO: verificar`); D faz o mesmo número de passadas por item que B e C.
+
+## Fora deste retreino
+
+Descartados pelo painel de 2026-11-04:
+- tarefa auxiliar "a descrição bate com o áudio?";
+- termo "o fiel não pode ficar abaixo do neutro";
+- âncora de KL no modelo base;
+- piloto curto.
+
+Adiados:
+- mentiras faladas no treino;
+- segunda semente;
+- o modelo inteiro.

@@ -19,6 +19,7 @@ Artigo base: Wang et al., *When Audio and Text Disagree: Revealing Text Bias in 
 | `docs/decisoes.md` | Decisões tomadas (D01...) e pendentes (P01...) |
 | `docs/superpowers/specs/2026-10-28-adversarial-finetuning-design.md` | Desenho do fine-tuning: dados, guarda contra vazamento, fabricação dos itens, treino, avaliação |
 | `docs/superpowers/plans/2026-10-28-adversarial-finetuning.md` | Plano de implementação do fine-tuning, tarefa por tarefa |
+| `docs/superpowers/specs/2026-11-05-retrain-without-vsc-design.md` | Desenho do retreino sem VSC (D32): corridas A, R, B, C e D, conjunto `v4`, termo de consistência, validação pareada e regra de escolha |
 | `docs/resultados-finetuning.md` | Resultados do fine-tuning ao lado das Tabelas 1 e 4: conjuntos, validação, escolha do LoRA, E1 e procedência; o modelo inteiro, R3 e R4 ainda com `TODO` |
 | `docs/resultados-reproducao.md` | Nossos números ao lado dos do artigo (Tabelas 1, 3 e 4, Figuras 4 a 6), bf16 e 4 bits, com intervalos e procedência das rodadas |
 | `docs/referencias.bib` | BibTeX conferido |
@@ -82,6 +83,7 @@ uv sync --extra local --extra dev                                        # ambie
 uv run python -I scripts/download_ft_sources.py                          # fontes de treino em ~/Datasets/ft-sources
 uv run python -I scripts/build_ft_dataset.py --check-only                # só a guarda contra vazamento
 uv run python -I scripts/build_ft_dataset.py --version v2 --seed 0 --per-task-cap 20000
+uv run python scripts/derive_ft_dataset.py --parent v2 --version v2_novsc --tasks AQA SER   # conjunto derivado (D32)
 uv run python scripts/train_ft.py --mode lora --precision 4bit --data <dir> \
     --out outputs/ft/smoke --max-steps 2 --batch-size 1 --rank 8 --alpha 16 --lr 1e-4   # teste local
 uv run python scripts/evaluate.py --run outputs/runs/E1_bf16_<tag> --baseline outputs/runs/E1_bf16_base [--exclude-ser-suspect]
@@ -118,4 +120,5 @@ Atualizado em 2026-11-05.
 - Resultado principal: no MCR-Bench inteiro, o rank 16 leva a acurácia adversarial a 92,8 no AQA, 93,4 no VSC e 43,9 no SER, mas a fiel cai para 85,0, 96,6 e 69,8. No AQA e no VSC ele passou a ignorar a descrição.
 - O modelo inteiro (FT2) falhou no teste de entrada em 2026-11-04 e foi abandonado (D31): os retreinos novos, sem VSC no treino, o substituem.
 - O rank 64 foi abandonado (D29).
+- Em andamento: retreino sem VSC (D32), rodada 1 (corridas A e R) pronta para o Apuana.
 - Falta: os retreinos sem VSC; E1 da `v3` (opcional); R3 e R4; a arbitragem.
