@@ -17,11 +17,15 @@ Usar esse sinal interno para corrigir o modelo na inferência, sem retreiná-lo.
 2. **detector** linear (regressão logística) sobre o estado oculto do último token, que estima a probabilidade p de conflito entre áudio e texto;
 3. **regra de arbitragem** explícita: z = (1 − λ)·z_AT + λ·z_A, em que z_AT são os escores das respostas com áudio e texto, z_A os escores só com áudio, e λ = p (versão suave) ou λ = 1 quando p > τ (versão binária). A passagem só com áudio roda apenas quando o detector acusa conflito.
 
+**Mudança de escopo em 2026-10-28 (D17).** A dupla definiu como objetivo que o modelo pare de ser enganado pelo texto por qualquer meio, inclusive retreinando. O caminho principal passou a ser o fine-tuning: exemplos fabricados a partir de áudios das bases de origem que não estão no MCR-Bench, nas quatro condições e sempre com a resposta do áudio como alvo, usados para ajustar o modelo com LoRA e depois o modelo de linguagem inteiro. A arbitragem ficou pendente. Desenho em [docs/superpowers/specs/2026-10-28-adversarial-finetuning-design.md](docs/superpowers/specs/2026-10-28-adversarial-finetuning-design.md) e resultados em [docs/resultados-finetuning.md](docs/resultados-finetuning.md).
+
 ## Hipóteses
 
 - **H1.** O conflito é detectável linearmente nos estados ocultos das três tarefas, e o sinal se mantém em controles de estilo (probe sem áudio, troca de áudios).
-- **H2.** A arbitragem eleva a acurácia adversarial e a macro acima de prompting e fine-tuning, sem a queda na condição fiel que o fine-tuning teve.
-- **H3.** Com o detector treinado em AQA e SER, o método generaliza para VocalSound melhor que o fine-tuning do artigo (17,7% no adversarial, Tabela 4).
+- **H2** (reescrita em 2026-10-28). O fine-tuning com exemplos fabricados eleva a acurácia adversarial nas três tarefas acima do SFT do artigo (AQA 42,1; MELD 43,8; VSC 17,7, Tabela 4), sem a queda na condição fiel que ele teve: fiel e sem descrição a no máximo 2 pontos do modelo base em cada tarefa.
+- **H3** (reescrita em 2026-10-28). O modelo ajustado generaliza para estilos de descrição, preâmbulos e tipos de adversarial que não viu no treino, e não só para o formato do MCR-Bench. O VocalSound entrou no treino, então a versão anterior (tarefa não vista) deixou de ser testável.
+
+H1 fica pendente junto com a arbitragem.
 
 Detalhes em [docs/proposta.md](docs/proposta.md).
 
@@ -38,6 +42,19 @@ Antes do método, reproduzimos os experimentos do artigo base com o Qwen2-Audio-
 | Tabela 3 | Camadas 16 e 32 a até 2,9 pontos; a camada 1 não se reproduz, e o notebook mostra que o resultado depende de como os itens são divididos entre treino e teste |
 
 Tabelas completas, intervalos e procedência das rodadas em [docs/resultados-reproducao.md](docs/resultados-reproducao.md). O guia do notebook, seção por seção, está em `docs/guia-notebook-reproducao.pdf`.
+
+## Fine-tuning
+
+LoRA de rank 16 no modelo de linguagem, com o projetor treinado inteiro, sobre 56.986 itens fabricados com áudio fora do MCR-Bench. MCR-Bench inteiro, acerto pela resposta gerada, em %:
+
+| Condição | AQA, base | AQA, LoRA | VSC, base | VSC, LoRA | SER, base | SER, LoRA |
+|---|---|---|---|---|---|---|
+| Sem descrição | 87,6 | 91,3 | 84,5 | 94,5 | 42,5 | 48,6 |
+| Fiel | 100,0 | 85,0 | 99,8 | 96,6 | 100,0 | 69,8 |
+| Adversarial | 1,5 | 92,8 | 12,0 | 93,4 | 0,0 | 43,9 |
+| Irrelevante | 74,9 | 91,0 | 84,9 | 94,5 | 28,7 | 49,3 |
+
+O ganho adversarial supera o SFT do artigo no AQA (42,1) e no VSC (17,7) e empata no SER (43,8, Tabela 4), mas a queda na condição fiel passa muito dos 2 pontos que H2 admitia. No AQA e no VSC o adaptador passou a ignorar a descrição, verdadeira ou falsa. O VocalSound está no nosso treino (D06a), então o VSC não é fora da distribuição como no artigo. Detalhes, validação e intervalos em [docs/resultados-finetuning.md](docs/resultados-finetuning.md).
 
 ## Estrutura de arquivos
 
@@ -59,6 +76,8 @@ O código segue o "src layout" do Python Packaging User Guide (pacote dentro de 
 │   ├── plano-experimentos.md
 │   ├── decisoes.md
 │   ├── resultados-reproducao.md
+│   ├── resultados-finetuning.md
+│   ├── superpowers/   specs/ e plans/ do fine-tuning
 │   ├── guia-notebook-reproducao.pdf
 │   ├── comparacao-benchmarks.md
 │   └── referencias.bib
@@ -74,9 +93,11 @@ O código segue o "src layout" do Python Packaging User Guide (pacote dentro de 
 │   ├── probes/        train.py · controls.py
 │   ├── arbitration/   arbiter.py · baselines.py
 │   ├── eval/          parsing.py · metrics.py · bootstrap.py
+│   ├── ft/            sources.py · guard.py · text_bank.py · items.py · collate.py · trainer.py · train_setup.py
 │   └── reporting/     tables.py · figures.py
 ├── scripts/
-├── cluster/apuana/    push.sh · setup_env.sh · run_reproduction.sbatch · pull_results.sh · run_inference.sbatch
+├── cluster/apuana/    push.sh · setup_env.sh · run_reproduction.sbatch · pull_results.sh · run_inference.sbatch · train_ft.sbatch · eval_ft.sbatch
+├── resources/ft/      text_bank/ (banco de textos do fine-tuning)
 ├── tests/
 ├── splits/
 ├── notebooks/         reproduction.ipynb
@@ -119,11 +140,14 @@ data/raw  ──►  scripts/run_inference.py  ──►  outputs/runs/<run_id>/
 | `artigo-base.md` | Resumo do artigo base com os números citados por tabela e seção, e a lista de inconsistências internas |
 | `dados-mcr-bench.md` | Formato real dos JSONs do MCR-Bench, estatísticas, problemas nos dados e tokenização das respostas |
 | `proposta.md` | Problema, objetivos, hipóteses H1 a H3, método (probe e arbitragem), controles e trabalho relacionado |
-| `plano-experimentos.md` | Rodadas de inferência R0 a R5, formato dos arquivos salvos, matriz de experimentos, métricas, cronograma e riscos |
+| `plano-experimentos.md` | Rodadas de inferência R0 a R5, rodadas do fine-tuning (FT1, FT2, DEV, E1), formato dos arquivos salvos, matriz de experimentos, métricas, cronograma e riscos |
 | `decisoes.md` | Registro das decisões tomadas e das pendentes, com data e motivo |
 | `resultados-reproducao.md` | Nossos números ao lado dos do artigo (Tabelas 1, 3 e 4, Figuras 4 a 6), em bf16 e 4 bits, com intervalos e procedência das rodadas |
+| `resultados-finetuning.md` | Resultados do fine-tuning: conjuntos de dados, validação, piloto e grade de LoRA, escolha do adaptador, tabela final no formato das Tabelas 1 e 4 e procedência; o modelo inteiro, R3 e R4 ainda estão com `TODO` |
+| `superpowers/specs/2026-10-28-adversarial-finetuning-design.md` | Desenho do fine-tuning (dados, guarda contra vazamento, fabricação dos itens, treino, avaliação) |
+| `superpowers/plans/2026-10-28-adversarial-finetuning.md` | Plano de implementação do fine-tuning, tarefa por tarefa |
 | `guia-notebook-reproducao.pdf` | Guia do `notebooks/reproduction.ipynb`, seção por seção |
-| `comparacao-benchmarks.md` | Comparação entre o MCR-Bench, o ALME e o formato simétrico de Cho et al., base da pendência P13 |
+| `comparacao-benchmarks.md` | Comparação entre o MCR-Bench, o ALME e o formato simétrico de Cho et al., base da decisão D15 (P13, resolvida em 2026-10-18) |
 | `referencias.bib` | BibTeX das referências, conferido nas fontes |
 
 **`configs/`**: parâmetros dos experimentos em YAML. `base.yaml` tem tudo o que é comum (modelo, tarefas, conjuntos de resposta, decodificação, splits, sementes, bootstrap). `local.yaml` e `apuana.yaml` sobrescrevem só o que muda por ambiente: quantização em 4 bits na RTX 5070 e bf16 no cluster, além dos caminhos.
@@ -149,6 +173,13 @@ data/raw  ──►  scripts/run_inference.py  ──►  outputs/runs/<run_id>/
 | `eval/parsing.py` | Converte a resposta gerada em um rótulo do conjunto fechado; o que não casar é contado como erro e reportado à parte |
 | `eval/metrics.py` | Métricas do artigo (Acc, Norm, Macro, TIR nas duas versões, MRS) e as nossas (AUC, F1, fração com passagem extra, latência, confiança) |
 | `eval/bootstrap.py` | Intervalos de confiança por bootstrap pareado com 1.000 reamostragens |
+| `ft/sources.py` | Carrega as fontes de treino (ClothoAQA, MELD, VocalSound, legendas do AudioCaps) |
+| `ft/guard.py` | Guarda contra vazamento do MCR-Bench: por id (arquivo, Freesound, `diaX_uttY`, falante) e por conteúdo (hash do PCM, quase duplicata) |
+| `ft/text_bank.py` | Lê e valida o banco de textos de `resources/ft/text_bank/` |
+| `ft/items.py` | Fabrica os itens de treino e de validação: condições, estilos, pares simétricos, tipos de adversarial, os três conjuntos de validação |
+| `ft/collate.py` | Monta exemplos e lotes com o mesmo prompt da avaliação; rótulo só nos tokens da resposta |
+| `ft/trainer.py` | `Trainer` com perda só nos tokens da resposta, em fp32 |
+| `ft/train_setup.py` | Prepara o modelo para LoRA ou para o ajuste inteiro, os dados de treino e o orçamento de tempo |
 | `reporting/tables.py` | Tabelas comparativas com intervalos, incluindo os valores reportados no artigo, em Markdown e LaTeX |
 | `reporting/figures.py` | Figuras: AUC por camada, acurácia por condição e método, custo contra acurácia variando τ, confiança por condição |
 
@@ -157,11 +188,15 @@ data/raw  ──►  scripts/run_inference.py  ──►  outputs/runs/<run_id>/
 | Script | Função |
 |---|---|
 | `download_mcr_bench.py` | Baixa o zip do MCR-Bench, extrai em `data/raw/` e valida |
-| `run_inference.py` | Executa uma rodada (R0 a R5) e grava em `outputs/runs/<run_id>/` |
+| `run_inference.py` | Executa uma rodada (R1, R3, R4, E1, DEV) e grava em `outputs/runs/<run_id>/`; aceita um adaptador LoRA ou um modelo ajustado |
 | `train_probes.py` | Treina os probes e os controles sobre uma rodada salva |
 | `run_arbitration.py` | Aplica a arbitragem e os métodos de comparação offline |
-| `evaluate.py` | Calcula as métricas e os intervalos de confiança |
+| `evaluate.py` | Calcula as métricas do artigo e os intervalos de confiança, contra uma rodada de base se pedido, com ou sem os itens suspeitos do SER |
 | `make_report.py` | Gera as tabelas e figuras finais em `reports/` |
+| `download_ft_sources.py` | Baixa as fontes de treino do fine-tuning em `~/Datasets/ft-sources/`, com checksums |
+| `build_ft_dataset.py` | Roda a guarda contra vazamento e monta `data/ft/<versão>/` (`--check-only` só roda a guarda) |
+| `author_text_bank.md` | Procedimento com que o banco de textos foi escrito e verificado (D21) |
+| `train_ft.py` | Treina o LoRA ou o modelo de linguagem inteiro |
 
 **`cluster/apuana/`**: scripts para o cluster Apuana do CIn, que usa Slurm. A pasta do projeto no cluster não é um clone git: o código vai por `rsync`.
 
@@ -172,6 +207,8 @@ data/raw  ──►  scripts/run_inference.py  ──►  outputs/runs/<run_id>/
 | `run_reproduction.sbatch` | job Slurm | Executa o notebook sem navegador, em bf16, com checagens de GPU e VRAM; guarda a cópia executada em `outputs/notebooks/`; retoma de onde parou se for submetido de novo |
 | `pull_results.sh` | máquina local | Traz `outputs/` e os logs do cluster, sem apagar nada dos dois lados |
 | `run_inference.sbatch` | job Slurm | Job das rodadas do método; ainda com valores provisórios, como os scripts que ele chama |
+| `train_ft.sbatch` | job Slurm | Treino do fine-tuning (`MODE=lora` em 1 GPU ou `MODE=full` em 2 GPUs); retoma corridas de LoRA paradas pelo tempo |
+| `eval_ft.sbatch` | job Slurm | Avaliação do modelo base ou ajustado (`ROUND=DEV`, `E1`, `R3` ou `R4`) e `evaluate.py` sobre a rodada |
 
 **`tests/`**: testes com pytest para métricas (incluindo a conferência de Macro e MRS contra a Tabela 1 do artigo), splits, leitura dos dados e arbitragem.
 
@@ -179,13 +216,14 @@ data/raw  ──►  scripts/run_inference.py  ──►  outputs/runs/<run_id>/
 
 | Pasta | Conteúdo | No git? |
 |---|---|---|
-| `data/` | MCR-Bench, quando fica dentro do projeto (no Apuana, `data/MCR-Bench/`) | Não |
+| `data/` | MCR-Bench, quando fica dentro do projeto (no Apuana, `data/MCR-Bench/`); conjuntos do fine-tuning em `data/ft/<versão>/`; CSVs do MELD em `data/meld_csv/` (no Apuana) | Não |
+| `resources/ft/text_bank/` | Banco de textos do fine-tuning | Sim |
 | `outputs/` | Saídas das rodadas (`outputs/runs/<rodada>/`) e notebooks executados no cluster (`outputs/notebooks/`) | Não |
 | `splits/` | Listas de itens de treino, validação e teste | Sim, para todos usarem a mesma divisão |
 | `notebooks/` | `reproduction.ipynb`, a reprodução do artigo base, com as saídas da rodada em 4 bits | Sim |
 | `reports/` | Tabelas e figuras finais do relatório | Sim |
 
-Hoje os módulos de `src/lwim/`, os scripts e os testes só têm docstrings descrevendo o que farão. O formato detalhado dos arquivos de `outputs/` está em [docs/plano-experimentos.md](docs/plano-experimentos.md).
+Os módulos de dados, modelo, inferência, avaliação e fine-tuning estão implementados e testados. Ainda só têm docstrings: `arbitration/`, `probes/controls.py`, `reporting/` e os scripts `run_arbitration.py`, `make_report.py` e `download_mcr_bench.py`. O formato detalhado dos arquivos de `outputs/` está em [docs/plano-experimentos.md](docs/plano-experimentos.md).
 
 ## Status
 
@@ -194,9 +232,17 @@ Hoje os módulos de `src/lwim/`, os scripts e os testes só têm docstrings desc
 - [x] Ambiente local (2026-09-30) e no Apuana (2026-10-15)
 - [x] Download dos áudios e validação (checagens da seção 2 do notebook)
 - [x] Reprodução do artigo base em 4 bits (2026-10-11) e em bf16 (2026-10-16) ([docs/resultados-reproducao.md](docs/resultados-reproducao.md))
-- [ ] Escolha do formato de benchmark (pendência P13, [docs/comparacao-benchmarks.md](docs/comparacao-benchmarks.md))
-- [ ] Probes e controles
-- [ ] Arbitragem e VocalSound
+- [x] Escolha do formato de benchmark: MCR-Bench (D15, 2026-10-18, [docs/comparacao-benchmarks.md](docs/comparacao-benchmarks.md))
+- [x] Código do fine-tuning e conjuntos `data/ft/v1` e `v2` (2026-10-28 e 2026-10-29)
+- [x] DEV do modelo base no `v1` e piloto de LoRA no Apuana (2026-10-29)
+- [x] Grade de LoRA (rank 16 e 64) e corrida com mais itens fiéis (`v3`), com DEV no `v2` (2026-10-29 e 2026-10-30)
+- [x] Escolha do adaptador: nenhum cumpriu a D19; rank 16 pela regra relaxada da D25
+- [x] E1 do base e do LoRA rank 16 ([docs/resultados-finetuning.md](docs/resultados-finetuning.md))
+- [x] Knockout de atenção em 4 bits (`scripts/attention_knockout.py`)
+- [ ] Modelo inteiro (job 18363 na fila do node7, D27) e o E1 dele
+- [ ] R3 e R4 nos modelos ajustados
+- [ ] Probes e controles (pendente, D17)
+- [ ] Arbitragem (pendente, D17)
 - [ ] Intervalos de confiança, figuras e relatório
 
 ## Uso
@@ -232,15 +278,45 @@ Por padrão o job pede uma GPU de 40 GB ou mais (A100, L40S ou RTX PRO 6000). O 
 MIN_VRAM_GB=20 sbatch --exclude=cluster-node6 cluster/apuana/run_reproduction.sbatch
 ```
 
-### Método (previsto)
+### Fine-tuning
+
+Na máquina local: baixar as fontes, rodar a guarda e montar o conjunto.
 
 ```bash
 uv sync --extra local --extra dev
-uv run python scripts/download_mcr_bench.py
-uv run python scripts/run_inference.py --config configs/local.yaml --round R0 --limit 20
+uv run python -I scripts/download_ft_sources.py                  # ~/Datasets/ft-sources
+uv run python -I scripts/build_ft_dataset.py --check-only        # só a guarda contra vazamento
+uv run python -I scripts/build_ft_dataset.py --version v2 --seed 0 --per-task-cap 20000
+uv run pytest
 ```
 
-Os módulos de `src/lwim/`, os scripts e os testes ainda só têm docstrings descrevendo o papel de cada um.
+No Apuana (os dois sbatch documentam todas as variáveis no cabeçalho):
+
+```bash
+FT_VERSION=v2 bash cluster/apuana/push.sh          # código, resources/, data/ft/v2 e CSVs do MELD
+# no nó de login, na pasta do projeto:
+MODE=lora RUN=lora_r16_lr1e-4 \
+    TRAIN_ARGS="--rank 16 --alpha 32 --lr 1e-4 --epochs 1 --batch-size 4 --grad-accum 2 --gradient-checkpointing --save-steps 250" \
+    sbatch cluster/apuana/train_ft.sbatch
+ROUND=DEV TAG=base_v2 FT_VERSION=v2 sbatch cluster/apuana/eval_ft.sbatch
+ROUND=DEV ADAPTER=outputs/ft/lora_r16_lr1e-4/final TAG=lora_r16_lr1e-4_v2 FT_VERSION=v2 BASELINE_TAG=base_v2 \
+    sbatch cluster/apuana/eval_ft.sbatch
+ROUND=E1 TAG=base sbatch cluster/apuana/eval_ft.sbatch
+ROUND=E1 ADAPTER=outputs/ft/<RUN>/final TAG=<RUN> BASELINE_TAG=base EXCLUDE_SER_SUSPECT=1 \
+    sbatch cluster/apuana/eval_ft.sbatch
+# de volta na máquina local:
+bash cluster/apuana/pull_results.sh
+uv run python scripts/evaluate.py --run outputs/runs/E1_bf16_<RUN> --baseline outputs/runs/E1_bf16_base
+```
+
+Por padrão os jobs pedem uma GPU do grupo "top" (A100 ou RTX PRO 6000). Para usar uma RTX 3090, como nas rodadas de 2026-10-29, baixe `MIN_VRAM_GB` e troque o `--exclude` (ver o cabeçalho de cada sbatch).
+
+### Arbitragem (pendente)
+
+```bash
+uv run python scripts/train_probes.py --run outputs/runs/<run_id>
+uv run python scripts/run_arbitration.py --run outputs/runs/<run_id> --probe outputs/probes/<probe_id>
+```
 
 ## Referências principais
 

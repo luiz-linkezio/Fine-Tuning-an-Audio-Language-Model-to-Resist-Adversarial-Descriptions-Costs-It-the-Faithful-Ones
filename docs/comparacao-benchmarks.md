@@ -1,6 +1,6 @@
 # Comparação dos benchmarks de conflito áudio-texto
 
-Cada um dos três artigos em `data/papers/` propõe um formato de benchmark para medir o viés de texto em modelos de áudio e linguagem. Esta página compara os três do ponto de vista do nosso projeto, para decidir qual usar (decisão pendente P13 em [decisoes.md](decisoes.md)).
+Cada um dos três artigos em `data/papers/` propõe um formato de benchmark para medir o viés de texto em modelos de áudio e linguagem. Esta página compara os três do ponto de vista do nosso projeto, para decidir qual usar (P13, resolvida em 2026-10-18 pela D15 em [decisoes.md](decisoes.md): o método usa o MCR-Bench).
 
 Feita em 2026-10-14 a partir dos PDFs e de uma inspeção do repositório do ALME (`github.com/jb1999/alme-benchmark`, commit `3a6492d`, de 2026-03-23). Os números dos artigos vêm com a tabela ou seção de origem. "Contagem nossa" marca o que medimos nos dados.
 

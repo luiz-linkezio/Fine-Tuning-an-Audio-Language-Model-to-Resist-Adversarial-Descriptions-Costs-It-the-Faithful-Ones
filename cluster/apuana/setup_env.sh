@@ -39,9 +39,9 @@ uv sync --frozen
 uv pip install --python .venv/bin/python nbconvert ipykernel
 
 .venv/bin/python - <<'PY'
-import sys, torch, transformers
+import sys, peft, torch, transformers
 print(f"python {sys.version.split()[0]} | torch {torch.__version__} (CUDA {torch.version.cuda}) "
-      f"| transformers {transformers.__version__}")
+      f"| transformers {transformers.__version__} | peft {peft.__version__}")
 # get_arch_list() is empty without a visible GPU (always the case on the login
 # node), so read the compiled arch flags directly.
 archs = torch._C._cuda_getArchFlags() if torch.version.cuda else ""
@@ -52,3 +52,4 @@ PY
 
 mkdir -p cluster/apuana/logs outputs
 echo "environment ready. Submit with: sbatch cluster/apuana/run_reproduction.sbatch"
+echo "fine-tuning: cluster/apuana/train_ft.sbatch and eval_ft.sbatch (usage in their headers)"

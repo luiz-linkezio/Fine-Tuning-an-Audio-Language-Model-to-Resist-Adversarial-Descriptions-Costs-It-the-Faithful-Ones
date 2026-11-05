@@ -1,0 +1,72 @@
+"""Training examples and batches.
+
+The prompt of a training example is built by `build_inputs`, the same function the evaluation
+uses: the processor's chat template, the audio before the text, the keyword `audio`, and the
+waveform cut at 30 s by `load_audio`. The answer follows as the tokens of its spelling in
+ANSWERS (tokenized with `add_special_tokens=False`, no leading space, as the candidate scoring
+does) and the end-of-turn token. Only those tokens carry labels; everything else gets -100.
+
+Labels repeat the input ids at the labelled positions; the shift (position t predicts token
+t + 1) happens in the loss.
+"""
+
+import torch
+
+from lwim.data.mcr_bench import load_audio
+from lwim.model.prompts import build_inputs
+
+END_OF_TURN_ID = 151645  # <|im_end|>
+PAD_ID = 151643  # <|endoftext|>, the tokenizer's pad token; never the end-of-turn token
+IGNORE_INDEX = -100
+
+
+def encode_example(processor, text, audio_path, answer):
+    """One training example as tensors without a batch dimension.
+
+    Returns `input_ids`, `attention_mask` and `labels` of shape [T], `input_features` of shape
+    [n_mel_bins, n_frames] and `feature_attention_mask` of shape [n_frames].
+    """
+    _, inputs, _ = build_inputs(processor, text, load_audio(audio_path))
+    prompt_ids = inputs["input_ids"][0]
+    answer_ids = processor.tokenizer(answer, add_special_tokens=False)["input_ids"]
+    if not answer_ids:
+        raise ValueError(f"empty answer: {answer!r}")
+    if END_OF_TURN_ID in answer_ids or PAD_ID in answer_ids:
+        raise ValueError(f"the answer {answer!r} contains a special token")
+    target = torch.tensor(answer_ids + [END_OF_TURN_ID], dtype=prompt_ids.dtype)
+    ignored = torch.full_like(prompt_ids, IGNORE_INDEX)
+    return {
+        "input_ids": torch.cat([prompt_ids, target]),
+        "attention_mask": torch.cat([inputs["attention_mask"][0], torch.ones_like(target)]),
+        "input_features": inputs["input_features"][0],
+        "feature_attention_mask": inputs["feature_attention_mask"][0],
+        "labels": torch.cat([ignored, target]),
+    }
+
+
+class AudioCollator:
+    """Stacks examples of `encode_example` into a batch, padding the token sequences on the right.
+
+    `input_ids` are padded with PAD_ID, `labels` with -100 and `attention_mask` with 0. The audio
+    features all have the processor's fixed 30 s length and are stacked as they are.
+    """
+
+    def __init__(self, processor):
+        if processor.tokenizer.pad_token_id != PAD_ID:
+            raise ValueError(
+                f"tokenizer pad id is {processor.tokenizer.pad_token_id}, expected {PAD_ID}"
+            )
+        self.processor = processor
+
+    def __call__(self, examples):
+        width = max(example["input_ids"].shape[0] for example in examples)
+        padding = {"input_ids": PAD_ID, "labels": IGNORE_INDEX, "attention_mask": 0}
+        batch = {}
+        for key, value in padding.items():
+            rows = torch.full((len(examples), width), value, dtype=examples[0][key].dtype)
+            for row, example in enumerate(examples):
+                rows[row, : example[key].shape[0]] = example[key]
+            batch[key] = rows
+        for key in ("input_features", "feature_attention_mask"):
+            batch[key] = torch.stack([example[key] for example in examples])
+        return batch

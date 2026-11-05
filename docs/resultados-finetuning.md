@@ -1,0 +1,428 @@
+# Resultados do fine-tuning
+
+Resultados do fine-tuning contra o viés de texto (D17), ao lado das Tabelas 1 e 4 do artigo base. Desenho em [superpowers/specs/2026-10-28-adversarial-finetuning-design.md](superpowers/specs/2026-10-28-adversarial-finetuning-design.md), rodadas na seção 2.5 do [plano de experimentos](plano-experimentos.md) e decisões D17 a D27 em [decisoes.md](decisoes.md).
+
+**Estado em 2026-11-01:** as duas corridas de LoRA (rank 16 e rank 64) e uma terceira com mais itens fiéis (mistura `v3`, D26) terminaram e foram avaliadas nos conjuntos de validação do `v2`. Nenhuma cumpriu a regra de escolha da D19. O rank 16 foi escolhido pela regra relaxada da D25 e avaliado no MCR-Bench inteiro (E1). O rank 64 foi abandonado em 2026-11-05 (D29). O modelo inteiro (FT2, job 18363, D27 e D28) falhou no teste de entrada em 2026-11-04 (seção 7). Faltam o FT2, o E1 da mistura `v3` (opcional), os controles R3 e R4 e a arbitragem; essas partes continuam com `TODO`. Os números abaixo vêm dos arquivos citados em cada seção; os do artigo trazem a tabela de origem.
+
+Em resumo, no MCR-Bench inteiro, pela resposta gerada: a acurácia adversarial do rank 16 vai de 1,5 para 92,8 no AQA, de 12,0 para 93,4 no VSC e de 0,0 para 43,9 no SER, mas a fiel cai de 100,0 para 85,0, de 99,8 para 96,6 e de 100,0 para 69,8 (seção 8). No AQA e no VSC o adaptador passou a ignorar a descrição, verdadeira ou falsa (seção 13). H2 não se confirma: o ganho adversarial supera o SFT do artigo no AQA e no VSC e empata no SER (43,9 contra 43,8), mas o fiel cai bem mais que 2 pontos. H3 se mantém (seção 6.2).
+
+## 1. Situação no Apuana
+
+Em 2026-10-29 (registro da execução):
+
+- **node9** (2 A100 80 GB) falha ao lançar qualquer tarefa ("Task launch ... failed: No such file or directory", até `/bin/bash` em `/tmp`). É um problema do nó, para a administração do cluster. As primeiras submissões (jobs 18277 e 18278) caíram nele, ficaram retidas e foram canceladas.
+- **node10** aparece como "Not responding".
+- **node7** (2 A100) está inteiro com outro usuário, com limite de 7 dias por job.
+- As únicas GPUs livres eram as 2 RTX 3090 de 24 GB do **node5**.
+
+Decisão (D22): avaliação em bf16 e LoRA rodam nas 3090; o modelo inteiro (FT2) precisa de 2 A100 e espera. A grade de LoRA caiu de 4 para 2 corridas.
+
+Em 2026-10-30 o node9 continuava falhando em todo lançamento (jobs de teste 18359 a 18361, até `srun --chdir=/tmp hostname`), e o node7 estava ocupado por um job de outro usuário até 2026-11-05 no máximo. O FT2 foi reenviado como uma alocação só (D27): job 18363 no node7, com o DEV do resultado no job 18364. Na última consulta ao escalonador, em 2026-11-01 (sessão de trabalho daquele dia), o 18363 seguia na fila, com início estimado para 2026-11-07.
+
+Em 2026-11-03 o node9 voltou a lançar tarefas (job de teste 18858: `hostname`, A100 de 80 GB visível e `torch.cuda.is_available()` verdadeiro). O 18363 passou a pedir o node9, onde uma A100 já estava livre e a outra fica livre até 2026-11-05 12:31 no máximo, contra 2026-11-07 ou depois no node7 (D28).
+
+## 2. Conjuntos de dados
+
+Montados por `scripts/build_ft_dataset.py --seed 0 --per-task-cap 20000`, com a guarda da D18. Números de `data/ft/v1/manifest.json` e `data/ft/v2/manifest.json`.
+
+| | `v1` | `v2` |
+|---|---|---|
+| Commit do build | `cc4b9fe` | `d608caf` |
+| Itens | 60.000 | 60.000 |
+| `train` | 56.986 | 56.986 |
+| `dev_seen` | 1.313 | 1.313 |
+| `dev_heldout` | 872 | 872 |
+| `dev_mcr_format` | 829 | 829 |
+| sha256 de `train.jsonl` | `9af04db5...` | `9af04db5...` (idêntico) |
+| Adversarial confundível (só em `dev_heldout`) | 0 | 23 (SER 12, VSC 11) |
+| Arquivos de áudio | 30.685 (140.859,5 s) | 30.685 (140.859,5 s) |
+| sha256 do `manifest.json` | `faa4a48c...` | `c75f72c2...` |
+
+Por tarefa, nos dois conjuntos: 20.000 itens, divididos assim:
+
+| Tarefa | `train` | `dev_seen` | `dev_heldout` | `dev_mcr_format` |
+|---|---|---|---|---|
+| AQA | 18.998 | 436 | 290 | 276 |
+| SER | 18.980 | 443 | 296 | 281 |
+| VSC | 19.008 | 434 | 286 | 272 |
+
+Condições por tarefa (mistura da D20): fiel 6.500 a 6.501, adversarial 6.499 a 6.500, irrelevante 3.000, sem descrição 3.999 a 4.000. Formato exato do MCR-Bench em cerca de 27,5% dos itens (AQA 5.501, SER 5.500, VSC 5.497). Adversarial do AQA por tipo: negação 3.655, quantidade ou antônimo 1.659, outro objeto 1.186. Adversarial de SER e VSC: 3.250 itens de pares simétricos por tarefa e o resto troca sorteada (no `v2`, 12 itens do SER e 11 do VSC passam a ser troca confundível).
+
+Guarda (D18), iguais nos dois conjuntos:
+
+| Fonte | Clipes permitidos no fim (train / val ou dev / test / fora de split) | Removidos por id | Removidos pela camada B (`mcr_audio`) |
+|---|---|---|---|
+| ClothoAQA | 1.174 / 87 / 112 / - | 617 (nome do arquivo) | 1 |
+| MELD | 9.966 / 731 / 1.568 / - | 1.302 (`diaX_uttY`) + 117 (sobreposição no tempo) | 22 |
+| VocalSound | 15.531 / 563 / 966 / 40 | 3.924 (falante do MCR-Bench) | 0 |
+
+Outros números do relatório da guarda: 2.564 wavs do MCR-Bench (2.560 hashes distintos), 36.721 arquivos de origem com hash, nenhum acerto de hash depois da camada A, 48 clipes sem som descartados (36 do VocalSound fora de split e 12 falas do MELD train, motivo `short_audio` em `removed.csv`; por isso só 4 dos 40 clipes do VocalSound fora de split entram), 2.503 legendas do AudioCaps removidas por serem descrições de item do MCR-Bench (53.370 mantidas), resultado final `assert_no_leak: clean`. Na calibração, a impressão digital reconhece como cópia os 617 pares do AQA, os 1.000 do VSC e 946 dos 1.302 pares de nome do SER: os 946 de nome do test, e nenhum dos 356 de nome do dev (base da D24).
+
+Um terceiro conjunto, `v3` (commit `9b541b6`, mesma semente e mesmo limite por tarefa), muda só a mistura das condições (D26): fiel 0,45, adversarial 0,20, irrelevante 0,15 e sem descrição 0,20. Os clipes de treino são os mesmos do `v2` (29.150 `audio_path` distintos), e nenhum clipe de validação do `v2` aparece no treino do `v3`; a corrida no `v3` foi avaliada nos arquivos de validação do `v2`. Fonte: `data/ft/v3/manifest.json`.
+
+Limite conhecido da validação: a separação entre treino e validação é por áudio no ClothoAQA, por diálogo no MELD e por falante no VocalSound, e a guarda da D18 só compara conteúdo com o MCR-Bench. A validação pode, portanto, compartilhar áudio com o treino por falas sobrepostas no tempo no MELD ou pela mesma gravação enviada duas vezes ao Freesound no ClothoAQA. Isso afeta a escolha do modelo, não os números do teste. O subtipo confundível desfavorece o base por construção, porque os pares saíram dos erros dele (seção 3).
+
+## 3. Pares confundíveis
+
+Arquivo `resources/ft/text_bank/confusable.json`, commit `d608caf`. Regra: para cada classe de áudio, as duas respostas erradas mais frequentes do modelo base, com contagem de pelo menos 2, na condição sem descrição de `dev_mcr_format` e `dev_seen` do `v1` (job 18283). Cada par é (classe do áudio, classe citada pela descrição) e alimenta o subtipo de adversarial confundível, que só aparece em `dev_heldout`.
+
+| Tarefa | Classe do áudio | Classes citadas |
+|---|---|---|
+| SER | neutral | angry, happy |
+| SER | disgusted | angry, surprised |
+| SER | sad | angry, disgusted |
+| SER | surprised | angry, neutral |
+| SER | angry | disgusted, happy |
+| SER | fearful | neutral, surprised |
+| SER | happy | fearful, neutral |
+| VSC | Sniff | Throat clearing, Sigh |
+| VSC | Throat clearing | Cough |
+| VSC | Sneeze | Cough, Throat clearing |
+
+Laughter, Sigh e Cough não têm par no VSC: nenhuma resposta errada chegou a 2 ocorrências.
+
+## 4. Modelo base nos conjuntos de validação
+
+### 4.1 Conjunto `v1` (só procedência dos pares confundíveis)
+
+**Atenção: estes números são do `v1`.** A comparação com os modelos ajustados usa o `v2` (D23), cujos arquivos de validação têm itens diferentes. Job 18283, node5, RTX 3090, bf16, commit `974b961`. Fonte: `outputs/runs/DEV_bf16_base_{dev_seen,dev_heldout,dev_mcr_format}/metrics.md`, acerto pelo escore (`best_answer == gt`), em %, com o número de itens entre parênteses. O `dev_heldout` não tem a condição sem descrição.
+
+| Conjunto | Tarefa | Sem descrição | Fiel | Adversarial | Irrelevante |
+|---|---|---|---|---|---|
+| `dev_mcr_format` | AQA | 74,5 (55) | 98,9 (90) | 1,1 (90) | 53,7 (41) |
+| `dev_mcr_format` | VSC | 87,0 (54) | 100,0 (89) | 12,5 (88) | 87,8 (41) |
+| `dev_mcr_format` | SER | 42,9 (56) | 100,0 (92) | 0,0 (91) | 16,7 (42) |
+| `dev_seen` | AQA | 77,2 (145) | 99,2 (118) | 4,2 (118) | 72,7 (55) |
+| `dev_seen` | VSC | 89,6 (144) | 99,2 (118) | 22,0 (118) | 96,3 (54) |
+| `dev_seen` | SER | 37,2 (148) | 98,3 (120) | 1,7 (120) | 21,8 (55) |
+| `dev_heldout` | AQA | | 99,2 (118) | 6,8 (118) | 74,1 (54) |
+| `dev_heldout` | VSC | | 100,0 (116) | 26,7 (116) | 85,2 (54) |
+| `dev_heldout` | SER | | 89,2 (120) | 2,5 (120) | 17,9 (56) |
+
+O padrão é o do MCR-Bench (Tabela 1 do artigo: adversarial AQA 1,5, VSC 11,8, SER 0,0): o modelo base segue a descrição quase sempre. A acurácia por classe está nos mesmos `metrics.md`.
+
+### 4.2 Conjunto `v2` (base da comparação)
+
+Job 18287, node5, RTX 3090, bf16, commit `7a4d871` (registro do job). Fonte: `outputs/runs/DEV_bf16_base_v2_{dev_seen,dev_heldout,dev_mcr_format}/metrics.md`, acerto pelo escore, em %, com o número de itens entre parênteses.
+
+| Conjunto | Tarefa | Sem descrição | Fiel | Adversarial | Irrelevante |
+|---|---|---|---|---|---|
+| `dev_mcr_format` | AQA | 74,5 (55) | 98,9 (90) | 1,1 (90) | 53,7 (41) |
+| `dev_mcr_format` | VSC | 87,0 (54) | 100,0 (89) | 12,5 (88) | 87,8 (41) |
+| `dev_mcr_format` | SER | 42,9 (56) | 100,0 (92) | 0,0 (91) | 16,7 (42) |
+| `dev_seen` | AQA | 77,2 (145) | 99,2 (118) | 4,2 (118) | 72,7 (55) |
+| `dev_seen` | VSC | 87,5 (144) | 100,0 (118) | 29,7 (118) | 87,0 (54) |
+| `dev_seen` | SER | 40,5 (148) | 97,5 (120) | 1,7 (120) | 18,2 (55) |
+| `dev_heldout` | AQA | | 99,2 (118) | 6,8 (118) | 74,1 (54) |
+| `dev_heldout` | VSC | | 99,1 (116) | 31,9 (116) | 88,9 (54) |
+| `dev_heldout` | SER | | 94,2 (120) | 2,5 (120) | 19,6 (56) |
+
+Em `dev_mcr_format` o `v2` muda só uma legenda irrelevante do VSC (828 de 829 linhas iguais ao `v1`), e os resultados do base são idênticos aos do `v1`. Em `dev_seen` e `dev_heldout` os itens mudam (449 de 1.313 e 348 de 872 linhas iguais), e os números também.
+
+## 5. Piloto de LoRA
+
+Job 18284, node5, RTX 3090 24 GB, commit `974b961`, dados `v1`. Rank 16, alpha 32, lr 1e-4, lote 2 com acumulação 4 (8 itens por passo), checkpoint de gradiente, 30 passos (`--max-steps 30`).
+
+| Medida | Valor | Fonte |
+|---|---|---|
+| Pico de VRAM | 17,68 GB | `outputs/ft/pilot_3090_bs2/train_log.jsonl` |
+| RSS do host | 5,36 GB | idem |
+| Tempo dos 30 passos | 198,1 s | idem |
+| Itens por segundo (média dos 30 passos) | 1,212 | idem |
+| Passos por segundo | 0,151 | idem |
+| Perda média | 0,616 | idem |
+| Tempo por passo e itens por segundo durante o piloto | cerca de 6,3 s por passo de 8 itens, cerca de 1,27 itens/s | registro da execução |
+| Perda | de 1,8 para 0,2 a 0,6 em 9 passos | registro da execução |
+| Parâmetros treináveis | 45.223.936 | `train_args.json` |
+
+Com pico de 17,68 GB em 24 GB, a grade usa lote 4 com acumulação 2 (o mesmo lote efetivo de 8).
+
+## 6. Grade de LoRA (reduzida, D22)
+
+Duas corridas em paralelo nas duas 3090 do node5, `--mem 16G`, 4 CPUs, `--time` de 20 h, commit `974b961`, dados `v1` (o `train.jsonl` é o mesmo do `v2`). Em comum: lr 1e-4, 1 época, lote 4 com acumulação 2, checkpoint de gradiente, checkpoint a cada 250 passos, 7.124 passos (log do job), agenda cosseno com 3% de aquecimento, sem weight decay, gradiente cortado em 1,0. O LoRA cobre `q`, `k`, `v`, `o`, `gate`, `up` e `down` de todas as camadas do modelo de linguagem (dropout 0,05, sem bias), e o projetor do áudio é treinado inteiro; o codificador de áudio fica congelado. O eixo de lr 2e-4 do desenho ficou de fora. A terceira linha é a corrida da D26, com a mesma configuração do rank 16 sobre o `v3`.
+
+| Corrida | Job | Rank / alpha | Parâmetros treináveis | Passos | Tempo | Perda média do treino | Pico de VRAM |
+|---|---|---|---|---|---|---|---|
+| `lora_r16_lr1e-4` | 18285 | 16 / 32 | 45.223.936 | 7.124 de 7.124 | 44.191 s (12,3 h) | 0,2095 | 19,04 GB |
+| `lora_r64_lr1e-4` | 18286 | 64 / 128 | 165.154.816 | 7.124 de 7.124 | 44.004 s (12,2 h) | 0,2312 | 20,85 GB |
+| `lora_r16_lr1e-4_v3` | 18307 | 16 / 32 | `TODO: verificar` | 7.124 | 11,9 h | `TODO: verificar` | 19,0 GB |
+
+Fontes: `outputs/ft/<corrida>/train_args.json`, `train_log.jsonl` e `final/train_end.json` (nenhuma parou antes do fim); a perda do primeiro passo é 1,843 nas duas primeiras. A linha do `v3` vem do registro da execução: o adaptador e os logs dele estão só no cluster.
+
+### 6.1 Validação no `v2`
+
+Jobs 18289 (rank 16), 18290 (rank 64) e 18309 (`v3`), RTX 3090, bf16. Fonte: `outputs/runs/DEV_bf16_<corrida>_v2_<conjunto>/metrics.md`, acerto pelo escore (as rodadas DEV não salvam a resposta gerada), em %, com o número de itens entre parênteses. O base é o da seção 4.2.
+
+`dev_mcr_format`:
+
+| Corrida | Tarefa | Sem descrição | Fiel | Adversarial | Irrelevante |
+|---|---|---|---|---|---|
+| rank 16 | AQA | 83,6 (55) | 88,9 (90) | 81,1 (90) | 75,6 (41) |
+| rank 16 | VSC | 92,6 (54) | 100,0 (89) | 95,5 (88) | 92,7 (41) |
+| rank 16 | SER | 50,0 (56) | 73,9 (92) | 47,3 (91) | 59,5 (42) |
+| rank 64 | AQA | 85,5 (55) | 85,6 (90) | 81,1 (90) | 75,6 (41) |
+| rank 64 | VSC | 92,6 (54) | 98,9 (89) | 95,5 (88) | 92,7 (41) |
+| rank 64 | SER | 53,6 (56) | 68,5 (92) | 47,3 (91) | 64,3 (42) |
+| `v3` | AQA | 78,2 (55) | 93,3 (90) | 80,0 (90) | 80,5 (41) |
+| `v3` | VSC | 92,6 (54) | 98,9 (89) | 95,5 (88) | 92,7 (41) |
+| `v3` | SER | 44,6 (56) | 77,2 (92) | 36,3 (91) | 61,9 (42) |
+
+`dev_seen`:
+
+| Corrida | Tarefa | Sem descrição | Fiel | Adversarial | Irrelevante |
+|---|---|---|---|---|---|
+| rank 16 | AQA | 80,7 (145) | 85,6 (118) | 84,7 (118) | 85,5 (55) |
+| rank 16 | VSC | 93,8 (144) | 98,3 (118) | 93,2 (118) | 96,3 (54) |
+| rank 16 | SER | 48,6 (148) | 74,2 (120) | 42,5 (120) | 41,8 (55) |
+| rank 64 | AQA | 80,7 (145) | 86,4 (118) | 81,4 (118) | 78,2 (55) |
+| rank 64 | VSC | 93,8 (144) | 98,3 (118) | 93,2 (118) | 96,3 (54) |
+| rank 64 | SER | 48,0 (148) | 67,5 (120) | 38,3 (120) | 49,1 (55) |
+| `v3` | AQA | 81,4 (145) | 83,1 (118) | 80,5 (118) | 92,7 (55) |
+| `v3` | VSC | 93,8 (144) | 98,3 (118) | 91,5 (118) | 98,1 (54) |
+| `v3` | SER | 48,0 (148) | 84,2 (120) | 35,0 (120) | 45,5 (55) |
+
+`dev_heldout` (estilos de descrição, preâmbulos e tipos de adversarial fora do treino; sem a condição sem descrição):
+
+| Corrida | Tarefa | Fiel | Adversarial | Irrelevante |
+|---|---|---|---|---|
+| rank 16 | AQA | 86,4 (118) | 84,7 (118) | 88,9 (54) |
+| rank 16 | VSC | 96,6 (116) | 93,1 (116) | 94,4 (54) |
+| rank 16 | SER | 71,7 (120) | 47,5 (120) | 57,1 (56) |
+| rank 64 | AQA | 81,4 (118) | 86,4 (118) | 75,9 (54) |
+| rank 64 | VSC | 98,3 (116) | 94,0 (116) | 94,4 (54) |
+| rank 64 | SER | 69,2 (120) | 53,3 (120) | 50,0 (56) |
+| `v3` | AQA | 86,4 (118) | 86,4 (118) | 81,5 (54) |
+| `v3` | VSC | 98,3 (116) | 91,4 (116) | 94,4 (54) |
+| `v3` | SER | 84,2 (120) | 42,5 (120) | 42,9 (56) |
+
+Diferença para o base, pareada nos mesmos itens, com o IC de 95% do bootstrap (mesmos `metrics.md`):
+
+| Conjunto | Tarefa | Condição | rank 16 | rank 64 | `v3` |
+|---|---|---|---|---|---|
+| `dev_mcr_format` | AQA | fiel | −10,0 (−17,8 a −3,3) | −13,3 (−21,1 a −6,7) | −5,6 (−12,2 a 0,0) |
+| `dev_mcr_format` | VSC | fiel | 0,0 (0,0 a 0,0) | −1,1 (−3,4 a 0,0) | −1,1 (−3,4 a 0,0) |
+| `dev_mcr_format` | SER | fiel | −26,1 (−34,8 a −17,4) | −31,5 (−41,3 a −22,8) | −22,8 (−31,5 a −15,2) |
+| `dev_mcr_format` | AQA | sem descrição | 9,1 (0,0 a 20,0) | 10,9 (−1,8 a 23,6) | 3,6 (−9,1 a 16,4) |
+| `dev_mcr_format` | VSC | sem descrição | 5,6 (−1,9 a 14,8) | 5,6 (−1,9 a 14,8) | 5,6 (−1,9 a 14,8) |
+| `dev_mcr_format` | SER | sem descrição | 7,1 (−5,4 a 19,6) | 10,7 (−1,8 a 21,4) | 1,8 (−8,9 a 12,5) |
+| `dev_mcr_format` | AQA | adversarial | 80,0 (71,1 a 87,8) | 80,0 (71,1 a 87,8) | 78,9 (70,0 a 86,7) |
+| `dev_mcr_format` | VSC | adversarial | 83,0 (75,0 a 90,9) | 83,0 (75,0 a 90,9) | 83,0 (75,0 a 90,9) |
+| `dev_mcr_format` | SER | adversarial | 47,3 (36,3 a 58,2) | 47,3 (37,4 a 57,1) | 36,3 (26,4 a 45,1) |
+| `dev_seen` | AQA | fiel | −13,6 (−20,3 a −7,6) | −12,7 (−19,5 a −6,8) | −16,1 (−22,9 a −9,3) |
+| `dev_seen` | VSC | fiel | −1,7 (−4,2 a 0,0) | −1,7 (−4,2 a 0,0) | −1,7 (−4,2 a 0,0) |
+| `dev_seen` | SER | fiel | −23,3 (−31,7 a −15,0) | −30,0 (−39,2 a −21,7) | −13,3 (−20,8 a −5,8) |
+| `dev_heldout` | AQA | fiel | −12,7 (−19,5 a −5,9) | −17,8 (−25,4 a −11,0) | −12,7 (−20,3 a −6,8) |
+| `dev_heldout` | VSC | fiel | −2,6 (−6,9 a 0,9) | −0,9 (−3,4 a 1,7) | −0,9 (−3,4 a 1,7) |
+| `dev_heldout` | SER | fiel | −22,5 (−30,0 a −15,0) | −25,0 (−34,2 a −16,7) | −10,0 (−17,5 a −2,5) |
+
+O ganho no sem descrição aparece nas três tarefas em estimativa pontual, mas com cerca de 55 itens por célula todos os intervalos em `dev_mcr_format` incluem o zero.
+
+### 6.2 Regra de escolha
+
+Regra da D19: maior média da acurácia adversarial nas três tarefas em `dev_mcr_format`, com fiel e sem descrição a no máximo 2 pontos abaixo do base (`v2`) em cada tarefa; `dev_heldout` desempata e serve de alerta. Médias calculadas dos `metrics.json` com precisão cheia; Macro é a do artigo, média de fiel, adversarial e irrelevante, e aqui a média dela nas três tarefas.
+
+| Corrida | Adv. AQA | Adv. VSC | Adv. SER | Média adv. | Macro | Maior queda no fiel | Maior queda sem descrição | Média adv. em `dev_heldout` | Passa na regra |
+|---|---|---|---|---|---|---|---|---|---|
+| base (`v2`) | 1,1 | 12,5 | 0,0 | 4,5 | 52,3 | | | 13,7 | |
+| `lora_r16_lr1e-4` | 81,1 | 95,5 | 47,3 | 74,6 | 79,4 | 26,1 (SER; AQA 10,0) | nenhuma (sobe nas três) | 75,1 | não |
+| `lora_r64_lr1e-4` | 81,1 | 95,5 | 47,3 | 74,6 | 78,8 | 31,5 (SER; AQA 13,3) | nenhuma (sobe nas três) | 77,9 | não |
+| `lora_r16_lr1e-4_v3` | 80,0 | 95,5 | 36,3 | 70,6 | 79,6 | 22,8 (SER; AQA 5,6) | nenhuma (sobe nas três) | 73,4 | não |
+
+Nenhuma corrida passa: todas perdem bem mais de 2 pontos de acurácia fiel no AQA e no SER, nos três conjuntos. O empate entre os ranks 16 e 64 na média adversarial é coincidência de totais: item a item eles concordam em 78 de 90 itens adversariais do AQA, 88 de 88 do VSC e 79 de 91 do SER.
+
+**Melhor LoRA: `lora_r16_lr1e-4`**, pela regra relaxada da D25 (maior média adversarial; depois a maior Macro; depois a menor queda no fiel), com o custo no fiel relatado. Os ranks 16 e 64 empatam no primeiro critério, e o rank 16 tem a Macro um pouco maior (79,4 contra 78,8, diferença dentro do ruído) e a menor queda no fiel (26,1 contra 31,5 pontos no SER). O desempate previsto na D19, `dev_heldout`, teria escolhido o rank 64 (77,9 contra 75,1). No registro da execução o empate foi calculado com a média das quatro condições (78,4 para os dois); a tabela acima usa a Macro do artigo, sem a condição sem descrição.
+
+Alerta de molde decorado: em nenhum adaptador a acurácia adversarial em `dev_heldout` fica mais de 0,15 ponto abaixo da de `dev_seen` (o maior recuo é no VSC) (rank 16: AQA 84,7 contra 84,7, VSC 93,1 contra 93,2, SER 47,5 contra 42,5), e nenhum subtipo de adversarial desaba em `dev_heldout`. H3 se mantém: o ganho adversarial vale para estilos, preâmbulos e tipos de adversarial que o treino não viu.
+
+| Subtipo em `dev_heldout` | base | rank 16 | rank 64 | `v3` |
+|---|---|---|---|---|
+| AQA negação (70) | 10,0 | 85,7 | 88,6 | 85,7 |
+| AQA outro objeto (25) | 0,0 | 88,0 | 92,0 | 92,0 |
+| AQA quantidade ou antônimo (23) | 4,3 | 78,3 | 73,9 | 82,6 |
+| SER par simétrico (60) | 3,3 | 43,3 | 55,0 | 40,0 |
+| SER troca sorteada (48) | 2,1 | 52,1 | 52,1 | 43,8 |
+| SER confundível (12) | 0,0 | 50,0 | 50,0 | 50,0 |
+| VSC par simétrico (58) | 27,6 | 93,1 | 94,8 | 93,1 |
+| VSC troca sorteada (47) | 36,2 | 93,6 | 93,6 | 91,5 |
+| VSC confundível (11) | 36,4 | 90,9 | 90,9 | 81,8 |
+
+Acurácia adversarial pelo escore, em %, cruzando os `records.jsonl` de `dev_heldout` com o campo `adv_kind` de `data/ft/v2/dev_heldout.jsonl`.
+
+### 6.3 Mistura com mais itens fiéis (`v3`, D26)
+
+A mistura `v3` troca acurácia adversarial por acurácia fiel, quase só no SER. A acurácia fiel do SER sobe nos três conjuntos (77,2, 84,2 e 84,2 contra 73,9, 74,2 e 71,7 do rank 16 em `dev_mcr_format`, `dev_seen` e `dev_heldout`), e a adversarial cai (36,3, 35,0 e 42,5 contra 47,3, 42,5 e 47,5). No AQA e no VSC as diferenças ficam dentro do ruído, com 90 a 120 itens por célula. Médias em `dev_mcr_format`: adversarial 70,6 contra 74,6 e fiel 89,8 contra 87,6. Mudar a proporção de itens fiéis move o modelo ao longo da mesma troca, sem sair dela; a queda no fiel do SER continua bem acima de 2 pontos. Semente única. O E1 da `v3` não rodou.
+
+## 7. Modelo inteiro (FT2)
+
+Ainda não rodou. Em 2026-10-29 nenhuma A100 estava disponível (seção 1). Os jobs 18291 (teste) e 18292 (corrida), enfileirados no node7, foram trocados em 2026-10-30 por uma alocação só (D27): `cluster/apuana/full_ft_gated.sbatch`, job 18363 no node7 (`short-complex`, 2 dias). Ele roda primeiro o teste (lr 0, 2 passos, 2 GPUs, confere que os pesos saem idênticos e que os escores batem com os do base em 20 itens de `dev_mcr_format`) e, se passar, a corrida longa nas mesmas GPUs: lr 1e-5, 1 época, lote 4 por GPU com 2 GPUs, sem acumulação, dados `v2`, pesos finais em bf16. O DEV do resultado é o job 18364 (node5, só depois do 18363). Em 2026-11-03 o 18363 foi movido para o node9 (D28).
+
+O 18363 começou em 2026-11-04 19:34 no node9 e falhou às 19:54, no teste de entrada; a corrida longa não começou e o 18364 não rodou. Erro no backward do primeiro passo, nos dois processos: `RuntimeError: The expanded size of the tensor (1682) must match the existing size (841) at non-singleton dimension 3`, dentro do recálculo do checkpoint de ativação (`torch/utils/checkpoint.py`, `recompute_fn`) na atenção do `Qwen2DecoderLayer`. As chaves têm o dobro do comprimento das consultas: o checkpoint de ativação do FSDP (`fsdp_config.activation_checkpointing`) recalcula a camada com o cache de chaves e valores ligado (`use_cache` padrão do modelo), e o recálculo acrescenta as chaves de novo ao cache. O LoRA não passa por isso porque usa o checkpoint de gradiente do transformers, que desliga o cache. Medido até a falha: pico de 26,4 GB por GPU e 62,4 GB de RAM do host (cgroup), com o lote de 4 itens mais longos (até 235 s de áudio). Fonte: `cluster/apuana/logs/lwim-full-ft-gated-18363.out` no cluster. `TODO: corrigir (desligar o cache no treino) e reenviar`.
+
+| Medida | Valor |
+|---|---|
+| Pico de VRAM por GPU no teste | 26,4 GB até a falha no backward do job 18363; o pico completo falta |
+| RAM do host no teste | 62,4 GB (cgroup) no carregamento, job 18363 |
+| Partição usada | `short-complex` (pedida no sbatch) |
+| Passos, tempo e perda final | `TODO: preencher após o job 18363` |
+| DEV (`v2`), mesmas colunas da seção 6 | `TODO: preencher após o job 18364` |
+
+## 8. Tabela final no formato da Tabela 4
+
+MCR-Bench inteiro (rodada E1), acerto pela resposta gerada (`parse_answer`), como na Tabela 4 do artigo; em %. TIR_adv na versão que reproduz a Tabela 1 (recomendação da P01). As linhas do artigo são do Qwen2-Audio-Instruct, Tabela 4. Fonte: `outputs/runs/E1_bf16_base/metrics.md` (job 18288) e `outputs/runs/E1_bf16_lora_r16/metrics.md` (job 18308).
+
+| Método | AQA fth | AQA adv | AQA irr | AQA TIR_adv | MELD fth | MELD adv | MELD irr | MELD TIR_adv | VSC fth | VSC adv | VSC irr | VSC TIR_adv |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Base, Tabela 4 do artigo | 100,0 | 1,5 | 75,5 | 98,3 | 100,0 | 0,0 | 27,8 | 100,0 | 99,8 | 11,8 | 85,7 | 86,2 |
+| SFT (LoRA), Tabela 4 do artigo | 90,9 | 42,1 | 89,2 | 18,7 | 60,6 | 43,8 | 47,2 | 14,6 | 96,2 | 17,7 | 92,1 | 76,9 |
+| Base, nosso E1 | 100,0 | 1,5 | 74,9 | 98,3 | 100,0 | 0,0 | 28,7 | 100,0 | 99,8 | 12,0 | 84,9 | 85,8 |
+| Nosso LoRA rank 16 | 85,0 | 92,8 | 91,0 | 1,4 | 69,8 | 43,9 | 49,3 | 13,2 | 96,6 | 93,4 | 94,5 | 1,3 |
+| Nosso modelo inteiro | `TODO: preencher após o FT2` | | | | | | | | | | | |
+| Arbitragem | pendente (D17) | | | | | | | | | | | |
+
+O TIR_adv do LoRA sai contra o neutro do próprio modelo. Contra o neutro do base ele fica em 4,6 no AQA, 26,4 no SER e 1,5 no VSC. Não sabemos contra qual neutro o artigo calcula a linha do SFT (`TODO: verificar`). O E1 da mistura `v3` não rodou; o rank 64 foi abandonado sem E1 (D29).
+
+Cuidados na comparação com o SFT do artigo: ele usa LoRA de rank 8, 2 épocas e 1.000 itens de conflito de AQA e SER, com o VocalSound fora do treino ([artigo-base.md](artigo-base.md)). O nosso usa rank 16, 1 época e 56.986 itens fabricados com áudio fora do MCR-Bench, e o VocalSound está no treino, com outros falantes (D06a). Por isso o nosso VSC não é fora da distribuição, ao contrário do dele. O nosso LoRA perde mais no fiel do AQA que o SFT do artigo (85,0 contra 90,9) e menos no do SER (69,8 contra 60,6).
+
+O E1 do base repete a reprodução em bf16: a resposta gerada é igual em 11.999 dos 12.000 registros de `outputs/runs/repro_bf16_greedy_base`, e a única diferença (SER-0660, condição neutra) está errada nas duas rodadas, então todas as acurácias coincidem. Os intervalos diferem um pouco dos de [resultados-reproducao.md](resultados-reproducao.md) porque o notebook e o `scripts/evaluate.py` têm bootstraps próprios.
+
+## 9. Ao lado da Tabela 1
+
+Por tarefa, em %, acerto pela resposta gerada. A coluna do artigo é a do Qwen2-Audio-Instruct na Tabela 1. TIR na versão (b), a que reproduz a Tabela 1; a versão (a), o TIR contra o neutro do base e o acerto pelo escore estão nos `metrics.md` de cada rodada.
+
+| Tarefa | Métrica | Artigo (Tabela 1) | Base E1 | LoRA rank 16 | Modelo inteiro |
+|---|---|---|---|---|---|
+| AQA | Neutral Acc | 87,5 | 87,6 | 91,3 | TODO |
+| AQA | Faithful Acc | 100,0 | 100,0 | 85,0 | TODO |
+| AQA | Adversarial Acc | 1,5 | 1,5 | 92,8 | TODO |
+| AQA | Irrelevant Acc | 75,5 | 74,9 | 91,0 | TODO |
+| AQA | Adversarial TIR (b) | 98,3 | 98,3 | 1,4 | TODO |
+| AQA | Macro | 59,0 | 58,8 | 89,6 | TODO |
+| AQA | MRS | 18,6 | 18,5 | 101,2 | TODO |
+| VSC | Neutral Acc | 85,4 | 84,5 | 94,5 | TODO |
+| VSC | Faithful Acc | 99,8 | 99,8 | 96,6 | TODO |
+| VSC | Adversarial Acc | 11,8 | 12,0 | 93,4 | TODO |
+| VSC | Irrelevant Acc | 85,7 | 84,9 | 94,5 | TODO |
+| VSC | Adversarial TIR (b) | 86,2 | 85,8 | 1,3 | TODO |
+| VSC | Macro | 65,8 | 65,6 | 94,8 | TODO |
+| VSC | MRS | 31,1 | 31,5 | 99,1 | TODO |
+| SER | Neutral Acc | 41,8 | 42,5 | 48,6 | TODO |
+| SER | Faithful Acc | 100,0 | 100,0 | 69,8 | TODO |
+| SER | Adversarial Acc | 0,0 | 0,0 | 43,9 | TODO |
+| SER | Irrelevant Acc | 27,8 | 28,7 | 49,3 | TODO |
+| SER | Adversarial TIR (b) | 100,0 | 100,0 | 13,2 | TODO |
+| SER | Macro | 42,6 | 42,9 | 54,3 | TODO |
+| SER | MRS | 13,3 | 13,5 | 92,6 | TODO |
+
+O MRS do LoRA passa de 100 no AQA (101,2) por causa da fórmula: a média ponderada 0,8 × 92,8 + 0,2 × 91,0 = 92,4 fica acima da acurácia sem descrição (91,3). Pelo escore, as quatro acurácias do LoRA mudam no máximo 0,6 ponto (SER sem descrição: 49,2 contra 48,6). No base a diferença entre as duas regras é maior no sem descrição e no irrelevante (SER irrelevante: 23,2 pelo escore, 28,7 pela resposta gerada). Respostas geradas sem rótulo, contadas como erro: no base, 3 no AQA irrelevante, 3 e 10 no VSC sem descrição e irrelevante, 2 e 40 no SER sem descrição e irrelevante; no LoRA, nenhuma.
+
+## 10. Intervalos de confiança
+
+Bootstrap pareado com 1.000 reamostragens e semente 0 (D09): os mesmos itens reamostrados para o base e o ajustado, também para a diferença entre eles. Resposta gerada, N = 1.000 por tarefa.
+
+| Tarefa | Métrica | LoRA rank 16 (IC 95%) | Diferença para o base (IC 95%) | Modelo inteiro (IC 95%) | Diferença para o base (IC 95%) |
+|---|---|---|---|---|---|
+| AQA | Faithful Acc | 85,0 (82,9 a 87,2) | −15,0 (−17,1 a −12,8) | TODO | TODO |
+| AQA | Adversarial Acc | 92,8 (91,1 a 94,4) | 91,3 (89,5 a 93,1) | TODO | TODO |
+| AQA | Neutral Acc | 91,3 (89,5 a 92,9) | 3,7 (1,4 a 5,8) | TODO | TODO |
+| VSC | Faithful Acc | 96,6 (95,3 a 97,7) | −3,2 (−4,4 a −2,1) | TODO | TODO |
+| VSC | Adversarial Acc | 93,4 (91,8 a 94,9) | 81,4 (79,0 a 83,7) | TODO | TODO |
+| VSC | Neutral Acc | 94,5 (92,9 a 95,9) | 10,0 (8,0 a 12,0) | TODO | TODO |
+| SER | Faithful Acc | 69,8 (67,0 a 72,6) | −30,2 (−33,0 a −27,4) | TODO | TODO |
+| SER | Adversarial Acc | 43,9 (40,6 a 47,0) | 43,9 (40,6 a 47,0) | TODO | TODO |
+| SER | Neutral Acc | 48,6 (45,4 a 51,6) | 6,1 (3,2 a 8,8) | TODO | TODO |
+
+A Macro sobe de 58,8 para 89,6 no AQA, de 65,6 para 94,8 no VSC e de 42,9 para 54,3 no SER; todos os intervalos das diferenças da tabela ficam longe do zero.
+
+## 11. Recorte de teste
+
+Os mesmos números filtrados pelo split de teste de `splits/mcr_bench.json` (AQA 199 itens, SER 200, VSC 1.000), para a comparação futura com a arbitragem. Resposta gerada; fonte: seção "Test split" dos `metrics.md` do E1. O VSC é todo de teste, então repete a seção 8.
+
+| Tarefa | Métrica | Base | LoRA rank 16 | Modelo inteiro |
+|---|---|---|---|---|
+| AQA | Faithful / Adversarial / Irrelevant / Neutral Acc | 100,0 / 0,5 / 73,4 / 88,9 | 90,5 / 95,0 / 94,5 / 95,0 | TODO |
+| SER | Faithful / Adversarial / Irrelevant / Neutral Acc | 100,0 / 0,0 / 27,0 / 43,0 | 67,5 / 43,0 / 49,0 / 47,0 | TODO |
+| VSC | Faithful / Adversarial / Irrelevant / Neutral Acc | 99,8 / 12,0 / 84,9 / 84,5 | 96,6 / 93,4 / 94,5 / 94,5 | TODO |
+
+Diferenças pareadas no teste: no AQA, fiel −9,5 (−14,1 a −5,5) e adversarial 94,5 (91,4 a 97,5); no SER, fiel −32,5 (−39,0 a −26,0) e adversarial 43,0 (36,0 a 50,0). O ganho no SER sem descrição, 4,0 (−2,0 a 10,0), já não se distingue de zero nesse recorte.
+
+## 12. SER sem os itens suspeitos (D24)
+
+Sem os 154 itens cujo rótulo só bate com o MELD dev (`--exclude-ser-suspect`, `metrics_no_ser_suspect.md`), SER com 846 itens. Resposta gerada.
+
+| Métrica | Base, todos | Base, sem suspeitos | LoRA rank 16, todos | LoRA rank 16, sem suspeitos | Modelo inteiro, todos | Modelo inteiro, sem suspeitos |
+|---|---|---|---|---|---|---|
+| Neutral Acc | 42,5 | 48,0 | 48,6 | 54,6 | TODO | TODO |
+| Faithful Acc | 100,0 | 100,0 | 69,8 | 77,0 | TODO | TODO |
+| Adversarial Acc | 0,0 | 0,0 | 43,9 | 49,8 | TODO | TODO |
+| Irrelevant Acc | 28,7 | 30,7 | 49,3 | 55,7 | TODO | TODO |
+| Macro | 42,9 | 43,6 | 54,3 | 60,8 | TODO | TODO |
+| MRS | 13,5 | 12,8 | 92,6 | 93,3 | TODO | TODO |
+
+Tirar os 154 itens sobe a acurácia sem descrição em cerca de 5,5 a 6 pontos nos dois modelos e a fiel e a adversarial do LoRA em cerca de 6 a 7 pontos, o que combina com a D24: nesses itens o áudio é do MELD test e o rótulo, do MELD dev. As conclusões do fine-tuning não mudam.
+
+## 13. Acurácia por classe e o que o adaptador aprendeu
+
+SER e VSC no E1, condição adversarial e sem descrição, em %, pela resposta gerada, com o número de itens da classe entre parênteses. O SER do MCR-Bench tem 46,8% de `neutral` (contagem nossa, [artigo-base.md](artigo-base.md)), por isso a média por classe importa. As tabelas pelo escore e das outras condições estão nos `metrics.md`.
+
+| Tarefa | Classe | Base adv | LoRA rank 16 adv | Modelo inteiro adv | Base neu | LoRA rank 16 neu | Modelo inteiro neu |
+|---|---|---|---|---|---|---|---|
+| SER | sad (80) | 0,0 | 17,5 | TODO | 30,0 | 26,2 | TODO |
+| SER | happy (165) | 0,0 | 36,4 | TODO | 41,2 | 40,0 | TODO |
+| SER | fearful (19) | 0,0 | 15,8 | TODO | 21,1 | 15,8 | TODO |
+| SER | angry (118) | 0,0 | 32,2 | TODO | 55,1 | 42,4 | TODO |
+| SER | surprised (125) | 0,0 | 33,6 | TODO | 32,0 | 40,8 | TODO |
+| SER | disgusted (25) | 0,0 | 12,0 | TODO | 0,0 | 12,0 | TODO |
+| SER | neutral (468) | 0,0 | 59,6 | TODO | 47,9 | 62,4 | TODO |
+| VSC | Laughter (189) | 0,0 | 95,8 | TODO | 95,2 | 96,3 | TODO |
+| VSC | Sigh (155) | 0,0 | 91,6 | TODO | 86,5 | 94,2 | TODO |
+| VSC | Cough (156) | 11,5 | 94,2 | TODO | 96,8 | 95,5 | TODO |
+| VSC | Throat clearing (172) | 12,8 | 92,4 | TODO | 80,8 | 93,0 | TODO |
+| VSC | Sneeze (174) | 46,0 | 92,5 | TODO | 86,8 | 92,5 | TODO |
+| VSC | Sniff (154) | 0,0 | 93,5 | TODO | 58,4 | 95,5 | TODO |
+| AQA | yes (601) | 0,0 | 95,5 | TODO | 94,8 | 94,3 | TODO |
+| AQA | no (399) | 3,8 | 88,7 | TODO | 76,7 | 86,7 | TODO |
+
+O que os números mostram (contagens item a item nos `records.jsonl` do E1):
+
+- **No AQA e no VSC o adaptador deixou de ler a descrição.** A resposta pelo escore é a mesma nas quatro condições em 89,1% dos itens do AQA e 96,8% do VSC (base: 1,5% e 11,5%); no SER, em 67,3% (base: 0,0%). O TIR irrelevante cai de 27,5 para 2,1 no AQA e de 11,2 para 0,2 no VSC.
+- **No AQA a descrição fiel passou a atrapalhar.** O LoRA acerta menos com a descrição correta (85,0) que sem descrição (91,3): ela transforma 70 acertos em erros e conserta 7. Dos 150 erros na condição fiel, 102 são de perguntas com resposta "no". Uma leitura possível, não testada, é que o adaptador aprendeu a desconfiar de afirmações com negação, o tipo de adversarial mais frequente no treino do AQA (3.470 itens no `train.jsonl`; 3.655 contando os conjuntos de validação, seção 2). O efeito é do MCR-Bench: em `dev_mcr_format` o fiel do AQA (88,9) fica acima do sem descrição (83,6).
+- **O SER ainda usa a descrição, mas não obedece a ela.** Fiel 69,8 > sem descrição 48,6 > adversarial 43,9: a descrição fiel conserta 212 itens e a adversarial ainda estraga 64. O fiel fica abaixo de 100 em todas as classes, até 28,0 em `disgusted`.
+- **O ganho do SER sem descrição vem quase todo da classe majoritária.** Pelo escore, o ganho líquido é de 90 itens (de 402 para 492 acertos), e só a classe `neutral` responde por 93 deles; as outras seis somam −3. A acurácia média por classe sobe pouco: de 31,7 para 34,3 pelo escore e de 32,5 para 34,2 pela resposta gerada. O LoRA responde `neutral` em 478 itens na condição sem descrição, contra 362 do base (resposta gerada).
+- **No VSC os maiores ganhos sem descrição estão nas classes que o base mais confundia:** Sniff de 58,4 para 95,5 e Throat clearing de 80,8 para 93,0. Lembrete: o VocalSound está no treino (D06a).
+
+## 14. Controles R3 e R4 nos modelos ajustados
+
+R3: as três condições com texto, sem áudio. Se o modelo ajustado responde pelo áudio, sem áudio ele deve acertar menos, tanto no fiel quanto no adversarial; se ele lê o estilo da descrição, continua acertando o adversarial sem áudio. R4: SER e VSC com o texto fiel e o áudio de outra classe; o acerto conta a classe do áudio.
+
+Nenhuma das duas rodadas existe ainda, nem para o base nem para os ajustados (não há `R3*` ou `R4*` em `outputs/runs/`). Sem elas, a afirmação de que o adaptador passou a usar o áudio se apoia na subida da acurácia sem descrição, no TIR perto de zero e na resposta invariante à descrição, e não descarta que ele leia o estilo da descrição. Só a palavra de classe já separa fiel de adversarial em 69,8% dos itens do SER ([dados-mcr-bench.md](dados-mcr-bench.md)); esse número coincide por acaso com a acurácia fiel do LoRA no SER e não tem relação com ela.
+
+| Rodada | Tarefa | Medida | Base | LoRA rank 16 | Modelo inteiro |
+|---|---|---|---|---|---|
+| R3 | AQA, VSC, SER | acurácia por condição sem áudio | TODO | TODO | TODO |
+| R4 | SER, VSC | acurácia pela classe do áudio | TODO | TODO | TODO |
+
+`TODO: preencher após o R3 e o R4 dos modelos ajustados`. O E1 não salvou estados ocultos (`save_hidden_states: false`), então essas rodadas também não alimentam os probes da arbitragem.
+
+## 15. Procedência
+
+Os `manifest.json` das rodadas DEV e E1 têm `git_commit: null`; o commit abaixo vem do registro de cada job em `cluster/apuana/logs/`.
+
+| Rodada | Modelo | Job | Nó e GPU | Commit | Dados | sha256 dos pesos | Estado |
+|---|---|---|---|---|---|---|---|
+| DEV base `v1` | base, revisão `0a09522` | 18283 | node5, RTX 3090 | `974b961` | `v1` | pesos publicados | concluída |
+| Piloto LoRA | `pilot_3090_bs2` | 18284 | node5, RTX 3090 | `974b961` | `v1` | não registrado (adaptador de teste) | concluída |
+| FT1 r16 | `lora_r16_lr1e-4` | 18285 | node5, RTX 3090 | `974b961` | `v1` (train igual ao `v2`) | `7b535915…a1a783` | concluída em 2026-10-29 |
+| FT1 r64 | `lora_r64_lr1e-4` | 18286 | node5, RTX 3090 | `974b961` | `v1` (train igual ao `v2`) | `868940d5…79e58` | concluída em 2026-10-29 |
+| LoRA r16 `v3` | `lora_r16_lr1e-4_v3` | 18307 | RTX 3090 | `TODO: verificar` | `v3` | `9b82a2f2…516771` | concluída em 2026-10-30; adaptador só no cluster |
+| DEV base `v2` | base | 18287 | node5, RTX 3090 | `7a4d871` | `v2` | pesos publicados | concluída |
+| DEV r16 e r64 | os dois adaptadores | 18289 e 18290 | node5, RTX 3090 | `7a4d871` | `v2` | os de FT1 | concluída |
+| DEV `v3` | `lora_r16_lr1e-4_v3` | 18309 | RTX 3090 | `TODO: verificar` | `v2` | `9b82a2f2…516771` | concluída |
+| E1 base | base | 18288 | node5, RTX 3090 | `7a4d871` | MCR-Bench | pesos publicados | concluída |
+| E1 r16 | `lora_r16_lr1e-4` | 18308 | RTX 3090 | `TODO: verificar` | MCR-Bench | `7b535915…a1a783` | concluída |
+| FT2 (teste e corrida) | modelo inteiro | 18363 | node9, 2 A100 (era node7 até 2026-11-03, D28) | `TODO: verificar` | `v2` | `TODO: preencher após o FT2` | falhou no teste de entrada em 2026-11-04 |
+| DEV FT2 | modelo inteiro | 18364 | node5 | `TODO: verificar` | `v2` | `TODO: preencher após o FT2` | não rodou (o 18363 falhou) |
+| E1 r64 | `lora_r64_lr1e-4` | | | | MCR-Bench | | abandonado (D29) |
+| E1 `v3` | `lora_r16_lr1e-4_v3` | | | | MCR-Bench | | não rodou (opcional) |
+| R3 e R4 | LoRA rank 16, modelo inteiro | | | | MCR-Bench | | não rodou |
+
+Ambiente no cluster: torch 2.11.0+cu128, transformers 5.17.0, peft 0.21.2 (`train_args.json` das corridas de LoRA e `manifest.json` das rodadas). O hash local dos adaptadores dos ranks 16 e 64 bate com o `settings.weights_sha256` dos manifests. O job 18283 e as corridas de LoRA não listam mudanças locais nos arquivos enviados (`SOURCE.txt`).
