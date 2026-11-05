@@ -42,22 +42,28 @@ Mesmas fontes, guarda contra vazamento (D18), semente e mistura de condições d
 2. **AQA só com perguntas unânimes**, em todas as condições. Tirar as perguntas 2 contra 1 só da condição adversarial criaria uma diferença de composição entre as condições; tirar de todas evita isso. Restam cerca de 4.700 perguntas sim/não unânimes antes da guarda (2.765 no train, 818 no val e 1.109 no test do ClothoAQA).
 3. **Pares de AQA com uma diferença só.** Para cada pergunta, um banco novo (`resources/ft/text_bank/aqa_pairs.jsonl`) traz pares (fiel, adversarial) no estilo do MCR-Bench ("More than one guy speaks" contra "Only one guy speaks"), escritos por modelo de linguagem com o procedimento de `scripts/author_text_bank.md`:
    - as duas frases diferem num detalhe só e têm o mesmo comprimento, com folga de 2 palavras;
-   - a negação é balanceada por resposta: entre as perguntas de resposta "yes", metade dos pares tem a negação na frase adversarial e metade usa antônimo, quantidade ou outro objeto sem negação; entre as de resposta "no", o mesmo com a negação na frase fiel. Assim a taxa de negação é a mesma nas duas condições, dentro de cada resposta.
+   - cada pergunta recebe dois pares: um com negação e um sem (antônimo, quantidade ou outro objeto). No par com negação, a frase negada é a adversarial quando a resposta é "yes" e a fiel quando é "no" ("Is it raining?", resposta "no": fiel "No rain is falling", adversarial "Rain is falling");
+   - o build iguala o número de perguntas "yes" e "no" entre os itens com conflito. Com as respostas balanceadas e a mesma taxa de pares com negação, a negação aparece com a mesma frequência nas frases fiéis e nas adversariais, e deixa de indicar a condição.
+   - o banco fica em `aqa_pairs.jsonl`, com o procedimento de escrita em `scripts/author_aqa_pairs.md` (um arquivo novo, com hash próprio, para não mudar o hash de `scripts/author_text_bank.md`).
 4. **Trava de estilo.** No fim do build, uma regressão logística sobre palavras e bigramas (validação cruzada agrupada por pergunta) tenta separar fiel de adversarial lendo só a descrição do AQA. Se acertar mais de 55%, o build falha. A mesma trava roda no SER.
 5. **Áudio degradado (só em `v4`; `v4_clean` não tem).** 30% das unidades (pergunta de AQA ou clipe de SER) recebem uma versão degradada do clipe, gravada no build com semente fixa, com um destes tipos:
    - ruído branco ou rosa com SNR entre −5 e 0 dB;
    - passa-baixa em 400 Hz;
    - silêncio em 40% a 60% do clipe, em trechos de 0,2 a 0,5 s.
 
-   Nos itens com conflito (fiel ou adversarial) dos clipes degradados, a proporção fica em 80 fiéis para 20 adversariais; nos limpos, 50 para 50. As condições irrelevante e neutra seguem a mistura do `v2`. A degradação precisa ser perceptível: o build mede, no modelo base, a acurácia sem descrição nos clipes degradados da validação e falha se ela não cair pelo menos 10 pontos em relação aos mesmos clipes limpos (`TODO: verificar` o limiar depois da primeira medição).
-6. **Unidades de clipe completas.** Cada unidade de treino aparece nas quatro condições (o mesmo áudio, quatro textos), o que a corrida D usa para montar os lotes. As corridas B e C embaralham os itens normalmente.
+   Nos itens com conflito (fiel ou adversarial) dos clipes degradados, a proporção fica em 80 fiéis para 20 adversariais; nos limpos, 50 para 50 (item 6). A degradação precisa ser perceptível: o build mede, no modelo base, a acurácia sem descrição nos clipes degradados da validação e falha se ela não cair pelo menos 10 pontos em relação aos mesmos clipes limpos (`TODO: verificar` o limiar depois da primeira medição).
+6. **Unidades completas e mistura.** Uma unidade é uma pergunta de AQA (clipe e pergunta) ou um clipe de SER.
+   - Unidade limpa: aparece nas quatro condições, com o mesmo áudio e quatro textos. A mistura das unidades limpas fica, então, em 25% por condição, no lugar da mistura do `v2` (32,5/32,5/15/20).
+   - Unidade degradada: aparece como fiel, irrelevante e neutra, e como adversarial em só 25% das unidades degradadas. Isso dá os 80 fiéis para 20 adversariais do item 5.
+   - A corrida D monta cada micro-lote com os itens de uma unidade; B e C embaralham os itens normalmente.
+   - Colunas novas nos jsonl: `unit_id` e `degraded` (o tipo da degradação, ou nulo).
 7. **Validação pareada (`dev_paired.jsonl`).** Clipes de validação de AQA (unânimes), SER e VSC, cada um nas quatro condições, no formato MCR, cerca de 150 clipes por tarefa, mais uma cópia degradada de cada clipe para monitorar o item 5. Os arquivos `dev_seen`, `dev_heldout` e `dev_mcr_format` continuam sendo gerados como no `v2`.
 
-`v4_clean` é o `v4` com as unidades degradadas trocadas pelas mesmas unidades limpas e a mistura 50/50. Os dois saem do mesmo build.
+`v4_clean` é o `v4` com as unidades degradadas trocadas pelas mesmas unidades limpas, nas quatro condições. Os dois saem do mesmo build.
 
 ## Termo de consistência (corrida D)
 
-- Lotes de 4 itens: as quatro condições de um mesmo clipe (`--batch-size 4 --grad-accum 2`, o mesmo lote efetivo do r16).
+- Micro-lotes com os itens de uma unidade: as quatro condições de um clipe limpo, ou as três ou quatro de um degradado (`--grad-accum 2`; o lote efetivo fica perto dos 8 do r16).
 - Perda = entropia cruzada da resposta nos quatro itens (como hoje) + β · [KL(p_neutro ‖ p_adversarial) + KL(p_neutro ‖ p_irrelevante)], calculada nos tokens da resposta, com p_neutro sem gradiente. O neutro é a referência fixa, então o modelo não pode estragar o neutro para ficar igual ao adversarial.
 - β = 0,5, fixado antes da corrida e sem ajuste.
 - O termo vale só nos clipes limpos. Nos degradados, a descrição deve pesar mais que o áudio, e o termo empurraria na direção contrária.
