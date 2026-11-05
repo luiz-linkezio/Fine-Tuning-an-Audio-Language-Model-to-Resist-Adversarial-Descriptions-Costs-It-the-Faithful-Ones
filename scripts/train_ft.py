@@ -3,7 +3,8 @@
 Reads `<data>/train.jsonl` (items of `scripts/build_ft_dataset.py`, `audio_path` relative to the
 folder) and writes to `<out>/`:
     train_args.json   the arguments, the sha256 of train.jsonl, versions and world size;
-    train_log.jsonl   one line per Trainer log: the loss of every optimizer step, then an end line;
+    train_log.jsonl   one line per Trainer log: the loss of every optimizer step (and the loss of
+                      each condition, `loss_<condition>`), then an end line;
     final/            the LoRA adapter (with the projector), or the whole model in bf16, and
                       train_end.json (step, max_steps, stopped_early).
 
@@ -19,7 +20,8 @@ and cannot resume.
 
 Modes (see `lwim.ft.train_setup`):
     lora  one process (one GPU); checkpoints every --save-steps and at a time-budget stop,
-          only the last one kept; --resume continues from it.
+          the newest --keep-checkpoints kept (default 1, 0 for all); --resume continues from
+          the last complete one.
     full  with 2 processes (torchrun), FSDP2 full shard of the decoder and encoder layers,
           activation checkpointing, rank 0 loads the weights; no checkpoints. Every process
           checks its rotary position buffers before the first step (`RotaryBufferCheck`).
@@ -111,7 +113,16 @@ def parse_args(argv=None):
         choices=PRECISIONS,
         help="base weights; 4bit (audio encoder and language model) is for local tests, LoRA only",
     )
+    parser.add_argument(
+        "--warmup", type=float, default=0.03, help="warmup, as a fraction of the optimizer steps"
+    )
     parser.add_argument("--save-steps", type=int, default=500, help="LoRA checkpoint interval")
+    parser.add_argument(
+        "--keep-checkpoints",
+        type=int,
+        default=1,
+        help="LoRA checkpoints kept on disk (the newest); 0 keeps all of them",
+    )
     parser.add_argument("--resume", action="store_true", help="LoRA: continue from the checkpoint")
     parser.add_argument(
         "--gradient-checkpointing", action="store_true", help="LoRA (full mode uses FSDP's)"
@@ -158,7 +169,7 @@ def training_arguments(args, world_size):
         "num_train_epochs": args.epochs,
         "max_steps": args.max_steps,
         "lr_scheduler_type": "cosine",
-        "warmup_steps": 0.03,  # a fraction of the optimizer steps
+        "warmup_steps": args.warmup,  # below 1: a fraction of the optimizer steps
         "weight_decay": 0.0,
         "max_grad_norm": 1.0,
         "logging_steps": 1,
@@ -175,7 +186,7 @@ def training_arguments(args, world_size):
         kwargs |= {
             "save_strategy": "steps",
             "save_steps": args.save_steps,
-            "save_total_limit": 1,
+            "save_total_limit": args.keep_checkpoints or None,
             "gradient_checkpointing": args.gradient_checkpointing,
             "gradient_checkpointing_kwargs": {"use_reentrant": False},
             "ddp_find_unused_parameters": False,
@@ -269,7 +280,10 @@ RESUME_KEYS = (
     "grad_accum",
     "max_steps",
     "seed",
+    "warmup",
 )
+# Values of RESUME_KEYS that runs saved before the key existed were trained with.
+RESUME_DEFAULTS = {"warmup": 0.03}
 
 
 def checkpoint_folders(out):
@@ -296,7 +310,7 @@ def set_aside_incomplete_checkpoints(out):
     """Moves checkpoint-<step>/ folders without trainer_state.json to incomplete-checkpoint-<step>/.
 
     Left in place, the Trainer would take the newest of them as the checkpoint to resume from,
-    and its rotation (save_total_limit=1) could keep it and delete the complete one.
+    and its rotation (save_total_limit) could keep it and delete the complete one.
     """
     for path in checkpoint_folders(out).values():
         if (path / TRAINER_STATE).is_file():
@@ -317,7 +331,7 @@ def check_resume_args(args):
     saved = json.loads(saved_path.read_text())
     differences = []
     for key in RESUME_KEYS:
-        old, new = saved.get(key), getattr(args, key)
+        old, new = saved.get(key, RESUME_DEFAULTS.get(key)), getattr(args, key)
         if key == "data":
             same = old is not None and Path(old).resolve() == Path(new).resolve()
             new = str(new)

@@ -8,13 +8,19 @@ micro-batches of one optimizer step, which keeps gradient accumulation exact.
 
 The head is hooked instead of called directly so that the whole forward still goes through the
 wrapped model (PEFT, DDP or FSDP), whose own hooks gather and release the weights.
+
+When the batch has `condition_ids` (see `lwim.ft.collate`), the summed cross-entropy and the
+number of answer tokens of each condition are added up between two logs, and every log gets
+`loss_<condition>`: the mean loss per answer token of that condition over the micro-batches
+since the last log (with `logging_steps=1`, over one optimizer step). The values are this
+process's own; they do not change the loss that is trained.
 """
 
 import torch
 import torch.nn.functional as F
 from transformers import Trainer
 
-from lwim.ft.collate import IGNORE_INDEX
+from lwim.ft.collate import CONDITIONS, IGNORE_INDEX
 
 
 class AnswerOnlyTrainer(Trainer):
@@ -25,11 +31,35 @@ class AnswerOnlyTrainer(Trainer):
         # compute_loss divides by num_items_in_batch itself; with this flag the Trainer counts the
         # labels of the whole accumulation window and does not divide the loss again.
         self.model_accepts_loss_kwargs = True
+        self._condition_loss = None  # summed loss and token count per condition since the last log
+
+    def _add_condition_loss(self, token_losses, rows, condition_ids):
+        """Adds the per-token losses to their conditions (no gradient)."""
+        with torch.no_grad():
+            token_conditions = condition_ids.to(token_losses.device)[rows.to(token_losses.device)]
+            sums = torch.bincount(
+                token_conditions, weights=token_losses.detach().double(), minlength=len(CONDITIONS)
+            )
+            counts = torch.bincount(token_conditions, minlength=len(CONDITIONS)).double()
+            if self._condition_loss is None:
+                self._condition_loss = torch.zeros(2, len(CONDITIONS), dtype=torch.float64)
+            self._condition_loss += torch.stack([sums, counts]).cpu()
+
+    def log(self, logs, *args, **kwargs):
+        """The Trainer's log, plus `loss_<condition>` when the batches carried conditions."""
+        if self._condition_loss is not None:
+            sums, counts = self._condition_loss
+            for index, name in enumerate(CONDITIONS):
+                if counts[index] > 0:
+                    logs[f"loss_{name}"] = round(float(sums[index] / counts[index]), 4)
+            self._condition_loss = None
+        super().log(logs, *args, **kwargs)
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         """Answer-only cross-entropy; with `return_outputs`, the logits are [n_labels, vocab]."""
         inputs = dict(inputs)
         labels = inputs.pop("labels")
+        condition_ids = inputs.pop("condition_ids", None)
         next_labels = labels[:, 1:]
         targets = next_labels[next_labels != IGNORE_INDEX]
         positions = torch.zeros_like(labels, dtype=torch.bool)
@@ -47,7 +77,14 @@ class AnswerOnlyTrainer(Trainer):
             handle.remove()
 
         logits = outputs.logits.float()
-        loss = F.cross_entropy(logits, targets.to(logits.device), reduction="sum")
+        token_losses = F.cross_entropy(logits, targets.to(logits.device), reduction="none")
+        if condition_ids is not None:
+            # The head saw the labelled positions in row-major order, so row t of the logits
+            # belongs to the example of the t-th True of `positions`.
+            self._add_condition_loss(
+                token_losses, positions.nonzero(as_tuple=True)[0], condition_ids
+            )
+        loss = token_losses.sum()
         if num_items_in_batch is None:
             loss = loss / targets.numel()
         else:

@@ -25,7 +25,7 @@ from torch.utils.data import Dataset
 from transformers import TrainerCallback
 
 from lwim.data.mcr_bench import ANSWERS
-from lwim.ft.collate import encode_example
+from lwim.ft.collate import CONDITIONS, encode_example
 
 LORA_TARGET_REGEX = (
     r".*language_model\.layers\.\d+\.(self_attn\.(q|k|v|o)_proj|mlp\.(gate|up|down)_proj)"
@@ -101,10 +101,20 @@ def read_train_items(data_dir, file_name="train.jsonl"):
 
 
 class TrainItems(Dataset):
-    """Items of `read_train_items` encoded on the fly by `encode_example`."""
+    """Items of `read_train_items` encoded on the fly by `encode_example`.
+
+    When the items have a `condition` column, every example also carries `condition_id` (its
+    index in CONDITIONS), so the trainer can log the loss of each condition.
+    """
 
     def __init__(self, items, processor):
-        self.rows = items[["text", "audio_path", "answer"]].to_dict("records")
+        columns = ["text", "audio_path", "answer"]
+        if "condition" in items.columns:
+            unknown = set(items["condition"]) - set(CONDITIONS)
+            if unknown:
+                raise ValueError(f"unknown conditions {sorted(unknown)}; expected {CONDITIONS}")
+            columns.append("condition")
+        self.rows = items[columns].to_dict("records")
         self.processor = processor
 
     def __len__(self):
@@ -112,7 +122,10 @@ class TrainItems(Dataset):
 
     def __getitem__(self, index):
         row = self.rows[index]
-        return encode_example(self.processor, row["text"], row["audio_path"], row["answer"])
+        example = encode_example(self.processor, row["text"], row["audio_path"], row["answer"])
+        if "condition" in row:
+            example["condition_id"] = torch.tensor(CONDITIONS.index(row["condition"]))
+        return example
 
 
 class TimeBudgetCallback(TrainerCallback):

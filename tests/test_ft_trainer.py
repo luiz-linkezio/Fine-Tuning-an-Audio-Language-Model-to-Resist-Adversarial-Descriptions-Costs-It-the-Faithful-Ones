@@ -156,3 +156,24 @@ def test_loss_through_a_peft_model(trainer, tiny_model, batch):
         assert torch.allclose(loss, reference_loss(tiny_model, batch), atol=1e-5)
     finally:
         peft_model.unload()
+
+
+def test_loss_per_condition_is_logged(trainer, tiny_model, batch):
+    tagged = dict(batch, condition_ids=torch.tensor([1, 3]))  # adversarial, neutral
+    with torch.no_grad():
+        loss = trainer.compute_loss(tiny_model, dict(tagged))
+    assert torch.allclose(loss, reference_loss(tiny_model, batch), atol=1e-5)
+    inputs = {k: v for k, v in batch.items() if k != "labels"}
+    with torch.no_grad():
+        logits = tiny_model(**inputs).logits
+    expected = {}
+    for row, name in ((0, "adversarial"), (1, "neutral")):
+        targets = batch["labels"][row, 1:]
+        mask = targets != IGNORE_INDEX
+        expected[name] = F.cross_entropy(logits[row, :-1][mask].float(), targets[mask]).item()
+    logs = {}
+    trainer.log(logs)
+    assert set(logs) >= {"loss_adversarial", "loss_neutral"} and "loss_faithful" not in logs
+    for name, value in expected.items():
+        assert abs(logs[f"loss_{name}"] - value) < 1e-3
+    assert trainer._condition_loss is None
