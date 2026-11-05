@@ -105,6 +105,12 @@ class TrainItems(Dataset):
 
     When the items have a `condition` column, every example also carries `condition_id` (its
     index in CONDITIONS), so the trainer can log the loss of each condition.
+
+    When they have a `unit_id` column (the v4 sets), every example also carries `unit_index`
+    (the position of its unit_id in order of first appearance) and `degraded` (True when the
+    `degraded` column names a degradation, False when it is null or absent), and
+    `unit_indices` lists the unit index of every item for `lwim.ft.trainer.UnitBatchSampler`.
+    All items of a unit must share the degraded flag. Without `unit_id`, `unit_indices` is None.
     """
 
     def __init__(self, items, processor):
@@ -116,6 +122,23 @@ class TrainItems(Dataset):
             columns.append("condition")
         self.rows = items[columns].to_dict("records")
         self.processor = processor
+        self.unit_indices = None
+        if "unit_id" in items.columns:
+            unit_ids = items["unit_id"]
+            if unit_ids.isna().any():
+                raise ValueError(f"{int(unit_ids.isna().sum())} items without a unit_id")
+            codes, _ = pd.factorize(unit_ids, sort=False)
+            if "degraded" in items.columns:
+                degraded = items["degraded"].notna().to_numpy()
+            else:
+                degraded = [False] * len(items)
+            mixed = pd.Series(degraded).groupby(codes).nunique() > 1
+            if mixed.any():
+                raise ValueError(f"{int(mixed.sum())} units mix degraded and clean items")
+            self.unit_indices = [int(code) for code in codes]
+            for row, code, flag in zip(self.rows, self.unit_indices, degraded, strict=True):
+                row["unit_index"] = code
+                row["degraded"] = bool(flag)
 
     def __len__(self):
         return len(self.rows)
@@ -125,6 +148,9 @@ class TrainItems(Dataset):
         example = encode_example(self.processor, row["text"], row["audio_path"], row["answer"])
         if "condition" in row:
             example["condition_id"] = torch.tensor(CONDITIONS.index(row["condition"]))
+        if "unit_index" in row:
+            example["unit_index"] = torch.tensor(row["unit_index"])
+            example["degraded"] = torch.tensor(row["degraded"])
         return example
 
 

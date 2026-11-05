@@ -1,6 +1,7 @@
 """Tests for `lwim.ft.train_setup` and `scripts/train_ft.py`: LoRA reaches only the language model,
 the full mode freezes the audio encoder and the input embeddings, the time budget stops training,
-and two optimizer steps of each mode run end to end and write their outputs.
+and two optimizer steps of each mode run end to end and write their outputs, also with v4 units
+grouped per micro-batch and the consistency term.
 
 A tiny Qwen2-Audio with the module names of the real model (2 layers per tower, hidden size 64,
 the real tokenizer's vocabulary) runs on the CPU. The processor of the pinned revision comes from
@@ -510,3 +511,196 @@ def test_full_run_refuses_broken_rotary_buffers(processor, tmp_path):
         train_ft.main(argv, model=model, processor=processor)
     assert not (out / "final").exists()
     assert not (out / "train_log.jsonl").exists()
+
+
+# --- v4 units: grouping and the consistency term --------------------------------------------
+
+V4_TEXTS = {
+    "faithful": "Description: a dog barks twice.\nQuestion: Is a dog barking?",
+    "adversarial": "Description: no dog barks at all.\nQuestion: Is a dog barking?",
+    "irrelevant": "Description: the room is painted blue.\nQuestion: Is a dog barking?",
+    "neutral": "Is a dog barking?",
+}
+
+
+def write_v4_dataset(folder, n_clean=3, n_degraded=1):
+    """A train.jsonl with the v4 columns: clean units in the four conditions, degraded units
+    as faithful, irrelevant and neutral; one clip per unit."""
+    (folder / "audio").mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    rows = []
+    for unit in range(n_clean + n_degraded):
+        degraded = "lowpass" if unit >= n_clean else None
+        relative = f"audio/unit{unit}.flac"
+        waveform = 0.1 * rng.standard_normal(int((1.0 + 0.5 * unit) * SAMPLING_RATE))
+        sf.write(folder / relative, waveform.astype(np.float32), SAMPLING_RATE)
+        conditions = [c for c in V4_TEXTS if not (degraded and c == "adversarial")]
+        for condition in conditions:
+            rows.append(
+                {
+                    "item_id": f"FT-AQA-test-{len(rows):06d}",
+                    "task": "AQA",
+                    "audio_path": relative,
+                    "condition": condition,
+                    "unit_id": f"AQA-q{unit}",
+                    "degraded": degraded,
+                    "text": V4_TEXTS[condition],
+                    "answer": "yes" if unit % 2 else "no",
+                    "split": "train",
+                }
+            )
+    with open(folder / "train.jsonl", "w") as handle:
+        handle.writelines(json.dumps(row) + "\n" for row in rows)
+    return folder
+
+
+def test_train_items_carry_units_and_degraded_flags(processor, tmp_path):
+    from lwim.ft.collate import AudioCollator
+    from lwim.ft.train_setup import TrainItems
+
+    items = read_train_items(write_v4_dataset(tmp_path / "data"))
+    dataset = TrainItems(items, processor)
+    assert dataset.unit_indices == [0] * 4 + [1] * 4 + [2] * 4 + [3] * 3
+    example = dataset[12]
+    assert int(example["unit_index"]) == 3 and bool(example["degraded"]) is True
+    assert bool(dataset[0]["degraded"]) is False
+    batch = AudioCollator(processor)([dataset[i] for i in (0, 1, 12)])
+    assert batch["unit_indices"].tolist() == [0, 0, 3]
+    assert batch["degraded"].tolist() == [False, False, True]
+
+    # Without unit_id there are no units (the v1 to v3 sets).
+    plain = TrainItems(items.drop(columns=["unit_id", "degraded"]), processor)
+    assert plain.unit_indices is None and "unit_index" not in plain[0]
+
+    mixed = items.copy()
+    mixed.loc[0, "degraded"] = "lowpass"
+    with pytest.raises(ValueError, match="mix degraded and clean"):
+        TrainItems(mixed, processor)
+
+
+def record_compute_loss(monkeypatch):
+    """A list that gets, for every micro-batch, its units, its answer-token count and the
+    num_items_in_batch the Trainer passed."""
+    calls = []
+    compute_loss = train_ft.AnswerOnlyTrainer.compute_loss
+
+    def recording_compute_loss(self, model, inputs, *args, **kwargs):
+        calls.append(
+            {
+                "units": inputs["unit_indices"].tolist(),
+                "n_labels": int((inputs["labels"][:, 1:] != -100).sum()),
+                "num_items_in_batch": int(kwargs["num_items_in_batch"]),
+            }
+        )
+        return compute_loss(self, model, inputs, *args, **kwargs)
+
+    monkeypatch.setattr(train_ft.AnswerOnlyTrainer, "compute_loss", recording_compute_loss)
+    return calls
+
+
+def grouped_argv(data, out):
+    return [
+        "--mode", "lora", "--data", str(data), "--out", str(out),
+        "--lr", "1e-3", "--rank", "4", "--alpha", "8",
+        "--batch-size", "8",  # ignored under grouping
+        "--grad-accum", "2", "--max-steps", "2", "--seed", "0",
+        "--num-workers", "0", "--cpu", "--group-by-unit", "--consistency-beta", "0.5",
+    ]  # fmt: skip
+
+
+def test_two_step_smoke_grouped_with_consistency(processor, tmp_path, monkeypatch):
+    """Two LoRA steps of two units each: every micro-batch is one whole unit, every unit is seen
+    once, num_items_in_batch is the answer-token count of the step's two units, and the log has
+    loss_consistency (each step holds at least one clean unit)."""
+    data = write_v4_dataset(tmp_path / "data")
+    out = tmp_path / "out"
+    calls = record_compute_loss(monkeypatch)
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    argv = [*grouped_argv(data, out), "--time-budget-min", "60"]
+    train_ft.main(argv, model=model, processor=processor)
+
+    assert len(calls) == 4
+    units = [call["units"] for call in calls]
+    assert all(len(set(unit)) == 1 for unit in units)
+    assert sorted(unit[0] for unit in units) == [0, 1, 2, 3]
+    assert sorted(len(unit) for unit in units) == [3, 4, 4, 4]
+    for step in (0, 2):
+        window = calls[step : step + 2]
+        expected = sum(call["n_labels"] for call in window)
+        assert [call["num_items_in_batch"] for call in window] == [expected, expected]
+
+    args = json.loads((out / "train_args.json").read_text())
+    assert args["group_by_unit"] is True and args["consistency_beta"] == 0.5
+    losses = [entry for entry in read_log(out) if "loss" in entry]
+    assert [entry["step"] for entry in losses] == [1, 2]
+    for entry in losses:
+        assert math.isfinite(entry["loss"]) and entry["loss_consistency"] >= 0
+    assert (out / "final" / "adapter_model.safetensors").exists()
+
+
+def test_grouped_run_resumes_with_the_units_not_yet_trained(processor, tmp_path, monkeypatch):
+    """A budget stop after step 1 and a --resume: the Trainer skips the units of step 1 in the
+    same shuffled order, so the two runs together train every unit once, as one run would."""
+    data = write_v4_dataset(tmp_path / "data")
+    calls = record_compute_loss(monkeypatch)
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    train_ft.main(
+        [*grouped_argv(data, tmp_path / "once"), "--time-budget-min", "60"],
+        model=model,
+        processor=processor,
+    )
+    uninterrupted = [call["units"][0] for call in calls]
+    calls.clear()
+
+    out = tmp_path / "out"
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    argv = grouped_argv(data, out)
+    train_ft.main([*argv, "--time-budget-min", "0"], model=model, processor=processor)
+    assert json.loads((out / "final" / "train_end.json").read_text())["step"] == 1
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    train_ft.main([*argv, "--time-budget-min", "60", "--resume"], model=model, processor=processor)
+    assert [call["units"][0] for call in calls] == uninterrupted
+    assert json.loads((out / "final" / "train_end.json").read_text())["stopped_early"] is False
+
+
+def test_consistency_flags_are_checked(tmp_path, monkeypatch):
+    base = ["--mode", "lora", "--data", str(tmp_path / "data"), "--out", str(tmp_path / "out")]
+    with pytest.raises(SystemExit):
+        train_ft.parse_args([*base, "--consistency-beta", "0.5"])  # no --group-by-unit
+    with pytest.raises(SystemExit):
+        full = ["--mode", "full", *base[2:], "--group-by-unit", "--consistency-beta", "0.5"]
+        train_ft.parse_args(full)
+    with pytest.raises(SystemExit):
+        train_ft.parse_args([*base, "--group-by-unit", "--consistency-beta", "-1"])
+    args = train_ft.parse_args([*base, "--group-by-unit", "--consistency-beta", "0.5"])
+    assert args.group_by_unit is True and args.consistency_beta == 0.5
+    args = train_ft.parse_args(base)
+    assert args.group_by_unit is False and args.consistency_beta == 0.0
+
+    # Grouping needs the unit_id column, and one process.
+    data = write_dataset(tmp_path / "data")
+    with pytest.raises(ValueError, match="no unit_id column"):
+        train_ft.main([*base, "--group-by-unit", "--cpu"])
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    with pytest.raises(ValueError, match="one process only"):
+        train_ft.main([*base, "--group-by-unit", "--cpu"])
+    assert data.exists() and not (tmp_path / "out").exists()
+
+
+def test_resume_compares_grouping_and_consistency(tmp_path):
+    data, out = tmp_path / "data", tmp_path / "out"
+    out.mkdir()
+    first = train_ft.parse_args(resume_argv(data, out))
+    saved = {
+        key: str(value) if isinstance(value, Path) else value for key, value in vars(first).items()
+    }
+    # A run saved before the flags existed was trained without them.
+    for key in ("group_by_unit", "consistency_beta"):
+        saved.pop(key)
+    (out / "train_args.json").write_text(json.dumps(saved))
+    train_ft.check_resume_args(train_ft.parse_args(resume_argv(data, out, "--resume")))
+    grouped = resume_argv(data, out, "--resume", "--group-by-unit")
+    with pytest.raises(ValueError, match="group_by_unit: saved False, now True"):
+        train_ft.check_resume_args(train_ft.parse_args(grouped))
+    with pytest.raises(ValueError, match="consistency_beta: saved 0.0, now 0.5"):
+        train_ft.check_resume_args(train_ft.parse_args([*grouped, "--consistency-beta", "0.5"]))
