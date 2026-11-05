@@ -112,9 +112,10 @@ PyTorch precisa ser build CUDA 12.8 ou mais novo para a RTX 5070; o `pyproject.t
 
 ## Status
 
-Atualizado em 2026-11-01.
+Atualizado em 2026-11-05.
 
 - Feito: reprodução do artigo base em bf16 e 4 bits ([docs/resultados-reproducao.md](docs/resultados-reproducao.md)); análises de onde o texto vence (logit lens, probes de classe, knockout de atenção em 4 bits, `scripts/attention_knockout.py`); código do fine-tuning e conjuntos `data/ft/v1`, `v2` e `v3`; LoRA de rank 16 e 64 e a corrida `v3`, com DEV no `v2`; E1 do base e do rank 16 ([docs/resultados-finetuning.md](docs/resultados-finetuning.md)).
 - Resultado principal: no MCR-Bench inteiro, o rank 16 leva a acurácia adversarial a 92,8 no AQA, 93,4 no VSC e 43,9 no SER, mas a fiel cai para 85,0, 96,6 e 69,8. No AQA e no VSC ele passou a ignorar a descrição.
-- Na fila do Apuana: o modelo inteiro (FT2, job 18363 no node9, D27 e D28) e o DEV dele (18364).
-- Falta: E1 do modelo inteiro; E1 do rank 64 e da `v3` (opcionais); R3 e R4; a arbitragem.
+- O modelo inteiro (FT2, job 18363 no node9, D27 e D28) falhou em 2026-11-04 no teste de entrada, antes da corrida longa: o checkpoint de ativação do FSDP recalcula as camadas com o cache de chaves e valores ligado, e o comprimento das chaves dobra no backward. Precisa de correção e novo envio.
+- O rank 64 foi abandonado (D29).
+- Falta: corrigir e rodar o modelo inteiro e o E1 dele; E1 da `v3` (opcional); R3 e R4; a arbitragem.

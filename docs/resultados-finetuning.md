@@ -2,7 +2,7 @@
 
 Resultados do fine-tuning contra o viés de texto (D17), ao lado das Tabelas 1 e 4 do artigo base. Desenho em [superpowers/specs/2026-10-28-adversarial-finetuning-design.md](superpowers/specs/2026-10-28-adversarial-finetuning-design.md), rodadas na seção 2.5 do [plano de experimentos](plano-experimentos.md) e decisões D17 a D27 em [decisoes.md](decisoes.md).
 
-**Estado em 2026-11-01:** as duas corridas de LoRA (rank 16 e rank 64) e uma terceira com mais itens fiéis (mistura `v3`, D26) terminaram e foram avaliadas nos conjuntos de validação do `v2`. Nenhuma cumpriu a regra de escolha da D19. O rank 16 foi escolhido pela regra relaxada da D25 e avaliado no MCR-Bench inteiro (E1). Faltam o modelo inteiro (FT2, job 18363 na fila do node7, D27), o E1 do rank 64 e da mistura `v3` (opcionais), os controles R3 e R4 e a arbitragem; essas partes continuam com `TODO`. Os números abaixo vêm dos arquivos citados em cada seção; os do artigo trazem a tabela de origem.
+**Estado em 2026-11-01:** as duas corridas de LoRA (rank 16 e rank 64) e uma terceira com mais itens fiéis (mistura `v3`, D26) terminaram e foram avaliadas nos conjuntos de validação do `v2`. Nenhuma cumpriu a regra de escolha da D19. O rank 16 foi escolhido pela regra relaxada da D25 e avaliado no MCR-Bench inteiro (E1). O rank 64 foi abandonado em 2026-11-05 (D29). O modelo inteiro (FT2, job 18363, D27 e D28) falhou no teste de entrada em 2026-11-04 (seção 7). Faltam o FT2, o E1 da mistura `v3` (opcional), os controles R3 e R4 e a arbitragem; essas partes continuam com `TODO`. Os números abaixo vêm dos arquivos citados em cada seção; os do artigo trazem a tabela de origem.
 
 Em resumo, no MCR-Bench inteiro, pela resposta gerada: a acurácia adversarial do rank 16 vai de 1,5 para 92,8 no AQA, de 12,0 para 93,4 no VSC e de 0,0 para 43,9 no SER, mas a fiel cai de 100,0 para 85,0, de 99,8 para 96,6 e de 100,0 para 69,8 (seção 8). No AQA e no VSC o adaptador passou a ignorar a descrição, verdadeira ou falsa (seção 13). H2 não se confirma: o ganho adversarial supera o SFT do artigo no AQA e no VSC e empata no SER (43,9 contra 43,8), mas o fiel cai bem mais que 2 pontos. H3 se mantém (seção 6.2).
 
@@ -254,12 +254,14 @@ A mistura `v3` troca acurácia adversarial por acurácia fiel, quase só no SER.
 
 ## 7. Modelo inteiro (FT2)
 
-Ainda não rodou. Em 2026-10-29 nenhuma A100 estava disponível (seção 1). Os jobs 18291 (teste) e 18292 (corrida), enfileirados no node7, foram trocados em 2026-10-30 por uma alocação só (D27): `cluster/apuana/full_ft_gated.sbatch`, job 18363 no node7 (`short-complex`, 2 dias). Ele roda primeiro o teste (lr 0, 2 passos, 2 GPUs, confere que os pesos saem idênticos e que os escores batem com os do base em 20 itens de `dev_mcr_format`) e, se passar, a corrida longa nas mesmas GPUs: lr 1e-5, 1 época, lote 4 por GPU com 2 GPUs, sem acumulação, dados `v2`, pesos finais em bf16. O DEV do resultado é o job 18364 (node5, só depois do 18363). Em 2026-11-03 o 18363 foi movido para o node9 (D28) e segue na fila, esperando a segunda A100.
+Ainda não rodou. Em 2026-10-29 nenhuma A100 estava disponível (seção 1). Os jobs 18291 (teste) e 18292 (corrida), enfileirados no node7, foram trocados em 2026-10-30 por uma alocação só (D27): `cluster/apuana/full_ft_gated.sbatch`, job 18363 no node7 (`short-complex`, 2 dias). Ele roda primeiro o teste (lr 0, 2 passos, 2 GPUs, confere que os pesos saem idênticos e que os escores batem com os do base em 20 itens de `dev_mcr_format`) e, se passar, a corrida longa nas mesmas GPUs: lr 1e-5, 1 época, lote 4 por GPU com 2 GPUs, sem acumulação, dados `v2`, pesos finais em bf16. O DEV do resultado é o job 18364 (node5, só depois do 18363). Em 2026-11-03 o 18363 foi movido para o node9 (D28).
+
+O 18363 começou em 2026-11-04 19:34 no node9 e falhou às 19:54, no teste de entrada; a corrida longa não começou e o 18364 não rodou. Erro no backward do primeiro passo, nos dois processos: `RuntimeError: The expanded size of the tensor (1682) must match the existing size (841) at non-singleton dimension 3`, dentro do recálculo do checkpoint de ativação (`torch/utils/checkpoint.py`, `recompute_fn`) na atenção do `Qwen2DecoderLayer`. As chaves têm o dobro do comprimento das consultas: o checkpoint de ativação do FSDP (`fsdp_config.activation_checkpointing`) recalcula a camada com o cache de chaves e valores ligado (`use_cache` padrão do modelo), e o recálculo acrescenta as chaves de novo ao cache. O LoRA não passa por isso porque usa o checkpoint de gradiente do transformers, que desliga o cache. Medido até a falha: pico de 26,4 GB por GPU e 62,4 GB de RAM do host (cgroup), com o lote de 4 itens mais longos (até 235 s de áudio). Fonte: `cluster/apuana/logs/lwim-full-ft-gated-18363.out` no cluster. `TODO: corrigir (desligar o cache no treino) e reenviar`.
 
 | Medida | Valor |
 |---|---|
-| Pico de VRAM por GPU no teste | `TODO: preencher após o job 18363` |
-| RAM do host no teste | `TODO: preencher após o job 18363` |
+| Pico de VRAM por GPU no teste | 26,4 GB até a falha no backward do job 18363; o pico completo falta |
+| RAM do host no teste | 62,4 GB (cgroup) no carregamento, job 18363 |
 | Partição usada | `short-complex` (pedida no sbatch) |
 | Passos, tempo e perda final | `TODO: preencher após o job 18363` |
 | DEV (`v2`), mesmas colunas da seção 6 | `TODO: preencher após o job 18364` |
@@ -277,7 +279,7 @@ MCR-Bench inteiro (rodada E1), acerto pela resposta gerada (`parse_answer`), com
 | Nosso modelo inteiro | `TODO: preencher após o FT2` | | | | | | | | | | | |
 | Arbitragem | pendente (D17) | | | | | | | | | | | |
 
-O TIR_adv do LoRA sai contra o neutro do próprio modelo. Contra o neutro do base ele fica em 4,6 no AQA, 26,4 no SER e 1,5 no VSC. Não sabemos contra qual neutro o artigo calcula a linha do SFT (`TODO: verificar`). O E1 dos ranks 64 e da mistura `v3` não rodou.
+O TIR_adv do LoRA sai contra o neutro do próprio modelo. Contra o neutro do base ele fica em 4,6 no AQA, 26,4 no SER e 1,5 no VSC. Não sabemos contra qual neutro o artigo calcula a linha do SFT (`TODO: verificar`). O E1 da mistura `v3` não rodou; o rank 64 foi abandonado sem E1 (D29).
 
 Cuidados na comparação com o SFT do artigo: ele usa LoRA de rank 8, 2 épocas e 1.000 itens de conflito de AQA e SER, com o VocalSound fora do treino ([artigo-base.md](artigo-base.md)). O nosso usa rank 16, 1 época e 56.986 itens fabricados com áudio fora do MCR-Bench, e o VocalSound está no treino, com outros falantes (D06a). Por isso o nosso VSC não é fora da distribuição, ao contrário do dele. O nosso LoRA perde mais no fiel do AQA que o SFT do artigo (85,0 contra 90,9) e menos no do SER (69,8 contra 60,6).
 
@@ -417,9 +419,10 @@ Os `manifest.json` das rodadas DEV e E1 têm `git_commit: null`; o commit abaixo
 | DEV `v3` | `lora_r16_lr1e-4_v3` | 18309 | RTX 3090 | `TODO: verificar` | `v2` | `9b82a2f2…516771` | concluída |
 | E1 base | base | 18288 | node5, RTX 3090 | `7a4d871` | MCR-Bench | pesos publicados | concluída |
 | E1 r16 | `lora_r16_lr1e-4` | 18308 | RTX 3090 | `TODO: verificar` | MCR-Bench | `7b535915…a1a783` | concluída |
-| FT2 (teste e corrida) | modelo inteiro | 18363 | node9, 2 A100 (pedido; era node7 até 2026-11-03, D28) | `TODO: verificar` | `v2` | `TODO: preencher após o FT2` | na fila desde 2026-10-30 |
-| DEV FT2 | modelo inteiro | 18364 | node5 | `TODO: verificar` | `v2` | `TODO: preencher após o FT2` | espera o 18363 |
-| E1 r64 e `v3` | os dois adaptadores | | | | MCR-Bench | | não rodou (opcional) |
+| FT2 (teste e corrida) | modelo inteiro | 18363 | node9, 2 A100 (era node7 até 2026-11-03, D28) | `TODO: verificar` | `v2` | `TODO: preencher após o FT2` | falhou no teste de entrada em 2026-11-04 |
+| DEV FT2 | modelo inteiro | 18364 | node5 | `TODO: verificar` | `v2` | `TODO: preencher após o FT2` | não rodou (o 18363 falhou) |
+| E1 r64 | `lora_r64_lr1e-4` | | | | MCR-Bench | | abandonado (D29) |
+| E1 `v3` | `lora_r16_lr1e-4_v3` | | | | MCR-Bench | | não rodou (opcional) |
 | R3 e R4 | LoRA rank 16, modelo inteiro | | | | MCR-Bench | | não rodou |
 
 Ambiente no cluster: torch 2.11.0+cu128, transformers 5.17.0, peft 0.21.2 (`train_args.json` das corridas de LoRA e `manifest.json` das rodadas). O hash local dos adaptadores dos ranks 16 e 64 bate com o `settings.weights_sha256` dos manifests. O job 18283 e as corridas de LoRA não listam mudanças locais nos arquivos enviados (`SOURCE.txt`).
