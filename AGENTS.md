@@ -90,6 +90,9 @@ uv run python scripts/train_ft.py --mode lora --precision 4bit --data <dir> \
     --out outputs/ft/smoke --max-steps 2 --batch-size 1 --rank 8 --alpha 16 --lr 1e-4   # teste local
 uv run python scripts/evaluate.py --run outputs/runs/E1_bf16_<tag> --baseline outputs/runs/E1_bf16_base [--exclude-ser-suspect]
 uv run python scripts/evaluate.py --run outputs/runs/DEV_bf16_<tag>_dev_mcr_format --splits none
+uv run python scripts/shortcut_report.py --items data/ft/v4/dev_paired.jsonl \
+    --runs outputs/runs/DEV_bf16_<tag>_dev_paired ... --baseline outputs/runs/DEV_bf16_<base>_dev_paired \
+    --out outputs/selection/v4                                           # validação pareada e regra de escolha (D32)
 uv run pytest
 
 # Apuana (depois de push.sh e setup_env.sh; detalhes no cabeçalho de cada sbatch)

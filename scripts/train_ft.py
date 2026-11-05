@@ -4,7 +4,8 @@ Reads `<data>/train.jsonl` (items of `scripts/build_ft_dataset.py`, `audio_path`
 folder) and writes to `<out>/`:
     train_args.json   the arguments, the sha256 of train.jsonl, versions and world size;
     train_log.jsonl   one line per Trainer log: the loss of every optimizer step (and the loss of
-                      each condition, `loss_<condition>`), then an end line;
+                      each condition, `loss_<condition>`, and `loss_consistency` with
+                      --consistency-beta), then an end line;
     final/            the LoRA adapter (with the projector), or the whole model in bf16, and
                       train_end.json (step, max_steps, stopped_early).
 
@@ -27,6 +28,14 @@ Modes (see `lwim.ft.train_setup`):
           checks its rotary position buffers before the first step (`RotaryBufferCheck`).
           Rank 0 writes the gathered weights in bf16.
 
+Unit grouping and the consistency term (run D of the retrain design, LoRA, one process):
+    --group-by-unit        every micro-batch holds the items of one unit (`unit_id` column of
+                           the v4 sets: 3 or 4 items), units shuffled with --seed, a new order
+                           each epoch; --batch-size is then ignored and --grad-accum counts units.
+    --consistency-beta B   adds B * KL(p_neutral || p_item) of the adversarial and irrelevant
+                           items of the clean units (see `lwim.ft.trainer`); needs
+                           --group-by-unit, not with --mode full. The log gets loss_consistency.
+
 The time budget (--time-budget-min) is the wall time from the start of the script, and the save
 margin is taken out of it here and only here: training stops when less than `SAVE_MARGIN_S`
 (10 minutes, for writing the full bf16 weights) is left, or on SIGUSR1, and the final weights
@@ -38,6 +47,9 @@ Usage:
         --time-budget-min 230 --seed 0
     torchrun --standalone --nproc_per_node=2 scripts/train_ft.py --mode full \
         --data data/ft/v1 --out outputs/ft/full --lr 1e-5 --max-steps 2000 --time-budget-min 230
+    python scripts/train_ft.py --mode lora --data data/ft/v4 --out outputs/ft/run_d \
+        --lr 1e-4 --rank 16 --alpha 32 --epochs 1 --grad-accum 2 \
+        --group-by-unit --consistency-beta 0.5 --time-budget-min 230 --seed 0
     # local smoke test on the 12 GB GPU
     python scripts/train_ft.py --mode lora --precision 4bit --data <dir> \
         --out outputs/ft/smoke --max-steps 2 --batch-size 1 --rank 8 --alpha 16 --lr 1e-4
@@ -97,7 +109,9 @@ def parse_args(argv=None):
     parser.add_argument("--rank", type=int, default=16, help="LoRA rank")
     parser.add_argument("--alpha", type=int, default=32, help="LoRA alpha")
     parser.add_argument("--epochs", type=float, default=1.0)
-    parser.add_argument("--batch-size", type=int, default=1, help="per process")
+    parser.add_argument(
+        "--batch-size", type=int, default=1, help="per process; ignored with --group-by-unit"
+    )
     parser.add_argument("--grad-accum", type=int, default=1)
     parser.add_argument("--max-steps", type=int, default=-1, help="overrides --epochs when > 0")
     parser.add_argument(
@@ -127,6 +141,17 @@ def parse_args(argv=None):
     parser.add_argument(
         "--gradient-checkpointing", action="store_true", help="LoRA (full mode uses FSDP's)"
     )
+    parser.add_argument(
+        "--group-by-unit",
+        action="store_true",
+        help="one unit (unit_id) per micro-batch; one process only, --batch-size ignored",
+    )
+    parser.add_argument(
+        "--consistency-beta",
+        type=float,
+        default=0.0,
+        help="weight of the KL to the neutral item of the unit (needs --group-by-unit, LoRA)",
+    )
     parser.add_argument("--num-workers", type=int, default=2, help="data loader workers")
     parser.add_argument("--cpu", action="store_true", help="train on the CPU (tests)")
     args = parser.parse_args(argv)
@@ -134,6 +159,12 @@ def parse_args(argv=None):
         parser.error("--mode full needs --precision bf16")
     if args.mode == "full" and args.resume:
         parser.error("--mode full keeps no checkpoints to resume from")
+    if args.consistency_beta < 0:
+        parser.error("--consistency-beta must be >= 0")
+    if args.consistency_beta > 0 and not args.group_by_unit:
+        parser.error("--consistency-beta needs --group-by-unit")
+    if args.consistency_beta > 0 and args.mode == "full":
+        parser.error("--consistency-beta is for --mode lora only")
     return args
 
 
@@ -281,9 +312,11 @@ RESUME_KEYS = (
     "max_steps",
     "seed",
     "warmup",
+    "group_by_unit",
+    "consistency_beta",
 )
 # Values of RESUME_KEYS that runs saved before the key existed were trained with.
-RESUME_DEFAULTS = {"warmup": 0.03}
+RESUME_DEFAULTS = {"warmup": 0.03, "group_by_unit": False, "consistency_beta": 0.0}
 
 
 def checkpoint_folders(out):
@@ -381,6 +414,8 @@ def main(argv=None, model=None, processor=None):
     args = parse_args(argv)
     world_size = int(os.environ.get("WORLD_SIZE", "1"))
     use_fsdp = args.mode == "full" and world_size > 1
+    if args.group_by_unit and world_size > 1:
+        raise ValueError(f"--group-by-unit supports one process only; WORLD_SIZE is {world_size}")
     log_path = args.out / "train_log.jsonl"
     final_dir = args.out / "final"
     if args.resume:
@@ -402,6 +437,10 @@ def main(argv=None, model=None, processor=None):
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
     items = read_train_items(args.data)
+    if args.group_by_unit and "unit_id" not in items.columns:
+        raise ValueError(f"--group-by-unit: {args.data}/train.jsonl has no unit_id column")
+    if args.consistency_beta > 0 and "condition" not in items.columns:
+        raise ValueError(f"--consistency-beta: {args.data}/train.jsonl has no condition column")
     training_args = training_arguments(args, world_size)  # starts torch.distributed under torchrun
     set_seed(args.seed)
     if model is None:
@@ -460,6 +499,8 @@ def main(argv=None, model=None, processor=None):
         train_dataset=TrainItems(items, processor),
         data_collator=AudioCollator(processor),
         callbacks=callbacks,
+        group_by_unit=args.group_by_unit,
+        consistency_beta=args.consistency_beta,
     )
     # An explicit folder: True would make the Trainer take the newest checkpoint-*, complete or not.
     trainer.train(resume_from_checkpoint=str(resume_from) if resume_from else None)
