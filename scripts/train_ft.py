@@ -58,7 +58,8 @@ Usage:
         --group-by-unit --consistency-beta 0.5 --time-budget-min 230 --seed 0
     python scripts/train_ft.py --mode lora --data data/ft/v5 --out outputs/ft/run_e \
         --lr 1e-4 --rank 16 --alpha 32 --epochs 1 --grad-accum 2 \
-        --group-by-unit --consistency-beta 0.5 --neutral-gamma 1 --seed 0
+        --group-by-unit --consistency-beta 0.5 --neutral-gamma 1 --save-steps 500 \
+        --keep-checkpoints 0 --seed 0
     # local smoke test on the 12 GB GPU
     python scripts/train_ft.py --mode lora --precision 4bit --data <dir> \
         --out outputs/ft/smoke --max-steps 2 --batch-size 1 --rank 8 --alpha 16 --lr 1e-4
