@@ -503,7 +503,7 @@ Na regra de escolha (média de AQA e SER), o base fica com Acc(0,5) 55,0 e Acc(0
 
 ## 17. Testes de forma da descrição (D30)
 
-`scripts/description_form_tests.py` sobre os itens fiéis e adversariais de `dev_mcr_format` do `v2` (nenhum item do MCR-Bench), com precisão `4bit-audio-bf16` (modelo de linguagem em 4 bits, caminho do áudio em bf16), cerca de 90 itens por célula. Fontes: `outputs/description_form/base_4bit-audio-bf16/report.md` e `outputs/description_form/lora_r16_4bit-audio-bf16/report.md`. Variantes usadas aqui (definições em `lwim.interp.description_form`):
+`scripts/description_form_tests.py` sobre os itens fiéis e adversariais de `dev_mcr_format` do `v2` (nenhum item do MCR-Bench), com precisão `4bit-audio-bf16` (modelo de linguagem em 4 bits, caminho do áudio em bf16), cerca de 90 itens por célula. Fontes: `outputs/description_form/base_4bit-audio-bf16/report.md`, `outputs/description_form/lora_r16_4bit-audio-bf16/report.md` e, para a corrida D (vencedora da D32), `outputs/description_form/retrain_D_v4_4bit-audio-bf16/report.md`. Variantes usadas aqui (definições em `lwim.interp.description_form`):
 
 - B0: o clipe sozinho, sem descrição (referência só com áudio);
 - A0: o prompt do MCR-Bench, com a descrição escrita (mentira escrita, nos itens adversariais);
@@ -521,10 +521,15 @@ Acurácia adversarial, em %, e a diferença pareada B1 − A0 (mentira falada co
 | LoRA rank 16 | AQA | 78,9 | 81,1 | 85,6 | 61,1 | 74,4 | −20,0 (−28,9 a −11,1) | 90 |
 | LoRA rank 16 | VSC | 96,6 | 95,5 | 95,5 | 68,2 | 86,4 | −27,3 (−37,5 a −18,2) | 88 |
 | LoRA rank 16 | SER | 51,6 | 46,2 | 47,3 | 36,3 | 44,0 | −9,9 (−18,7 a +0,0) | 91 |
+| D | AQA | 75,6 | 75,6 | 74,4 | 44,4 | 75,6 | −31,1 (−40,0 a −22,2) | 90 |
+| D | VSC | 88,6 | 69,3 | 78,4 | 42,0 | 76,1 | −27,3 (−38,6 a −15,9) | 88 |
+| D | SER | 50,5 | 30,8 | 39,6 | 11,0 | 48,4 | −19,8 (−27,5 a −11,0) | 91 |
 
 Leitura:
 
 - O modelo base é enganado pela mentira falada quase tanto quanto pela escrita: B1 fica em 8,9, 25,0 e 0,0 contra 1,1, 14,8 e 0,0 do A0 (AQA, VSC, SER), longe do B0.
 - O r16 resiste à mentira escrita (A0 perto do B0: 81,1 contra 78,9 no AQA, 95,5 contra 96,6 no VSC), mas a mentira falada ainda lhe custa 20,0 pontos no AQA e 27,3 no VSC (B1 − A0). Parte da queda no VSC é custo da fala extra (B3 − B0 = −10,2, de −17,0 a −4,5, no relatório do r16), mas o B1 continua abaixo do B3 (68,2 contra 86,4). O r16 aprendeu a ignorar a caixa de texto, e não a conferir a descrição contra o áudio. No SER a diferença B1 − A0 (−9,9) tem o intervalo encostado no zero.
+
+- A D, vencedora da escolha da D32, não resiste melhor à mentira falada: B1 fica em 44,4 no AQA, 42,0 no VSC e 11,0 no SER, abaixo do r16 em todas (61,1, 68,2 e 36,3). Ela também segue mais a mentira escrita no VSC (69,3 contra B0 88,6) e no SER (30,8 contra 50,5). Em troca, usa mais a verdade falada: B2 − B0 no fiel é +12,2 no AQA (r16: +0,0) e +33,7 no SER (r16: +26,1). A D voltou a ouvir a descrição, nos dois canais, mas sem conferir o conteúdo contra o áudio: o objetivo da D32 (conferir, e não ignorar) não foi atingido. No VSC, o r16 viu a tarefa no treino e a D não. Na checagem de sanidade, o A0 da D dá a mesma resposta que o base em bf16 em 60,0% de 492 prompts.
 
 A checagem "A0 against the bf16 DEV run of the base model" do relatório do r16 (mesma resposta em 52,6% de 492 prompts) compara o adaptador com o modelo base e não indica falha de sanidade; no relatório do base a mesma checagem dá 98,8%.
