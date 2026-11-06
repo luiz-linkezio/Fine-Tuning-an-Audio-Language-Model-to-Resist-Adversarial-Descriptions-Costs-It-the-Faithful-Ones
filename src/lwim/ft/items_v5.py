@@ -429,10 +429,14 @@ def make_items_v5(
             available = len(train_units)
             n_max = per_task_cap // ITEMS_PER_UNIT
             rng = _rng(seed, "v5", "select", task)
-            if task == "AQA":  # every "yes" question enters; the cap draws at random
+            if task == "AQA":  # every "yes" question enters, so the cap must not bind
                 if len(train_units) > n_max:
-                    keep = {id(u) for u in rng.sample(train_units, n_max)}
-                    train_units = [u for u in train_units if id(u) in keep]
+                    raise ValueError(
+                        f"AQA: {len(train_units)} train units are available but the cap holds "
+                        f"{n_max} (per_task_cap {per_task_cap} // {ITEMS_PER_UNIT}); every "
+                        "\"yes\" question must enter, so raise --per-task-cap to at least "
+                        f"{len(train_units) * ITEMS_PER_UNIT}"
+                    )
                 kept = train_units
             else:
                 if "AQA" in report["train"]:

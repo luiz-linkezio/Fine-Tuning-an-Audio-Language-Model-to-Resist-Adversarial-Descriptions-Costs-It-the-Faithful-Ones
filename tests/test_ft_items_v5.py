@@ -449,10 +449,19 @@ def test_without_caption_pairs(pool):
     assert set(plain.train.query("task == 'AQA'")["question_origin"]) == {"clotho_aqa"}
 
 
-def test_cap_limits_units(pool):
-    small = build(pool, cap=4 * 40)
-    units = small.train.groupby("task")["unit_id"].nunique()
-    assert units["AQA"] == 40 and units["SER"] == 40
+def test_cap_limits_ser_units_by_the_aqa_ratio(pool):
+    full = build(pool)
+    aqa = full.train.query("task == 'AQA'")["unit_id"].nunique()
+    capped = build(pool, cap=4 * aqa)  # holds every AQA unit, no more
+    units = capped.train.groupby("task")["unit_id"].nunique()
+    assert units["AQA"] == aqa and units["SER"] <= aqa
+
+
+def test_aqa_cap_that_binds_fails_loudly(pool):
+    full = build(pool)
+    aqa = full.train.query("task == 'AQA'")["unit_id"].nunique()
+    with pytest.raises(ValueError, match=rf"{aqa} train units are available.*--per-task-cap"):
+        build(pool, cap=4 * (aqa - 1))
 
 
 def test_unit_ids_of_pool_questions(v5, pool):
@@ -474,7 +483,7 @@ def test_ser_labels_cover_acted_classes(v5):
 
 def test_write_dataset_v5(tmp_path, pool):
     script = load_script()
-    small_v5 = build(pool, cap=4 * 15, dev_paired_units={"AQA": 4, "SER": 4, "VSC": 4})
+    small_v5 = build(pool, dev_paired_units={"AQA": 4, "SER": 4, "VSC": 4})
     used = pd.concat([small_v5.train, small_v5.dev, small_v5.control])
     keys = set(zip(used["source"], used["clip_id"]))
     small = pool[[k in keys for k in zip(pool["source"], pool["clip_id"])]].copy()
