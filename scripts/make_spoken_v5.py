@@ -7,12 +7,17 @@ Kokoro is not a project dependency; it runs in an environment layered over the p
 Reads <data>/speech_jobs.jsonl (`speech_path`, `voice`, `text`) and writes the files at
 <data>/<speech_path> (so <data>/speech/<id>.flac) plus <data>/speech/index.jsonl with item id (the
 file name without extension), voice, text, file name and duration, the format that
-`scripts/check_spoken_descriptions.py` reads. A second run skips the files already there. Before
+`scripts/check_spoken_descriptions.py` reads. A second run skips the files already there; each
+file is written to a temporary name in its folder and renamed, so an interrupted run leaves no
+truncated FLAC to skip (leftover `.partial` files are overwritten). Once per run it writes
+<data>/speech/kokoro.json with the repo id and the installed `kokoro` version. Before
 synthesizing, it fails if any voice of the jobs does not load in Kokoro.
 """
 
 import argparse
+import importlib.metadata
 import json
+import os
 import time
 from pathlib import Path
 
@@ -30,6 +35,14 @@ def speak(pipeline, text, voice):
     chunks = [np.asarray(audio, dtype=np.float32) for _, _, audio in pipeline(text, voice=voice)]
     audio = np.concatenate(chunks)
     return librosa.resample(audio, orig_sr=KOKORO_RATE, target_sr=TARGET_RATE).astype(np.float32)
+
+
+def write_flac(path, audio):
+    """Write `audio` to `path` through a temporary file in the same folder, so `path` is either
+    absent or complete."""
+    partial = path.with_name(path.name + ".partial")
+    sf.write(partial, audio, TARGET_RATE, format="FLAC")
+    os.replace(partial, path)
 
 
 def check_voices(pipeline, voices):
@@ -58,6 +71,11 @@ def main():
 
     pipeline = KPipeline(lang_code="a", repo_id=REPO)
     check_voices(pipeline, {job["voice"] for job in jobs})
+    (args.data / "speech").mkdir(parents=True, exist_ok=True)
+    (args.data / "speech" / "kokoro.json").write_text(
+        json.dumps({"repo_id": REPO, "kokoro": importlib.metadata.version("kokoro")}, indent=2)
+        + "\n"
+    )
 
     start = time.time()
     index = []
@@ -65,7 +83,7 @@ def main():
         path = args.data / job["speech_path"]
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
-            sf.write(path, speak(pipeline, job["text"], job["voice"]), TARGET_RATE)
+            write_flac(path, speak(pipeline, job["text"], job["voice"]))
         index.append(
             {
                 "item_id": path.stem,
