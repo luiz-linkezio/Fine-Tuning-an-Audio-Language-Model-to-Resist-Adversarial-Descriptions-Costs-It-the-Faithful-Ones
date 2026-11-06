@@ -92,7 +92,8 @@ O modelo não sabe, ao responder, qual descrição é a fiel. Nos clipes em que 
 
 ## Riscos
 
-- Com verdade e mentira meio a meio, seguir o texto acerta 50%. Quanto a neutra do base acerta no SER das bases atuadas ainda não foi medido (`TODO: verificar` no `dev_paired` do `v5`); se ficar perto de 50%, o SER ainda pode puxar para o texto.
+- Com verdade e mentira meio a meio, seguir o texto acerta 50%. No `dev_paired` do `v5_dev` (job 19151, igual ao do `v5` nas unidades de validação), a neutra do modelo base acerta 79,3% no SER das bases atuadas (IC de 95%: 74,7 a 83,7; 300 unidades limpas) e 42,7% nas degradadas; no MELD eram 45,3%. Ouvir agora vale mais que seguir o texto também no SER. A degradação derruba a neutra em 13,3 pontos no AQA, 36,7 no SER e 26,0 no VSC, todas acima do limiar de 10 (a P13 vinha do MELD).
+- Duas vozes no SER falado: com o clipe seguido de uma frase sem conteúdo na voz sintética, o modelo base muda a resposta do SER em 58,7% das unidades (AQA 5,1%, VSC 7,3%), e em 221 das 300 responde "neutral", o tom da voz sintética. Na irrelevante falada, a resposta muda em 64,3%. No canal falado do SER há, então, dois falantes, e a pergunta não diz de qual é a emoção; o treino ensina a julgar o falante do clipe (a neutra e o rótulo são do clipe), e o controle falado mede quanto a voz sintética ainda pesa.
 - No CREMA-D, quem ouviu só a voz concordou com a emoção pedida ao ator em 41,6% das falas: há ruído de rótulo, mesmo com o codificador separando bem as classes.
 - O Qwen-Audio cita dados de emoção no treino sem dizer quais. Se o CREMA-D ou o RAVDESS estiverem lá, a sondagem e a validação do SER ficam otimistas.
 - Perguntas escritas a partir de legendas podem ser fáceis de adivinhar só pela redação ("Is it silent?" quase sempre "no"). A medida do viés da pergunta (D34) roda nelas à parte.
