@@ -11,6 +11,9 @@ with the labels (`read_check`). This script draws the sample and writes:
   bank file it was drawn from.
 
     uv run python -I scripts/caption_check_sheet.py
+
+An existing CSV with any `heard` answer is never overwritten, since the pair fills it by hand;
+`--force` replaces it anyway.
 """
 
 import argparse
@@ -73,6 +76,14 @@ def write_check_csv(sample, bank_hash, path):
             writer.writerow([row.clip_id, row.question, row.label, "", bank_hash])
 
 
+def has_answers(path):
+    """Whether the CSV at `path` exists and any of its `heard` cells is not empty."""
+    if not path.is_file():
+        return False
+    with open(path, newline="") as handle:
+        return any((row.get("heard") or "").strip() for row in csv.DictReader(handle))
+
+
 def clotho_audio_paths():
     """clip_id -> the original ClothoAQA audio file."""
     frame = sources.load_clotho_aqa()
@@ -86,7 +97,12 @@ def main(argv=None, audio_paths=None):
     parser.add_argument("--csv", type=Path, default=DEFAULT_CSV, help="the sheet to fill in")
     parser.add_argument("--n", type=int, default=CHECK_SAMPLE_SIZE)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--force", action="store_true", help="overwrite a CSV that already holds answers"
+    )
     args = parser.parse_args(argv)
+    if not args.force and has_answers(args.csv):
+        parser.error(f"{args.csv} already holds answers in `heard`; --force overwrites them")
 
     sample = check_sample(load_caption_questions(args.bank), n=args.n, seed=args.seed)
     audio_paths = clotho_audio_paths() if audio_paths is None else audio_paths

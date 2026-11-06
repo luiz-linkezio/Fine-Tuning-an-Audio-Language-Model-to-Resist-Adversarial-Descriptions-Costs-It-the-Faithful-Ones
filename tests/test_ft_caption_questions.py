@@ -531,3 +531,26 @@ def test_sheet_script_fails_on_a_clip_without_audio(tmp_path):
             ],
             audio_paths={"c0.wav": tmp_path / "c0.wav"},
         )
+
+
+def test_sheet_script_refuses_to_overwrite_answers_without_force(tmp_path):
+    sheet = load_sheet_script()
+    rows = [q(f"c{i}.wav", f"Is a car {i} passing?", "yes") for i in range(5)]
+    audio = {r.clip_id: tmp_path / r.clip_id for r in rows}
+    for path in audio.values():
+        path.write_bytes(b"")
+    bank = tmp_path / "bank.jsonl"
+    bank.write_text("".join(json.dumps(r.__dict__) + "\n" for r in rows))
+    csv_path = tmp_path / "check.csv"
+    argv = ["--bank", str(bank), "--out", str(tmp_path / "o"), "--csv", str(csv_path), "--n", "5"]
+    sheet.main(argv, audio_paths=audio)  # an empty sheet is replaced freely
+    sheet.main(argv, audio_paths=audio)
+    frame = pd.read_csv(csv_path, keep_default_na=False)
+    frame.loc[0, "heard"] = "yes"
+    frame.to_csv(csv_path, index=False)
+    filled = csv_path.read_text()
+    with pytest.raises(SystemExit):
+        sheet.main(argv, audio_paths=audio)
+    assert csv_path.read_text() == filled
+    sheet.main([*argv, "--force"], audio_paths=audio)
+    assert (pd.read_csv(csv_path, keep_default_na=False)["heard"] == "").all()
