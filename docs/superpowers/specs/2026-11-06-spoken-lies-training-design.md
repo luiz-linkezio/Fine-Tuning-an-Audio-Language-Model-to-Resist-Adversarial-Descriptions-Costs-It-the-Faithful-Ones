@@ -20,7 +20,7 @@ Um treino em que nem "seguir o texto" nem "ignorar o texto" compensem, e só con
 
 - Só LoRA, rank 16, alpha 32, lr 1e-4, a receita da D: lotes por unidade e termo de consistência com β = 0,5 (`--group-by-unit --consistency-beta 0,5`).
 - VSC fora do treino, como na D32: segue como tarefa nunca vista.
-- Uma corrida (E), com checkpoints a cada 250 passos. Uma segunda corrida, sem o termo de consistência, só se a E vencer e houver tempo.
+- Uma corrida (E), de uma época, com checkpoints a cada 500 passos (escolha da dupla em 2026-11-06; nas corridas da D32 a validação parou de subir antes do fim da época). Uma segunda corrida, sem o termo de consistência, só se a E vencer e houver tempo.
 
 ## Conjunto `v5`
 
