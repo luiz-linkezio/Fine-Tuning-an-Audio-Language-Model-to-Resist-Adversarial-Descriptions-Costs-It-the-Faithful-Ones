@@ -339,6 +339,15 @@ def test_train_items_carry_loss_weight_one_when_the_column_is_missing(tmp_path):
     assert [row["loss_weight"] for row in dataset.rows] == [0.5, 1.0, 2.0, 1.0]
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_train_items_refuse_a_non_finite_loss_weight(tmp_path, bad):
+    data = write_dataset(tmp_path / "data")
+    items = read_train_items(data)
+    items["loss_weight"] = [1.0, 1.0, bad, 1.0]
+    with pytest.raises(ValueError, match=rf"{items['item_id'].iloc[2]}.*not a finite"):
+        TrainItems(items, processor=None)
+
+
 def run_two_steps(mode, processor, tmp_path):
     data = write_dataset(tmp_path / f"data-{mode}")
     out = tmp_path / f"out-{mode}"

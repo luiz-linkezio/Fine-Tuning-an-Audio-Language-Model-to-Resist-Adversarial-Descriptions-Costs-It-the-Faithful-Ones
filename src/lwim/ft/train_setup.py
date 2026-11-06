@@ -182,8 +182,11 @@ class TrainItems(Dataset):
             columns.append("condition")
         self.rows = items[columns].to_dict("records")
         weights = items["loss_weight"] if "loss_weight" in items.columns else [1.0] * len(items)
-        for row, weight in zip(self.rows, weights, strict=True):
+        names = items["item_id"] if "item_id" in items.columns else range(len(items))
+        for row, weight, name in zip(self.rows, weights, names, strict=True):
             row["loss_weight"] = float(weight)
+            if not math.isfinite(row["loss_weight"]):
+                raise ValueError(f"{name}: loss_weight {weight!r} is not a finite number")
         self.processor = processor
         self.unit_indices = None
         if "unit_id" in items.columns:
