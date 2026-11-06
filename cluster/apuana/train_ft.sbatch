@@ -6,7 +6,7 @@
 #SBATCH --ntasks=1                        # one task; torchrun starts one process per GPU
 #SBATCH --cpus-per-task=8                 # audio decoding in the data loader; 16 with 2 GPUs
 #SBATCH --mem=60G                         # LoRA; full model: 62G in short-simple, 200G in short-complex
-#SBATCH --time=08:00:00                   # TODO: verificar after the LoRA pilot (Task 10, step 2)
+#SBATCH --time=08:00:00                   # the LoRA pilot ran (job 18284); set --time per run on the command line
 #SBATCH --signal=B:USR1@300               # tell this shell 5 minutes before --time
 #SBATCH --output=cluster/apuana/logs/%x-%j.out
 
@@ -23,6 +23,7 @@
 #         sbatch -p short-complex --gres=gpu:2 --cpus-per-task=16 --mem=200G cluster/apuana/train_ft.sbatch
 # Before the first long MODE=full run: smoke_full_ft.sbatch (lr 0, 2 steps, then the checkpoint
 # gate), with the long run queued after it with --dependency=afterok (see that file's header).
+# MODE=full, smoke_full_ft.sbatch and full_ft_gated.sbatch are unused since D31 (2026-11-05).
 # Evaluate the result after it ends (eval_ft.sbatch), queued now:
 #     ADAPTER=outputs/ft/<RUN>/final TAG=<RUN> ROUND=DEV sbatch --dependency=afterok:<job id> cluster/apuana/eval_ft.sbatch
 #     (MODE=full: CHECKPOINT=outputs/ft/<RUN>/final instead of ADAPTER)
@@ -33,7 +34,11 @@
 #     RUN=<name>              output folder outputs/ft/<RUN> (default <MODE>_<job id>)
 #     FT_VERSION=v1           dataset folder data/ft/<FT_VERSION> (pushed by push.sh)
 #     TRAIN_ARGS="..."        the other train_ft.py flags: --lr --rank --alpha --epochs
-#                             --batch-size --grad-accum --max-steps --seed
+#                             --batch-size --grad-accum --max-steps --seed --warmup
+#                             --gradient-checkpointing (D22: the LoRA runs on RTX 3090s use it)
+#                             --save-steps --keep-checkpoints (0 keeps every checkpoint)
+#                             --group-by-unit --consistency-beta (run D of the retrain, D32:
+#                             one unit per micro-batch, LoRA on one GPU only)
 #     MIN_VRAM_GB=75          abort if the GPU we got is smaller
 #     TIME_BUDGET_MIN=<int>   override the budget computed from the job's time left (wall minutes
 #                             for train_ft.py, its 10-minute save margin included)

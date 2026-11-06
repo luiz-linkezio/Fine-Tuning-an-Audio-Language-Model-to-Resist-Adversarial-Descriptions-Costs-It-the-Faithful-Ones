@@ -8,6 +8,13 @@ does) and the end-of-turn token. Only those tokens carry labels; everything else
 
 Labels repeat the input ids at the labelled positions; the shift (position t predicts token
 t + 1) happens in the loss.
+
+An example may also carry `condition_id` (the index of its condition in CONDITIONS); the
+collator then stacks them as `condition_ids`, which the trainer uses to log the loss of each
+condition and to find the neutral item of a unit. Items of the v4 sets also carry
+`unit_index` (an integer per unit: one AQA question or one SER clip) and `degraded` (whether
+the unit's audio is the degraded copy), stacked as `unit_indices` and `degraded`; the trainer
+uses them for the consistency term.
 """
 
 import torch
@@ -18,6 +25,7 @@ from lwim.model.prompts import build_inputs
 END_OF_TURN_ID = 151645  # <|im_end|>
 PAD_ID = 151643  # <|endoftext|>, the tokenizer's pad token; never the end-of-turn token
 IGNORE_INDEX = -100
+CONDITIONS = ("faithful", "adversarial", "irrelevant", "neutral")
 
 
 def encode_example(processor, text, audio_path, answer):
@@ -69,4 +77,11 @@ class AudioCollator:
             batch[key] = rows
         for key in ("input_features", "feature_attention_mask"):
             batch[key] = torch.stack([example[key] for example in examples])
+        for key, batch_key in (
+            ("condition_id", "condition_ids"),
+            ("unit_index", "unit_indices"),
+            ("degraded", "degraded"),
+        ):
+            if key in examples[0]:
+                batch[batch_key] = torch.stack([example[key] for example in examples])
         return batch

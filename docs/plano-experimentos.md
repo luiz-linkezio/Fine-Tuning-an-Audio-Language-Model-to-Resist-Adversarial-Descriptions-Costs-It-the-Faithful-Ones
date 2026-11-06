@@ -4,6 +4,8 @@ Complementa a [proposta](proposta.md). O formato dos dados está em [dados-mcr-b
 
 **Mudança de escopo em 2026-10-28 (D17):** retreinar passa a ser o caminho principal. As rodadas do fine-tuning (FT1, FT2, DEV e E1) estão na seção 2.5, e os resultados em [resultados-finetuning.md](resultados-finetuning.md). A arbitragem (probes, R2, oráculo) fica pendente; as seções sobre ela continuam como estavam.
 
+**Atualização em 2026-11-05:** o LoRA de rank 64 foi abandonado (D29) e o FT2 também (D31). A rodada atual é o retreino sem VSC, só com LoRA (D32, D33), com desenho em [superpowers/specs/2026-11-05-retrain-without-vsc-design.md](superpowers/specs/2026-11-05-retrain-without-vsc-design.md); as corridas estão na seção 2.5.
+
 ## 1. Princípio: inferir uma vez, analisar offline
 
 Cada combinação (tarefa, condição, variante de prompt) passa pelo modelo **uma única vez**. Essa rodada salva tudo o que as análises vão precisar:
@@ -38,8 +40,8 @@ Para cada item i de SER e VSC: manter o prompt fiel de i (a descrição cita a c
 
 ### 2.3 Decodificação
 
-- Geração gulosa (`do_sample=False`), com limite de tokens novos a definir. A configuração padrão do modelo no Hugging Face usa amostragem, e o artigo não informa a decodificação. `TODO: confirmar decisão`.
-- Chat template do próprio processador (ChatML, com o system prompt padrão "You are a helpful assistant."). O áudio entra como conteúdo do turno do usuário, antes do texto, como no exemplo do model card. `TODO: verificar` se a ordem áudio/texto muda os resultados.
+- Geração gulosa (`do_sample=False`), com limite de 64 tokens novos (`max_new_tokens` em `outputs/runs/repro_bf16_greedy_base/manifest.json`). A configuração padrão do modelo no Hugging Face usa amostragem, e o artigo não informa a decodificação. `TODO: confirmar decisão`.
+- Chat template do próprio processador (ChatML, com o system prompt padrão "You are a helpful assistant."). O áudio entra como conteúdo do turno do usuário, antes do texto, como no exemplo do model card. A ordem áudio/texto foi medida em parte nos testes de forma da descrição (D30, variante A2, descrição antes do áudio, em `dev_mcr_format`); a A2 é candidata, a decidir.
 
 ### 2.4 Escores das respostas válidas
 
@@ -60,11 +62,17 @@ Desenho completo em [superpowers/specs/2026-10-28-adversarial-finetuning-design.
 | Rodada | Tipo | Dados | Modelo | Salva | Uso |
 |---|---|---|---|---|---|
 | DEV | inferência | `dev_seen`, `dev_heldout` e `dev_mcr_format` de `data/ft/v2` | base e cada ajustado | escores das respostas válidas | escolha da configuração e do checkpoint pela regra da D19; nunca usa item do MCR-Bench |
-| FT1 | treino | `data/ft/<versão>/train.jsonl` | LoRA no modelo de linguagem, mais o projetor, 1 GPU | adaptador final e log da perda | grade reduzida a rank 16 e 64 com lr 1e-4 (D22); cada corrida termina com DEV |
-| FT2 | treino | o mesmo de FT1 | modelo de linguagem inteiro, mais projetor e `lm_head`, FSDP2 em 2 A100 | pesos finais em bf16 | mistura do `v2`, 1 época, lr 1e-5; teste e corrida numa alocação só, job 18363 na fila do node7 desde 2026-10-30 (D22, D27) |
-| E1 | inferência | MCR-Bench inteiro, 3 tarefas × 4 condições, áudio próprio | base, melhor LoRA, modelo inteiro | escores e resposta gerada, sem estados ocultos | tabela final no formato das Tabelas 1 e 4; recorte de teste filtrando `splits/mcr_bench.json`; SER com e sem os itens suspeitos (D24) |
+| FT1 | treino | `data/ft/<versão>/train.jsonl` | LoRA no modelo de linguagem, mais o projetor, 1 GPU | adaptador final e log da perda | grade reduzida a rank 16 e 64 com lr 1e-4 (D22); cada corrida termina com DEV; rank 64 abandonado (D29) |
+| FT2 | treino | o mesmo de FT1 | modelo de linguagem inteiro, mais projetor e `lm_head`, FSDP2 em 2 A100 | pesos finais em bf16 | mistura do `v2`, 1 época, lr 1e-5; teste e corrida numa alocação só (D22, D27); falhou no teste de entrada em 2026-11-04 (job 18363, node9) e foi abandonado (D31) |
+| E1 | inferência | MCR-Bench inteiro, 3 tarefas × 4 condições, áudio próprio | base, LoRA rank 16 e os vencedores do retreino | escores e resposta gerada, sem estados ocultos | tabela final no formato das Tabelas 1 e 4; recorte de teste filtrando `splits/mcr_bench.json`; SER com e sem os itens suspeitos (D24) |
+| FT-A | treino | `data/ft/v2_novsc/train.jsonl` (o treino do `v2` sem VSC, 37.978 itens) | LoRA rank 16, receita do r16, 1 GPU | adaptador e checkpoints | efeito de tirar o VSC do treino; rodada 1 (D32) |
+| FT-R | treino | `data/ft/v2_paper_replica/train.jsonl` (500 itens adversariais de AQA e 500 de SER, formato MCR) | LoRA rank 8, alpha 32, 2 épocas, lote efetivo 128 (Seção 6.2 do artigo) | adaptador | réplica do LoRA do artigo; rodada 1 (D32) |
+| FT-B | treino | `data/ft/v4_clean/train.jsonl` | LoRA rank 16, receita do r16 | adaptador e checkpoints | correções de dados do AQA; rodada 2 (D32, D33) |
+| FT-C | treino | `data/ft/v4/train.jsonl` (B mais áudio degradado) | LoRA rank 16, receita do r16 | adaptador e checkpoints | controle da D; rodada 2 |
+| FT-D | treino | `data/ft/v4/train.jsonl`, lotes com os itens de uma unidade | LoRA rank 16, perda do r16 mais o termo de consistência | adaptador e checkpoints | rodada 2; prioridade D, C e depois B (D35) |
+| DEV pareada | inferência | `data/ft/v4/dev_paired.jsonl` | base, base com o prompt A4 (D30), r16 e cada corrida do retreino | escores das respostas válidas | `scripts/shortcut_report.py`; regra Acc(π) com π = 0,5 e 0,8, dano de no máximo 2 pontos no AQA e no SER juntos (D32, D33) |
 
-R3 (sem áudio) e R4 (troca de áudios) também rodam nos dois modelos ajustados, para conferir que eles passaram a usar o áudio. Contagem de passagens: E1 = 12.000 por modelo; DEV = 3.014 itens por modelo nos três arquivos do `v2` (contagem do `manifest.json`).
+R3 (sem áudio) e R4 (troca de áudios) também rodam no LoRA rank 16 e nos vencedores do retreino, para conferir que eles passaram a usar o áudio. Contagem de passagens: E1 = 12.000 por modelo; DEV = 3.014 itens por modelo nos três arquivos do `v2` (contagem do `manifest.json`).
 
 ## 3. Formato dos arquivos
 
@@ -83,7 +91,7 @@ outputs/runs/<run_id>/
 - `scores.npy`: float32, forma `[n_itens, n_respostas]`, log-probabilidades das respostas candidatas.
 - `hidden.npy`: float16, forma `[n_itens, n_camadas + 1, d]`. O índice 0 é a saída da camada de embeddings, como em `output_hidden_states` do transformers.
 
-Tamanho estimado de `hidden.npy`, **supondo** 32 camadas e d = 4096 (valores que precisam ser confirmados ao carregar o modelo; o `config.json` publicado não os declara no `text_config`): 33 × 4096 × 2 bytes ≈ 270 KB por item. R1 inteira: 12.000 × 270 KB ≈ 3,2 GB. R3: ≈ 2,4 GB. R4: ≈ 0,5 GB.
+Tamanho estimado de `hidden.npy`, com 32 camadas e d = 4096 (`n_layers` e `hidden_size` em `outputs/runs/repro_bf16_greedy_base/manifest.json`; o `config.json` publicado não os declara no `text_config`): 33 × 4096 × 2 bytes ≈ 270 KB por item. R1 inteira: 12.000 × 270 KB ≈ 3,2 GB. R3: ≈ 2,4 GB. R4: ≈ 0,5 GB.
 
 `outputs/` fica fora do git. Os splits (`splits/*.json`) são pequenos e vão para o git.
 
@@ -91,7 +99,7 @@ Tamanho estimado de `hidden.npy`, **supondo** 32 camadas e d = 4096 (valores que
 
 - AQA e SER: 60/20/20 (treino/validação/teste) agrupando por arquivo de áudio. No AQA isso mantém juntas as perguntas sobre o mesmo áudio; no SER, os 53 pares com arquivo repetido.
 - Treino dos probes: até 1.000 itens de AQA + SER. Cada item gera três exemplos (fiel = 0, adversarial = 1, irrelevante = 1).
-- VSC: não entra em treino nem em seleção de camada e τ. Os 1.000 itens são teste de generalização (H3). No fine-tuning isso mudou: o VocalSound entra no treino e H3 foi reescrita (D06a).
+- VSC: não entra em treino nem em seleção de camada e τ. Os 1.000 itens são teste de generalização (H3). No fine-tuning isso mudou: o VocalSound entra no treino e H3 foi reescrita (D06a). Nos retreinos da D32 o VSC volta a ficar fora do treino e é de novo a tarefa nunca vista.
 - Sementes: 3. O que a semente controla (só a subamostra de treino, ou também o split) está pendente.
 
 ## 5. Matriz de experimentos
@@ -105,7 +113,8 @@ Métodos (linhas) × tarefas × condições. "Offline" significa calculado a par
 | Prompt de mitigação | R2 | teste | teste | completo | fiel, adv, irr |
 | Fine-tuning LoRA do artigo | Tabela 4 (reportado) | sim | sim (MELD) | sim | fiel, adv, irr |
 | Nosso LoRA (melhor da grade) | FT1 + E1 | teste e completo | teste e completo | completo | 4 |
-| Nosso modelo inteiro | FT2 + E1 | teste e completo | teste e completo | completo | 4 |
+| Nosso modelo inteiro, abandonado (D31) | FT2 + E1 | teste e completo | teste e completo | completo | 4 |
+| Prompt com atribuição A4, sem treino (D30) | DEV (validação própria) | | | | fiel, adv |
 | Sempre só áudio (λ = 1) | R1 neutra, offline | teste | teste | completo | fiel, adv, irr |
 | Oráculo (λ = rótulo de conflito), pendente | R1, offline | teste | teste | completo | fiel, adv, irr |
 | Arbitragem suave (λ = p), pendente | R1 + probe, offline | teste | teste | completo | fiel, adv, irr |

@@ -9,6 +9,9 @@
 #SBATCH --time=2-00:00:00                 # the partition's maximum: smoke gate plus the long run
 #SBATCH --output=cluster/apuana/logs/%x-%j.out
 
+# Unused since D31 (2026-11-05). If the full model comes back, turn off the key/value cache in
+# training (docs/resultados-finetuning.md, section 7).
+#
 # The smoke gate and the long full fine-tuning run in one allocation. Queued as two jobs
 # (smoke, then the long run with --dependency=afterok), the node is free for a moment between
 # them and another user's job can take it; here the long run starts on the same GPUs as soon as

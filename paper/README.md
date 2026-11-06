@@ -21,7 +21,8 @@ Em 2026-11-01 o rascunho compilou com TeX Live 2026 em 11 páginas, sem `Overful
 
 ### Overleaf
 
-Compacte `main.tex`, `references.bib`, `sections/` e `figures/` (sem `build/`) e, no Overleaf,
+Compacte `main.tex`, `references.bib` e `sections/` (sem `build/`; não há pasta `figures/`, as
+figuras são TikZ dentro de `sections/analysis.tex` e `sections/finetuning.tex`) e, no Overleaf,
 use New Project, Upload Project. O padrão (pdfLaTeX, documento principal `main.tex`) funciona
 como está.
 
@@ -60,6 +61,7 @@ como está.
 
 A regra de escolha relaxada, a corrida com a mistura `v3` e o ajuste do modelo inteiro numa alocação só estão registrados como D25 a D27 em `docs/decisoes.md`, e `docs/resultados-finetuning.md` tem os mesmos números do artigo (branch `feat/adversarial-finetuning`, commit `409ac7a`).
 
-- Substituir a seção do ajuste do modelo inteiro quando o job no Apuana rodar, e incluir os
-  controles R3 e R4 quando existirem.
+- O ajuste do modelo inteiro foi abandonado em 2026-11-05 (D31): reescrever a frase sobre ele e o
+  `\todo` de `sections/finetuning.tex:51` (que ainda cita o job 18363 na fila do node7). Incluir
+  os controles R3 e R4 quando existirem.
 - Leitura final da dupla.

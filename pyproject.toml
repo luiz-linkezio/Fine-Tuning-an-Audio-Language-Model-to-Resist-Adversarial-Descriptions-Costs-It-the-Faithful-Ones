@@ -1,5 +1,6 @@
 # Dependency versions are pinned by uv.lock (see docs/decisoes.md, D14), not here.
-# The lock was created locally on 2026-09-30; it still has to be checked on Apuana (P12).
+# The lock was created locally on 2026-09-30; the Apuana runs use it too (torch 2.11.0+cu128 on an
+# RTX 3090 in outputs/runs/repro_bf16_greedy_base/manifest.json).
 
 [project]
 name = "lwim"
@@ -21,6 +22,7 @@ dependencies = [
     "soundfile",
     "numpy",
     "scikit-learn",
+    "scipy",           # signal filters in lwim.ft.degrade; already installed through librosa
     "pandas",
     "pyyaml",
     "tqdm",
@@ -41,7 +43,8 @@ build-backend = "hatchling.build"
 packages = ["src/lwim"]
 
 # PyTorch CUDA 12.8 wheels. The index https://download.pytorch.org/whl/cu128 was
-# reachable on 2026-09-29. TODO: confirm the CUDA driver on Apuana supports it.
+# reachable on 2026-09-29. The Apuana runs use torch 2.11.0+cu128 on an RTX 3090
+# (outputs/runs/repro_bf16_greedy_base/manifest.json).
 [[tool.uv.index]]
 name = "pytorch-cu128"
 url = "https://download.pytorch.org/whl/cu128"

@@ -6,7 +6,7 @@ Contexto para agentes de código (Claude Code, Codex e similares) que trabalham 
 
 **Listen When It Matters**: arbitragem condicionada ao conflito para reduzir o viés de texto em modelos de áudio e linguagem. Projeto da disciplina IN1157 (Sistemas Inteligentes Híbridos, CIn/UFPE, 2026.2), dupla Luiz Henrique Brito e José Ronaldo, prazo de cerca de 4 semanas a partir de 2026-09-29.
 
-Artigo base: Wang et al., *When Audio and Text Disagree: Revealing Text Bias in Large Audio-Language Models*, EMNLP 2025 (MCR-Bench). Os LALMs seguem o texto quando ele contradiz o áudio, mas os estados ocultos separam texto fiel de adversarial (Tabela 3 do artigo). Nossa proposta usa esse sinal na inferência: um probe linear estima a probabilidade p de conflito e a regra z = (1 − λ)·z_AT + λ·z_A mistura os escores com áudio e texto e só com áudio. Era sem retreinar o modelo; desde 2026-10-28 retreinar é permitido e é o caminho principal (D17): LoRA e ajuste do modelo de linguagem inteiro contra o viés de texto, e a arbitragem ficou pendente.
+Artigo base: Wang et al., *When Audio and Text Disagree: Revealing Text Bias in Large Audio-Language Models*, EMNLP 2025 (MCR-Bench). Os LALMs seguem o texto quando ele contradiz o áudio, mas os estados ocultos separam texto fiel de adversarial (Tabela 3 do artigo). Nossa proposta usa esse sinal na inferência: um probe linear estima a probabilidade p de conflito e a regra z = (1 − λ)·z_AT + λ·z_A mistura os escores com áudio e texto e só com áudio. Era sem retreinar o modelo; desde 2026-10-28 retreinar é permitido e é o caminho principal (D17): LoRA e ajuste do modelo de linguagem inteiro contra o viés de texto (o modelo inteiro foi abandonado, D31; os retreinos sem VSC da D32 são só com LoRA), e a arbitragem ficou pendente.
 
 ## Onde está cada coisa
 
@@ -15,19 +15,26 @@ Artigo base: Wang et al., *When Audio and Text Disagree: Revealing Text Bias in 
 | `docs/artigo-base.md` | Resumo do artigo com números por tabela e lista de inconsistências internas |
 | `docs/dados-mcr-bench.md` | Formato real dos JSONs, estatísticas, problemas nos dados, tokenização das respostas |
 | `docs/proposta.md` | Objetivos, hipóteses H1 a H3, método, controles, trabalho relacionado |
-| `docs/plano-experimentos.md` | Rodadas R0 a R5 e as do fine-tuning (FT1, FT2, DEV, E1), formato dos arquivos, matriz de experimentos, métricas, cronograma |
+| `docs/plano-experimentos.md` | Rodadas R0 a R5 e as do fine-tuning (FT1, FT2 abandonado, retreinos da D32, DEV, E1), formato dos arquivos, matriz de experimentos, métricas, cronograma |
 | `docs/decisoes.md` | Decisões tomadas (D01...) e pendentes (P01...) |
 | `docs/superpowers/specs/2026-10-28-adversarial-finetuning-design.md` | Desenho do fine-tuning: dados, guarda contra vazamento, fabricação dos itens, treino, avaliação |
 | `docs/superpowers/plans/2026-10-28-adversarial-finetuning.md` | Plano de implementação do fine-tuning, tarefa por tarefa |
-| `docs/resultados-finetuning.md` | Resultados do fine-tuning ao lado das Tabelas 1 e 4: conjuntos, validação, escolha do LoRA, E1 e procedência; o modelo inteiro, R3 e R4 ainda com `TODO` |
+| `docs/superpowers/specs/2026-11-05-retrain-without-vsc-design.md` | Desenho do retreino sem VSC (D32): corridas A, R, B, C e D, conjunto `v4`, termo de consistência, validação pareada e regra de escolha |
+| `docs/resultados-finetuning.md` | Resultados do fine-tuning ao lado das Tabelas 1 e 4: conjuntos, validação, escolha do LoRA, E1, procedência, retreino sem VSC e testes de forma da descrição (D30); R3, R4 e os retreinos da D32 ainda com `TODO`; FT2 abandonado (D31) |
 | `docs/resultados-reproducao.md` | Nossos números ao lado dos do artigo (Tabelas 1, 3 e 4, Figuras 4 a 6), bf16 e 4 bits, com intervalos e procedência das rodadas |
 | `docs/referencias.bib` | BibTeX conferido |
+| `docs/comparacao-benchmarks.md` | Comparação dos formatos de benchmark de conflito áudio-texto (base da D15) |
+| `docs/explainer/` | Página "Onde o texto vence" (interpretabilidade), com fontes e `build.py`; uso no `README.md` da pasta |
+| `docs/guia-notebook-reproducao.pdf`, `docs/Qwen2_Audio_Arquitetura.pdf`, `docs/IN1157 Etapa 1 - ... .pdf` | Guia do notebook de reprodução (cita os nomes do notebook), arquitetura do Qwen2-Audio e proposta da Etapa 1 da disciplina |
+| `paper/` | Rascunho do artigo em IEEEtran; compilação e pendências em `paper/README.md` |
+| `notebooks/` | `reproduction.ipynb` (reprodução do artigo base), `interpretability.ipynb` e `architecture.ipynb` |
 | `configs/` | `base.yaml` + `local.yaml` (4 bits) + `apuana.yaml` (bf16) |
-| `src/lwim/` | Pacote: data, model, inference, probes, arbitration, eval, reporting, ft |
-| `src/lwim/ft/` | Fine-tuning: fontes de treino (`sources`), guarda contra vazamento (`guard`), banco de textos (`text_bank`), fabricação dos itens (`items`), collator (`collate`), perda só na resposta (`trainer`), preparo de LoRA e modelo inteiro (`train_setup`) |
-| `resources/ft/text_bank/` | Banco de textos versionado (afirmações do AQA, famílias de descrição, pistas, preâmbulos, perguntas, pares confundíveis); procedimento de escrita em `scripts/author_text_bank.md` |
+| `src/lwim/` | Pacote: data, model, inference, probes, arbitration, eval, reporting, ft, interp |
+| `src/lwim/ft/` | Fine-tuning: fontes de treino (`sources`), guarda contra vazamento (`guard`), banco de textos (`text_bank`), fabricação dos itens (`items`), collator (`collate`), perda só na resposta (`trainer`), preparo de LoRA e modelo inteiro (`train_setup`); no `v4` (D32, D33): banco de pares do AQA (`aqa_pairs`), degradação do áudio (`degrade`), itens do `v4` (`items_v4`), trava de estilo (`style_gate`), conjuntos derivados (`derive`) |
+| `src/lwim/eval/shortcuts.py`, `scripts/shortcut_report.py` | Métricas da validação pareada (resgate, dano, corrupção, Acc(π)), checagem da degradação e regra de escolha do retreino (D32, D33) |
+| `resources/ft/text_bank/` | Banco de textos versionado (afirmações do AQA, famílias de descrição, pistas, preâmbulos, perguntas, pares confundíveis); procedimento de escrita em `scripts/author_text_bank.md`; o banco de pares do AQA do `v4` (`aqa_pairs.jsonl`) segue `scripts/author_aqa_pairs.md` |
 | `data/ft/<versão>/` | Conjunto de treino e validação (`train`, `dev_seen`, `dev_heldout`, `dev_mcr_format`), `audio/`, `removed.csv`, `manifest.json`; fora do git. A avaliação usa o `v2` (D23) |
-| `cluster/apuana/train_ft.sbatch`, `cluster/apuana/eval_ft.sbatch` | Jobs de treino (LoRA ou modelo inteiro) e de avaliação (DEV, E1, R3, R4) no Apuana; uso no cabeçalho de cada um |
+| `cluster/apuana/train_ft.sbatch`, `cluster/apuana/eval_ft.sbatch` | Jobs de treino (LoRA ou modelo inteiro) e de avaliação (DEV, E1, R3, R4) no Apuana; uso no cabeçalho de cada um. `run_method.sbatch` roda R1, R3 e R4 do modelo base (com `scripts/check_scoring.py` via `CHECK=1`) e `run_reproduction.sbatch` executa `notebooks/reproduction.ipynb` |
 
 Leia `docs/decisoes.md` antes de mudar qualquer coisa de método.
 
@@ -37,8 +44,8 @@ Leia `docs/decisoes.md` antes de mudar qualquer coisa de método.
 - Probe: regressão logística por camada, último token do prompt; 0 = fiel, 1 = adversarial ou irrelevante; camada e τ na validação.
 - Arbitragem suave (λ = p) e binária (λ = 1[p > τ]); z_A vem da condição neutra.
 - **Uma rodada de inferência por condição** salva geração, escores das respostas válidas e estados ocultos de todas as camadas. Todo o resto é offline.
-- Divisão por arquivo de áudio 60/20/20; até 1.000 itens de treino de AQA + SER; VocalSound só como teste (tarefa não vista). Para o fine-tuning, a D06a pôs o VocalSound no treino e reescreveu H3.
-- Fine-tuning: retreinar é permitido (D17, substitui D02 e D07). LoRA (FT1) e modelo inteiro (FT2) com dados fabricados de áudios fora do MCR-Bench e guarda contra vazamento (D18); escolha só na validação própria, sem item do MCR-Bench (D19); avaliação E1 no MCR-Bench inteiro. Grade de LoRA reduzida a 2 corridas nas RTX 3090 (D22); avaliação DEV no conjunto `v2` (D23). Nenhum LoRA cumpriu a D19; o rank 16 foi escolhido por uma regra relaxada (D25) e é o avaliado no E1. Corrida extra com mais itens fiéis no conjunto `v3` (D26). O modelo inteiro roda numa alocação só, teste e corrida (D27).
+- Divisão por arquivo de áudio 60/20/20; até 1.000 itens de treino de AQA + SER; VocalSound só como teste (tarefa não vista). Para o fine-tuning, a D06a pôs o VocalSound no treino e reescreveu H3, e a D32 o tirou de novo nos retreinos.
+- Fine-tuning: retreinar é permitido (D17, substitui D02 e D07). LoRA (FT1) e modelo inteiro (FT2) com dados fabricados de áudios fora do MCR-Bench e guarda contra vazamento (D18); escolha só na validação própria, sem item do MCR-Bench (D19); avaliação E1 no MCR-Bench inteiro. Grade de LoRA reduzida a 2 corridas nas RTX 3090 (D22); avaliação DEV no conjunto `v2` (D23). Nenhum LoRA cumpriu a D19; o rank 16 foi escolhido por uma regra relaxada (D25) e é o avaliado no E1. Corrida extra com mais itens fiéis no conjunto `v3` (D26). O modelo inteiro (FT2) foi abandonado (D31). Rank 64 abandonado (D29). Prompt com atribuição (A4) como linha de base sem treino (D30). Retreino sem VSC só com LoRA, corridas A, R, B, C e D (D32), com os ajustes do `v4` e da regra de escolha (D33), a trava de estilo nova do AQA (D34) e a prioridade D, C e depois B (D35).
 - Controles de estilo: probe sem áudio (R3) e troca de áudios em SER e VSC (R4).
 - Bootstrap com 1.000 reamostragens pareadas; 3 sementes nos probes.
 - Local (RTX 5070, 12 GB, Blackwell): 4 bits, só desenvolvimento. Final: bf16 no Apuana. Plano B: tudo em 4 bits local, declarado como limitação.
@@ -62,7 +69,7 @@ Leia `docs/decisoes.md` antes de mudar qualquer coisa de método.
 - Nos textos, não usar travessão (caractere U+2014) nem clichês típicos de texto gerado por IA.
 - Números do artigo sempre com a tabela ou seção de origem (por exemplo, "Tabela 4").
 - Nunca inventar números, versões de biblioteca ou detalhes do artigo. O que não foi confirmado leva `TODO: verificar`.
-- Nenhuma versão de dependência foi fixada ainda; fixar só depois de verificar (lock do uv).
+- Versões fixadas em `uv.lock` (D14); não fixar no `pyproject.toml`.
 - `data/` e `outputs/` ficam fora do git. `splits/` e `resources/` vão para o git.
 - Item id: `<task>-<índice no JSON com 4 dígitos>`, por exemplo `AQA-0042`.
 - Saídas de rodada em `outputs/runs/<run_id>/<task>/<condition>/{records.jsonl,scores.npy,hidden.npy}` + `manifest.json`.
@@ -82,10 +89,16 @@ uv sync --extra local --extra dev                                        # ambie
 uv run python -I scripts/download_ft_sources.py                          # fontes de treino em ~/Datasets/ft-sources
 uv run python -I scripts/build_ft_dataset.py --check-only                # só a guarda contra vazamento
 uv run python -I scripts/build_ft_dataset.py --version v2 --seed 0 --per-task-cap 20000
+uv run python -I scripts/build_ft_dataset.py --version v4 --recipe v4 --seed 0 --per-task-cap 20000 \
+    --pairs resources/ft/text_bank/aqa_pairs.jsonl --clean-out data/ft/v4_clean   # v4 e v4_clean (D32); falha se a trava de estilo reprovar (D34)
+uv run python scripts/derive_ft_dataset.py --parent v2 --version v2_novsc --tasks AQA SER   # conjunto derivado (D32)
 uv run python scripts/train_ft.py --mode lora --precision 4bit --data <dir> \
     --out outputs/ft/smoke --max-steps 2 --batch-size 1 --rank 8 --alpha 16 --lr 1e-4   # teste local
 uv run python scripts/evaluate.py --run outputs/runs/E1_bf16_<tag> --baseline outputs/runs/E1_bf16_base [--exclude-ser-suspect]
 uv run python scripts/evaluate.py --run outputs/runs/DEV_bf16_<tag>_dev_mcr_format --splits none
+uv run python scripts/shortcut_report.py --items data/ft/v4/dev_paired.jsonl \
+    --runs outputs/runs/DEV_bf16_<tag>_dev_paired ... --baseline outputs/runs/DEV_bf16_<base>_dev_paired \
+    --out outputs/selection/v4                                           # validação pareada e regra de escolha (D32)
 uv run pytest
 
 # Apuana (depois de push.sh e setup_env.sh; detalhes no cabeçalho de cada sbatch)
@@ -95,9 +108,11 @@ MODE=lora RUN=lora_r16_lr1e-4 TRAIN_ARGS="--rank 16 --alpha 32 --lr 1e-4 --epoch
 ROUND=DEV TAG=base_v2 FT_VERSION=v2 sbatch cluster/apuana/eval_ft.sbatch
 ROUND=DEV ADAPTER=outputs/ft/<RUN>/final TAG=<RUN>_v2 FT_VERSION=v2 BASELINE_TAG=base_v2 sbatch cluster/apuana/eval_ft.sbatch
 ROUND=E1 ADAPTER=outputs/ft/<RUN>/final TAG=<RUN> BASELINE_TAG=base EXCLUDE_SER_SUSPECT=1 sbatch cluster/apuana/eval_ft.sbatch
-sbatch --nodelist=cluster-node9 cluster/apuana/full_ft_gated.sbatch     # modelo inteiro: teste e corrida na mesma alocação (D27, D28)
+sbatch --nodelist=cluster-node9 cluster/apuana/full_ft_gated.sbatch     # modelo inteiro (D27, D28); abandonado (D31), só se voltar, com o cache desligado
 bash cluster/apuana/pull_results.sh
 ```
+
+O `v4` sai com `train`, `dev_seen`, `dev_heldout`, `dev_mcr_format` e `dev_paired` (colunas novas `unit_id` e `degraded`) e o `degraded.jsonl` com os parâmetros de cada clipe degradado; o `v4_clean` sai só com `train.jsonl`, que aponta para `../v4/audio/`, então as duas pastas ficam lado a lado, também no Apuana. Com a mesma semente e o mesmo `--per-task-cap` do `v2`, os três arquivos de validação antigos do `v4` são os do `v2` sem os itens de AQA de perguntas não unânimes, com os mesmos `item_id`.
 
 Os dois sbatch pedem GPU do grupo "top" (A100 ou RTX PRO 6000) por padrão. Para aceitar uma RTX 3090 de 24 GB, como nas rodadas de 2026-10-29 (D22), é preciso baixar `MIN_VRAM_GB` e trocar o `--exclude`; ver o cabeçalho de cada sbatch.
 
@@ -112,10 +127,11 @@ PyTorch precisa ser build CUDA 12.8 ou mais novo para a RTX 5070; o `pyproject.t
 
 ## Status
 
-Atualizado em 2026-11-05.
+Atualizado em 2026-11-06.
 
 - Feito: reprodução do artigo base em bf16 e 4 bits ([docs/resultados-reproducao.md](docs/resultados-reproducao.md)); análises de onde o texto vence (logit lens, probes de classe, knockout de atenção em 4 bits, `scripts/attention_knockout.py`); código do fine-tuning e conjuntos `data/ft/v1`, `v2` e `v3`; LoRA de rank 16 e 64 e a corrida `v3`, com DEV no `v2`; E1 do base e do rank 16 ([docs/resultados-finetuning.md](docs/resultados-finetuning.md)).
 - Resultado principal: no MCR-Bench inteiro, o rank 16 leva a acurácia adversarial a 92,8 no AQA, 93,4 no VSC e 43,9 no SER, mas a fiel cai para 85,0, 96,6 e 69,8. No AQA e no VSC ele passou a ignorar a descrição.
 - O modelo inteiro (FT2) falhou no teste de entrada em 2026-11-04 e foi abandonado (D31): os retreinos novos, sem VSC no treino, o substituem.
 - O rank 64 foi abandonado (D29).
+- Retreino sem VSC (D32 a D35), em 2026-11-05: banco de pares de AQA e conjuntos `v4`/`v4_clean` prontos (trava de estilo da D34 aprovada) e enviados ao Apuana. Corrida R (réplica do artigo) treinada: no `dev_mcr_format` ela passou a contrariar o texto (fiel do AQA de 98,9 para 41,1, do SER de 100,0 para 34,8). A, B, C e D treinadas e avaliadas na validação pareada, com todos os checkpoints; pela regra fixada, venceu o peso final da D (Acc(0,5) 75,8 contra 73,2 do r16), com ganho só no SER: no AQA todos continuam ignorando a descrição. E1 da D (job 19105): AQA fiel 91,8 e adversarial 89,6, VSC (não visto) adversarial 79,5, SER fiel 74,3 e adversarial 20,5. Na bateria de forma, a D cai mais que o r16 na mentira falada: voltou a usar a descrição, mas sem conferir contra o áudio. Pendente com a dupla: a queda do SER na checagem da degradação (9,3, limiar 10), o abandono da descrição no AQA e o próximo passo. Base e r16 avaliados na validação pareada; na checagem da degradação o SER caiu só 9,3 pontos (limiar 10, decisão pendente com a dupla). A bateria de forma da descrição no r16 mostrou que ele ignora a caixa de texto, mas ainda cai na mentira falada.
 - Falta: os retreinos sem VSC; E1 da `v3` (opcional); R3 e R4; a arbitragem.

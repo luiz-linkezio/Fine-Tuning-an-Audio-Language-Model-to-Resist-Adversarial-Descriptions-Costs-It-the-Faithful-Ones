@@ -131,7 +131,7 @@ Hipótese: os áudios vêm de dois splits do MELD que reusam os mesmos nomes (`d
 - 154 itens têm rótulo compatível com o dev e incompatível com o test.
 - Nos 53 pares duplicados, o padrão mais comum (26 pares) é um item compatível só com dev e outro só com test.
 
-Consequência: além dos 53 pares duplicados, os cerca de 154 itens que vêm do dev podem estar com o áudio do test (ou o contrário). `TODO: verificar` comparando a duração de cada `.wav` com `StartTime`/`EndTime` dos CSVs do MELD. A decisão sobre o que fazer com esses itens está pendente em [decisoes.md](decisoes.md).
+Consequência: além dos 53 pares duplicados, os 154 itens com rótulo do dev têm áudio do test. Resolvido pela D24 em [decisoes.md](decisoes.md): a guarda da D18 mostrou por impressão digital que o áudio do SER é todo do MELD test, e esses 154 itens são reportados à parte (`lwim.data.meld_check.suspect_item_ids`, `scripts/evaluate.py --exclude-ser-suspect`).
 
 ### 5.2 Vazamento de rótulo pelo texto (relevante para os probes)
 

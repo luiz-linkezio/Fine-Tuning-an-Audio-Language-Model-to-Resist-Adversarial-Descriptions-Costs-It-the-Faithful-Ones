@@ -8,6 +8,9 @@ Package layout:
     arbitration  Logit arbitration rule and reference methods (always-audio, oracle).
     eval         Answer parsing, MCR-Bench metrics, paired bootstrap.
     reporting    Tables and figures for the final report.
+    ft           Fine-tuning: training sources, leakage guard, text banks, item fabrication,
+                 collator, answer-only loss, LoRA and full-model setup, the v4 recipe.
+    interp       Interpretability: attention knockout and the description-form variants.
 
-Everything after `inference` runs offline on saved files and does not need a GPU.
+probes, arbitration, eval and reporting run offline on saved files and do not need a GPU.
 """

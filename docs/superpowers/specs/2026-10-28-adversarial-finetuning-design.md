@@ -1,5 +1,7 @@
 # Fine-tuning contra o viés de texto: desenho
 
+> **Partes substituídas:** FT2 abandonado (D31), VSC fora do treino nos retreinos (D32); ver [2026-11-05-retrain-without-vsc-design.md](2026-11-05-retrain-without-vsc-design.md).
+
 Data: 2026-10-28. Autor da decisão de escopo: Luiz. Insumos: conversa de 2026-10-28 e levantamento com checagem de fatos (cinco investigações e duas checagens independentes sobre dados, splits e licenças).
 
 ## 1. Intenção
