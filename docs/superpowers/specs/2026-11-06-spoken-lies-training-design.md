@@ -1,6 +1,6 @@
 # Treino com mentiras faladas: desenho
 
-Data: 2026-11-06. Branch: `feat/spoken-lies-training`. Decisões: D36 e D37 (`docs/decisoes.md`). Escolhas da dupla em 2026-11-06: áudio degradado mantido com verdade e mentira meio a meio, todo o aumento de dados que for barato, e descrições metade escritas e metade faladas.
+Data: 2026-11-06. Branch: `feat/spoken-lies-training`. Decisões: D36, D37 e D38 (`docs/decisoes.md`). Escolhas da dupla em 2026-11-06: áudio degradado mantido com verdade e mentira meio a meio, todo o aumento de dados que for barato, e descrições metade escritas e metade faladas.
 
 ## Contexto
 
@@ -41,6 +41,12 @@ Parte do build do `v4` (mesmas fontes, guarda D18, semente, perguntas unânimes 
    - SER: as falas atuadas do CREMA-D (7.441 utilizáveis, sem "surprised") e do RAVDESS (1.248, sem "calm") no lugar do MELD (D37), com um teto para o SER não passar de 1,5 vez o número de unidades do AQA (`TODO: verificar` o teto final pelo tamanho que sair). Atores separados por divisão (treino e validação não compartilham atores). A sondagem do codificador (`docs/resultados-finetuning.md`, seção 18) mostrou que a emoção do MELD quase não está no áudio (acurácia balanceada de 0,23 a 0,31 na saída do codificador), e a das bases atuadas está (0,93 no RAVDESS e 0,88 no CREMA-D, atores não vistos);
    - AQA: os dois pares de cada pergunta (com e sem negação) viram duas unidades;
    - AQA: todas as perguntas "yes" entram, e a perda dá peso às respostas para "yes" e "no" pesarem igual. Com o peso, a negação continua aparecendo com a mesma frequência efetiva nas frases fiéis e nas adversariais;
+   - AQA: perguntas sim/não novas escritas por modelo de linguagem a partir das 5 legendas do Clotho v2.1 (D38), nos clipes do ClothoAQA que passaram pela guarda (1.495 dos 1.991 clipes têm legendas):
+     - "yes" só para sons citados nas legendas, e "no" só para sons que as legendas contradizem claramente (a legenda não citar um som não prova que ele não está no áudio);
+     - procedimento num arquivo novo, com hash próprio, como `scripts/author_aqa_pairs.md`; cada pergunta nova recebe os dois pares (com e sem negação) do banco;
+     - servem para igualar "yes" e "no" e para o AQA não ficar pequeno ao lado do SER;
+     - checagem antes de entrar: a dupla ouve uma amostra sorteada de 100 perguntas e elas só entram com pelo menos 90 certas (limiar proposto, `TODO: verificar` com a dupla);
+     - também passam pela trava de estilo e pela medida do viés da pergunta da D34;
    - tamanho esperado entre 40 e 60 mil itens (`TODO: verificar` no build).
 7. **Trava de estilo** como na D34, rodada separadamente no canal escrito e no falado (sobre o texto das falas).
 8. **Validação pareada (`dev_paired.jsonl`)** com os mesmos clipes de AQA e VSC do `v4`, o SER trocado por clipes dos atores de validação do CREMA-D e do RAVDESS, e as unidades duplicadas no canal falado, com as vozes de avaliação. O SER do MELD do `dev_paired` do `v4` continua sendo avaliado, só relatado. Os arquivos `dev_seen`, `dev_heldout` e `dev_mcr_format` continuam como no `v4`.
@@ -84,6 +90,7 @@ O modelo não sabe, ao responder, qual descrição é a fiel. Nos clipes em que 
 - Com verdade e mentira meio a meio, seguir o texto acerta 50%. Quanto a neutra do base acerta no SER das bases atuadas ainda não foi medido (`TODO: verificar` no `dev_paired` do `v5`); se ficar perto de 50%, o SER ainda pode puxar para o texto.
 - No CREMA-D, quem ouviu só a voz concordou com a emoção pedida ao ator em 41,6% das falas: há ruído de rótulo, mesmo com o codificador separando bem as classes.
 - O Qwen-Audio cita dados de emoção no treino sem dizer quais. Se o CREMA-D ou o RAVDESS estiverem lá, a sondagem e a validação do SER ficam otimistas.
+- Perguntas escritas a partir de legendas podem ser fáceis de adivinhar só pela redação ("Is it silent?" quase sempre "no"). A medida do viés da pergunta (D34) roda nelas à parte.
 - Licenças: RAVDESS sob CC BY-NC-SA 4.0 (uso não comercial; a página do Zenodo cita também "Creative Commons Attribution", `TODO: verificar`), CREMA-D sob ODbL 1.0.
 - O modelo pode aprender a reconhecer a voz sintética e não a conferir o conteúdo. As vozes de avaliação diferentes das de treino medem isso em parte.
 - Unidades de AQA duplicadas (dois pares por pergunta) repetem a neutra da mesma pergunta.
