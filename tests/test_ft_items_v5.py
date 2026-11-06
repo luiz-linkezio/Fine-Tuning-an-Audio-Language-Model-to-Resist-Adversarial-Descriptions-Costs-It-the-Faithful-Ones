@@ -3,11 +3,14 @@
 No MCR-Bench data, no model, no GPU."""
 
 import hashlib
+import json
 from collections import Counter
 
+import numpy as np
 import pandas as pd
 import pytest
-from test_ft_items import CAPTIONS
+import soundfile as sf
+from test_ft_items import CAPTIONS, load_script
 from test_ft_items_v4 import make_bank, make_pairs, make_v4_pool
 
 from lwim.data.mcr_bench import ANSWERS, PROMPT_PREFIX, split_prompt
@@ -18,6 +21,7 @@ from lwim.ft.items_v5 import (
     ACTED_DEV_SHARE,
     EVAL_VOICES,
     SER_EXCLUDED_STYLES,
+    SPEECH_COLUMNS,
     TRAIN_VOICES,
     V5_COLUMNS,
     make_items_v5,
@@ -463,3 +467,70 @@ def test_unit_ids_of_pool_questions(v5, pool):
 def test_ser_labels_cover_acted_classes(v5):
     labels = Counter(v5.train.query("task == 'SER'").drop_duplicates("unit_id")["answer"])
     assert set(labels) <= set(ANSWERS["SER"]) and len(labels) >= 6
+
+
+# the v5 writer and arguments of scripts/build_ft_dataset.py
+
+
+def test_write_dataset_v5(tmp_path, pool):
+    script = load_script()
+    small_v5 = build(pool, cap=4 * 15, dev_paired_units={"AQA": 4, "SER": 4, "VSC": 4})
+    used = pd.concat([small_v5.train, small_v5.dev, small_v5.control])
+    keys = set(zip(used["source"], used["clip_id"]))
+    small = pool[[k in keys for k in zip(pool["source"], pool["clip_id"])]].copy()
+    (tmp_path / "src").mkdir()
+    rng = np.random.default_rng(0)
+    renamed = {}
+    for i, old in enumerate(sorted(small["audio_path"].unique())):
+        renamed[old] = str(tmp_path / "src" / f"{i}.wav")
+        sf.write(renamed[old], rng.uniform(-0.3, 0.3, 8_000).astype(np.float32), 16_000)
+    small["audio_path"] = small["audio_path"].map(renamed)
+    out = tmp_path / "ft" / "v5"
+    (out / "speech").mkdir(parents=True)
+    spoken = out / "speech" / "kept.flac"
+    spoken.write_bytes(b"x")
+    removed = pd.DataFrame({"source": ["meld"], "clip_id": ["x"], "reason": ["y"]})
+    manifest = script.write_dataset_v5(
+        out, small_v5, small, removed, {"seed": SEED}, workers=1, seed=SEED
+    )
+    assert manifest["finalized"] is False and spoken.exists()
+    files = {"train": small_v5.train, "dev_spoken_control": small_v5.control}
+    for split in script.V5_FILES:
+        path = out / f"{split}.jsonl"
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert manifest["jsonl_sha256"][f"{split}.jsonl"] == digest
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        assert rows and all(list(row) == V5_COLUMNS for row in rows), split
+        expected = files.get(split, small_v5.dev[small_v5.dev["split"] == split])
+        assert manifest["items"][split] == len(rows) == len(expected)
+        for row in rows:
+            assert (out / row["audio_path"]).exists()
+            assert row["clip_max_samples"] is None
+    jobs = [json.loads(line) for line in (out / "speech_jobs.jsonl").read_text().splitlines()]
+    assert len(jobs) == len(small_v5.speech_jobs) == manifest["speech_jobs"]["files"] > 0
+    assert all(list(job) == SPEECH_COLUMNS for job in jobs)
+    degraded = [json.loads(line) for line in (out / "degraded.jsonl").read_text().splitlines()]
+    assert len(degraded) == manifest["audio"]["degraded_files"] > 0
+    counts = manifest["counts"]["train"]["task_channel"]
+    assert set(counts) == {"AQA", "SER"} and set(counts["SER"]) == {"spoken", "written"}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--recipe", "v4", "--caption-pairs", "p.jsonl"],
+        ["--recipe", "v5", "--caption-pairs", "p.jsonl"],
+        ["--recipe", "v5", "--caption-check", "c.csv"],
+        ["--recipe", "v5", "--mix", "faithful=1"],
+    ],
+)
+def test_build_arguments_refuse_wrong_caption_flags(extra):
+    with pytest.raises(SystemExit):
+        load_script().parse_args(["--version", "v5_x", *extra])
+
+
+def test_build_arguments_accept_the_caption_banks():
+    flags = ["--caption-pairs", "p", "--caption-questions", "q", "--caption-check", "c"]
+    args = load_script().parse_args(["--version", "v5_x", "--recipe", "v5", *flags])
+    assert args.recipe == "v5" and str(args.caption_check) == "c"
+    assert load_script().parse_args(["--version", "v5_x", "--recipe", "v5"]).caption_pairs is None
