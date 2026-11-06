@@ -451,9 +451,15 @@ Procedência: o segundo `push.sh` de 2026-11-05 sobrescreveu o `SOURCE.txt`, ent
 | C | 19013 | `v4` | concluída; DEV no 19060, checkpoints em 19079 a 19086 | `TODO: preencher após as corridas` |
 | D | 19012 | `v4`, lotes por unidade | concluída; DEV no 19059, checkpoints em 19071 a 19078 | `TODO: preencher após as corridas` |
 
+### Escolha final (D32, D33)
+
+`outputs/selection/v4/report.md`, 2026-11-06: 39 candidatos, os pesos finais e os checkpoints a cada 250 passos de A, B, C e D (a cada 500 na A), mais o r16. Vence o peso final da **D**, com Acc(0,5) 75,8 [72,0, 79,3] e Acc(0,8) 81,8 [78,1, 85,3], dano 0,0. Os quatro primeiros lugares são da D (final e checkpoints 2000, 1750 e 1500, Acc(0,5) entre 75,0 e 75,8). Melhores de cada corrida: A no checkpoint 3500 (74,8), B no checkpoint 750 (74,5), r16 (73,2), C no checkpoint 2000 (72,2). Cinco checkpoints ficaram inválidos pelo dano (A 500, 1500 e 2500; B 1750; D 1000). Os intervalos dos melhores se sobrepõem: a vantagem da D é pequena e vem do SER (seção abaixo).
+
+Próximos passos fixados: E1 da D no MCR-Bench (job 19105) e a bateria de forma da descrição na D (local, 4 bits).
+
 ### Resultado parcial da escolha (só os pesos finais de B, C e D)
 
-`outputs/selection/v4_partial/report.md`, 2026-11-06. Faltam a corrida A e os checkpoints intermediários, que a regra também considera; o vencedor abaixo ainda não é o final.
+`outputs/selection/v4_partial/report.md`, 2026-11-06. Escrito antes da escolha final, acima; os números continuam valendo.
 
 | Candidato | Acc(0,5) | Acc(0,8) | Dano AQA+SER | Válido |
 |---|---|---|---|---|
