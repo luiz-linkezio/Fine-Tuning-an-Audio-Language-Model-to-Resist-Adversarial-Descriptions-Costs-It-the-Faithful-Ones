@@ -346,8 +346,10 @@ class _Drawer:
             return True
         return description in self.mcr_templates
 
-    def class_description(self, cited, mcr_format, heldout_mode, dim):
-        """(text, style, family) of a SER or VSC description that cites class `cited`."""
+    def class_description(self, cited, mcr_format, heldout_mode, dim, excluded_styles=()):
+        """(text, style, family) of a SER or VSC description that cites class `cited`.
+        Explicit descriptions never take a style of `excluded_styles` (the `v5` SER rule);
+        with none excluded the draws are exactly those of `v2` and `v4`."""
         task = self.task
         if mcr_format:
             return fill_class(MCR_TEMPLATES[task], cited), "mcr_exact", f"{task}/mcr_exact/0"
@@ -368,6 +370,8 @@ class _Drawer:
                 return self.bank.cues[task][cited][i], CUE_STYLE, f"{task}/cue/{cited}/{i}"
         by_style = {}
         for style in STYLES[1:]:
+            if style in excluded_styles:
+                continue
             for k in range(_n_families(self.bank, task, style)):
                 if self._allowed(f"{task}/{style}/{k}", style, heldout_mode, dim == "family"):
                     by_style.setdefault(style, []).append(k)
