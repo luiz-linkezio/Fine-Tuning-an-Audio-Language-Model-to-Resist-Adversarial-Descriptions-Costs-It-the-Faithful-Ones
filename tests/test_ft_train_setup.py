@@ -33,6 +33,7 @@ with warnings.catch_warnings():
     from lwim.ft.train_setup import (
         LORA_TARGET_REGEX,
         TimeBudgetCallback,
+        TrainItems,
         prepare_full,
         prepare_lora,
         read_train_items,
@@ -251,6 +252,91 @@ def test_train_items_reject_unknown_answers(tmp_path):
     (data / "train.jsonl").write_text("\n".join(lines) + "\n")
     with pytest.raises(ValueError, match="answer"):
         read_train_items(data)
+
+
+def write_spoken_unit(folder, clip_max_samples=SAMPLING_RATE, speech_seconds=(0.5, 0.8, 0.6)):
+    """One spoken v5 unit: a 3 s clip, a neutral row and three spoken rows (speech after the clip
+    in two of them, before it in the third), with the clip budget in every row."""
+    (folder / "audio").mkdir(parents=True)
+    rng = np.random.default_rng(1)
+    clip = (0.1 * rng.standard_normal(3 * SAMPLING_RATE)).astype(np.float32)
+    sf.write(folder / "audio/clip.flac", clip, SAMPLING_RATE)
+    rows = []
+    specs = [("neutral", None, None)] + [
+        (condition, f"speech/{condition}.flac", position)
+        for condition, position in (("faithful", "after"), ("adversarial", "after"))
+    ]
+    specs.append(("irrelevant", "speech/irrelevant.flac", "before"))
+    lengths = dict(zip(("faithful", "adversarial", "irrelevant"), speech_seconds, strict=True))
+    (folder / "speech").mkdir()
+    for condition, speech, position in specs:
+        if speech:
+            voice = (0.1 * rng.standard_normal(int(lengths[condition] * SAMPLING_RATE))).astype(
+                np.float32
+            )
+            sf.write(folder / speech, voice, SAMPLING_RATE)
+        rows.append(
+            {
+                "item_id": f"FT5-VSC-{condition}",
+                "task": "VSC",
+                "audio_path": "audio/clip.flac",
+                "condition": condition,
+                "channel": "spoken",
+                "unit_id": "unit-0",
+                "degraded": None,
+                "speech_path": speech,
+                "speech_position": position,
+                "clip_max_samples": clip_max_samples,
+                "text": "What vocal sound is this?",
+                "answer": "Cough",
+                "split": "train",
+            }
+        )
+    with open(folder / "train.jsonl", "w") as handle:
+        handle.writelines(json.dumps(row) + "\n" for row in rows)
+    return folder
+
+
+def test_read_train_items_resolves_and_checks_speech_paths(tmp_path):
+    data = write_spoken_unit(tmp_path / "data")
+    items = read_train_items(data)
+    spoken = items[items["condition"] != "neutral"]
+    assert all(Path(path).is_absolute() and Path(path).is_file() for path in spoken["speech_path"])
+    assert items[items["condition"] == "neutral"]["speech_path"].isna().all()
+    (data / "speech/adversarial.flac").unlink()
+    with pytest.raises(FileNotFoundError, match="adversarial"):
+        read_train_items(data)
+
+
+def test_read_train_items_requires_clip_budget_on_spoken_rows(tmp_path):
+    data = write_spoken_unit(tmp_path / "data", clip_max_samples=None)
+    with pytest.raises(ValueError, match="not finalized"):
+        read_train_items(data)
+
+
+def test_spoken_unit_neutral_and_described_share_the_cut_clip(tmp_path):
+    budget = SAMPLING_RATE
+    data = write_spoken_unit(tmp_path / "data", clip_max_samples=budget)
+    items = read_train_items(data)
+    dataset = TrainItems(items, processor=None)
+    waves = {row.condition: dataset.audio(i) for i, row in enumerate(items.itertuples())}
+    assert len(waves["neutral"]) == budget  # the cut clip alone
+    clip = waves["neutral"]
+    assert np.array_equal(waves["faithful"][:budget], clip)  # speech after the clip
+    assert np.array_equal(waves["adversarial"][:budget], clip)
+    assert np.array_equal(waves["irrelevant"][-budget:], clip)  # speech before the clip
+    assert len(waves["faithful"]) > budget
+    assert all(len(wave) <= 30 * SAMPLING_RATE for wave in waves.values())
+
+
+def test_train_items_carry_loss_weight_one_when_the_column_is_missing(tmp_path):
+    data = write_dataset(tmp_path / "data")
+    items = read_train_items(data)
+    dataset = TrainItems(items, processor=None)
+    assert [row["loss_weight"] for row in dataset.rows] == [1.0] * len(items)
+    items["loss_weight"] = [0.5, 1.0, 2.0, 1.0]
+    dataset = TrainItems(items, processor=None)
+    assert [row["loss_weight"] for row in dataset.rows] == [0.5, 1.0, 2.0, 1.0]
 
 
 def run_two_steps(mode, processor, tmp_path):

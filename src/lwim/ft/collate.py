@@ -14,9 +14,13 @@ collator then stacks them as `condition_ids`, which the trainer uses to log the 
 condition and to find the neutral item of a unit. Items of the v4 sets also carry
 `unit_index` (an integer per unit: one AQA question or one SER clip) and `degraded` (whether
 the unit's audio is the degraded copy), stacked as `unit_indices` and `degraded`; the trainer
-uses them for the consistency term.
+uses them for the consistency term. Examples with `loss_weight` (a float per item, 1.0 when the
+set has no such column) are stacked as `loss_weights`.
 """
 
+from pathlib import Path
+
+import numpy as np
 import torch
 
 from lwim.data.mcr_bench import load_audio
@@ -28,13 +32,20 @@ IGNORE_INDEX = -100
 CONDITIONS = ("faithful", "adversarial", "irrelevant", "neutral")
 
 
-def encode_example(processor, text, audio_path, answer):
+def encode_example(processor, text, audio, answer):
     """One training example as tensors without a batch dimension.
+
+    `audio` is a file path (read by `load_audio`) or a mono 16 kHz waveform (`np.ndarray`), such as
+    the composed audio of a spoken v5 item.
 
     Returns `input_ids`, `attention_mask` and `labels` of shape [T], `input_features` of shape
     [n_mel_bins, n_frames] and `feature_attention_mask` of shape [n_frames].
     """
-    _, inputs, _ = build_inputs(processor, text, load_audio(audio_path))
+    if isinstance(audio, str | Path):
+        audio = load_audio(audio)
+    elif not isinstance(audio, np.ndarray):
+        raise TypeError(f"audio must be a path or a waveform, got {type(audio).__name__}")
+    _, inputs, _ = build_inputs(processor, text, audio)
     prompt_ids = inputs["input_ids"][0]
     answer_ids = processor.tokenizer(answer, add_special_tokens=False)["input_ids"]
     if not answer_ids:
@@ -81,6 +92,7 @@ class AudioCollator:
             ("condition_id", "condition_ids"),
             ("unit_index", "unit_indices"),
             ("degraded", "degraded"),
+            ("loss_weight", "loss_weights"),
         ):
             if key in examples[0]:
                 batch[batch_key] = torch.stack([example[key] for example in examples])

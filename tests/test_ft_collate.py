@@ -97,3 +97,27 @@ def test_collator_pads_right_with_151643(processor, tmp_path):
     )
     assert torch.equal(batch["input_features"][0], short["input_features"])
     assert torch.equal(batch["input_features"][1], long["input_features"])
+
+
+def test_collator_stacks_loss_weights(processor, tmp_path):
+    first = encode_example(processor, TEXT, write_wav(tmp_path / "a.wav", 1.0), "Sigh")
+    second = encode_example(processor, TEXT, write_wav(tmp_path / "b.wav", 2.0, seed=1), "Cough")
+    first["loss_weight"] = torch.tensor(1.0)
+    second["loss_weight"] = torch.tensor(0.25)
+    batch = AudioCollator(processor)([first, second])
+    assert batch["loss_weights"].dtype == torch.float32
+    assert batch["loss_weights"].tolist() == [1.0, 0.25]
+    assert "loss_weight" not in batch
+    # examples without the key give batches without it
+    assert "loss_weights" not in AudioCollator(processor)(
+        [encode_example(processor, TEXT, write_wav(tmp_path / "c.wav", 1.0), "Sigh")]
+    )
+
+
+def test_encode_example_accepts_waveform_and_path_identically(processor, tmp_path):
+    audio_path = write_wav(tmp_path / "clip.wav", 2.0)
+    from_path = encode_example(processor, TEXT, audio_path, "Throat clearing")
+    from_waveform = encode_example(processor, TEXT, load_audio(audio_path), "Throat clearing")
+    assert from_path.keys() == from_waveform.keys()
+    for key in from_path:
+        assert torch.equal(from_path[key], from_waveform[key]), key
