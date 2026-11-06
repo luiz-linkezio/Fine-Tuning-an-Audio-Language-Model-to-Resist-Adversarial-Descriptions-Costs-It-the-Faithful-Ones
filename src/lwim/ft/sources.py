@@ -147,6 +147,60 @@ def load_clotho_aqa(root=None):
     return pd.DataFrame(rows)
 
 
+CLOTHO_CAPTION_SPLITS = ("development", "validation", "evaluation")
+CLOTHO_CAPTION_COLUMNS = [f"caption_{i}" for i in range(1, 6)]
+
+
+def _rename_to_clotho_aqa(names, aqa_names):
+    """Map from the caption-CSV spelling to the ClothoAQA spelling, for the names that have no
+    exact match and share one sanitised key with exactly one ClothoAQA name and no other
+    caption name (the `18.44` against `18_44` case)."""
+    aqa_names = set(aqa_names)
+    aqa_by_key, caption_by_key = {}, {}
+    for name in aqa_names:
+        aqa_by_key.setdefault(_clotho_metadata_key(name), []).append(name)
+    for name in names:
+        caption_by_key.setdefault(_clotho_metadata_key(name), []).append(name)
+    renamed = {}
+    for name in names:
+        key = _clotho_metadata_key(name)
+        if name in aqa_names or len(caption_by_key[key]) != 1 or len(aqa_by_key.get(key, [])) != 1:
+            continue
+        renamed[name] = aqa_by_key[key][0]
+    return renamed
+
+
+def load_clotho_captions(root=None, names=None):
+    """One row per Clotho v2.1 clip with its five captions, from the three caption CSVs.
+
+    Columns: `clip_id` (the file name), `captions` (list of 5), `caption_split`
+    (development, validation or evaluation). A file name that two rows share is dropped: the
+    CSVs reuse a few names for different recordings, so their captions cannot be tied to one
+    clip. `names` (the ClothoAQA `clip_id`s) makes the loader spell a clip the ClothoAQA way when
+    the exact name fails and the sanitised name (`_clotho_metadata_key`) matches one ClothoAQA
+    clip and one caption clip; a miss that stays ambiguous keeps the caption spelling.
+    """
+    root = _root(root, "clotho_captions")
+    frames = []
+    for split in CLOTHO_CAPTION_SPLITS:
+        frame = pd.read_csv(root / f"clotho_captions_{split}.csv", keep_default_na=False)
+        frame["caption_split"] = split
+        frames.append(frame)
+    rows = pd.concat(frames, ignore_index=True)
+    rows = rows[~rows["file_name"].duplicated(keep=False)].reset_index(drop=True)
+    clip_ids = rows["file_name"]
+    if names is not None:
+        renamed = _rename_to_clotho_aqa(list(clip_ids), names)
+        clip_ids = clip_ids.map(lambda name: renamed.get(name, name))
+    return pd.DataFrame(
+        {
+            "clip_id": clip_ids,
+            "captions": rows[CLOTHO_CAPTION_COLUMNS].values.tolist(),
+            "caption_split": rows["caption_split"],
+        }
+    )
+
+
 def _srt_seconds(stamp):
     """`00:16:16,059` to seconds."""
     hours, minutes, rest = stamp.split(":")
