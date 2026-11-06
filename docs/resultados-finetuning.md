@@ -536,3 +536,34 @@ Leitura:
 - A D, vencedora da escolha da D32, não resiste melhor à mentira falada: B1 fica em 44,4 no AQA, 42,0 no VSC e 11,0 no SER, abaixo do r16 em todas (61,1, 68,2 e 36,3). Ela também segue mais a mentira escrita no VSC (69,3 contra B0 88,6) e no SER (30,8 contra 50,5). Em troca, usa mais a verdade falada: B2 − B0 no fiel é +12,2 no AQA (r16: +0,0) e +33,7 no SER (r16: +26,1). A D voltou a ouvir a descrição, nos dois canais, mas sem conferir o conteúdo contra o áudio: o objetivo da D32 (conferir, e não ignorar) não foi atingido. No VSC, o r16 viu a tarefa no treino e a D não. Na checagem de sanidade, o A0 da D dá a mesma resposta que o base em bf16 em 60,0% de 492 prompts.
 
 A checagem "A0 against the bf16 DEV run of the base model" do relatório do r16 (mesma resposta em 52,6% de 492 prompts) compara o adaptador com o modelo base e não indica falha de sanidade; no relatório do base a mesma checagem dá 98,8%.
+
+## 18. Onde a emoção se perde: sondagem do codificador de áudio
+
+Pergunta (2026-11-06): no SER, a emoção já não chega na saída do codificador de áudio, ou se perde depois, no modelo de linguagem? As sondagens de classe da página "Onde o texto vence" liam só o último token do prompt.
+
+Método (`scripts/encoder_probe.py`): modelo base, prompt só com a pergunta (condição neutra), modelo de linguagem em 4 bits e caminho de áudio em bf16 (`4bit-audio-bf16`), RTX 5070. Para cada clipe, a média sobre os quadros de cada camada do codificador, a saída do codificador (entrada do projetor), e camadas pares do modelo de linguagem, na média das posições de áudio e no último token. O projetor é uma camada linear (1280 para 4096), então não pode criar informação linearmente legível e não foi sondado à parte. Sonda igual à do caderno de interpretabilidade (padronização, PCA em 256, regressão logística com C = 0,01), acurácia balanceada.
+
+Conjuntos:
+- MCR-Bench SER e VSC, 1.000 itens cada, validação cruzada em 5 partes agrupada por arquivo de áudio;
+- MELD treino: 2.627 clipes do treino do `v2` (passaram pela guarda), até 400 por emoção, para treinar a sonda e testar nos 1.000 itens do SER do MCR-Bench;
+- duas bases de emoção atuada como referência, com partes agrupadas por ator: RAVDESS (1.248 falas, 7 emoções, sem "calm") e CREMA-D (2.040 falas, 340 por emoção, 6 emoções).
+
+Acurácia balanceada (acaso: 0,143 com 7 classes, 0,167 com 6):
+
+| Posição | SER (MCR) | SER, sonda treinada no MELD | VSC | RAVDESS | CREMA-D |
+|---|---|---|---|---|---|
+| Codificador, camada 8 | 0,173 | 0,265 | 0,875 | 0,686 | 0,653 |
+| Codificador, camada 16 | 0,195 | 0,275 | 0,897 | 0,760 | 0,753 |
+| Codificador, camada 32 | 0,235 | 0,314 | 0,925 | 0,931 | 0,875 |
+| Saída do codificador | 0,231 | 0,313 | 0,929 | 0,931 | 0,877 |
+| Modelo de linguagem, camada 16, média do áudio | 0,227 | 0,306 | 0,920 | 0,936 | 0,879 |
+| Modelo de linguagem, camada 32, média do áudio | 0,208 | 0,328 | 0,932 | 0,939 | 0,880 |
+| Modelo de linguagem, camada 16, último token | 0,235 | 0,362 | 0,927 | 0,943 | 0,885 |
+| Modelo de linguagem, camada 32, último token | 0,242 | 0,337 | 0,931 | 0,945 | 0,888 |
+
+Tabela completa (todas as camadas e o desvio entre as partes) em `outputs/interpretability/encoder_probe/report.md`.
+
+Leitura:
+- O codificador ouve emoção quando ela está na voz: 0,93 no RAVDESS e 0,88 no CREMA-D, com atores que a sonda nunca viu. E o modelo de linguagem não perde nada depois do codificador, em nenhum dos conjuntos.
+- No MELD, a emoção é pouco legível já na saída do codificador (0,23 a 0,31). O teto baixo do SER não vem do modelo, e sim dos dados: os rótulos do MELD foram dados vendo o vídeo, a transcrição e o contexto do diálogo (Poria et al., 2019, Fleiss kappa 0,43), e modelos só de áudio fortes ficam perto disso no MELD (acurácia balanceada de 28 a 32 no EmoBox, arXiv 2406.07162, Tabela 4). Ensinar o modelo a "ouvir melhor" o MELD tem pouco espaço.
+- Ressalva: o relatório do Qwen-Audio cita menos de 1.000 h de dados de reconhecimento de emoção no treino, sem dizer quais (arXiv 2311.07919, Tabela 1). Se o RAVDESS ou o CREMA-D estiverem lá, as acurácias deles estão infladas (`TODO: verificar`).
