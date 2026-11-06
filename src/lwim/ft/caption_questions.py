@@ -19,7 +19,9 @@ Section 3). The rows are written in batches (`capq-0001.jsonl`, ...) and `assemb
 merges them. The description pairs of each question live in a separate bank.
 """
 
+import csv
 import json
+import random
 import re
 from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
@@ -35,6 +37,12 @@ MIN_NO_PER_CLIP = 2
 MIN_YES_EVIDENCE = 3
 CAPTIONS_PER_CLIP = 5
 MIN_WORDS, MAX_WORDS = 3, 14
+# Listening check (D38): the pair listens to `CHECK_SAMPLE_SIZE` questions and answers each from
+# the audio alone; the bank is used only when at least `CHECK_MIN_CORRECT` agree with the label.
+CHECK_SAMPLE_SIZE = 100
+CHECK_MIN_CORRECT = 90
+CHECK_COLUMNS = ("clip_id", "question", "label", "heard", "bank_sha256")
+HEARD_VALUES = ("yes", "no", "unsure")
 ROW_KEYS = ("clip_id", "question", "label", "evidence", "batch_id", "prompt_sha256")
 INPUT_KEYS = ("clip_id", "captions", "clotho_questions")
 
@@ -407,3 +415,57 @@ def assemble_caption_questions(batch_dir: Path, out_path: Path) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
     return len(rows)
+
+
+def check_sample(rows, n: int = CHECK_SAMPLE_SIZE, seed: int = 0) -> list[CaptionQuestion]:
+    """`n` bank questions for the listening check, stratified by label in the bank proportion
+    (the "no" count is `round(n * no_share)`, the rest "yes"), in a shuffled order so the sheet
+    does not group the labels. The same bank and seed give the same sample whatever the order of
+    `rows`. Raises when the bank has fewer than `n` rows or a label too few for its share."""
+    rows = sorted(rows, key=lambda r: (r.clip_id, r.question))
+    if n > len(rows):
+        raise ValueError(f"the check needs {n} questions, the bank has at most {len(rows)}")
+    by_label = {label: [r for r in rows if r.label == label] for label in ANSWERS["AQA"]}
+    n_no = round(n * len(by_label["no"]) / len(rows))
+    wanted = {"no": n_no, "yes": n - n_no}
+    for label, count in wanted.items():
+        if count > len(by_label[label]):
+            raise ValueError(
+                f"{count} {label!r} questions wanted, the bank has {len(by_label[label])}"
+            )
+    rng = random.Random(seed)
+    sample = [r for label in sorted(wanted) for r in rng.sample(by_label[label], wanted[label])]
+    rng.shuffle(sample)
+    return sample
+
+
+def read_check(path: Path, bank_sha256: str) -> dict:
+    """Read the listening-check sheet (`CHECK_COLUMNS`, `heard` filled in) of the bank whose file
+    hash is `bank_sha256`. Returns `{"n", "correct", "passed"}`: `correct` counts rows whose
+    `heard` (case and spaces ignored) equals `label`; "unsure" and a blank count as wrong;
+    `passed` is `correct >= CHECK_MIN_CORRECT`. Raises `ValueError` when a row was made from
+    another bank (`bank_sha256` differs), `heard` holds anything but yes, no, unsure or blank,
+    a column is missing or the sheet has no rows."""
+    with open(path, newline="") as handle:
+        reader = csv.DictReader(handle)
+        missing = [c for c in CHECK_COLUMNS if c not in (reader.fieldnames or [])]
+        if missing:
+            raise ValueError(f"{Path(path).name}: missing columns {missing}")
+        rows = list(reader)
+    if not rows:
+        raise ValueError(f"{Path(path).name}: no rows")
+    other = sorted({row["bank_sha256"] for row in rows} - {bank_sha256})
+    if other:
+        raise ValueError(
+            f"{Path(path).name}: bank_sha256 {other[0]} is not the bank's {bank_sha256}; "
+            "the sheet was made from another version of the bank"
+        )
+    correct = 0
+    for number, row in enumerate(rows, start=1):
+        heard = row["heard"].strip().casefold()
+        if heard not in ("", *HEARD_VALUES):
+            raise ValueError(
+                f"{Path(path).name} row {number}: heard {row['heard']!r} is not yes, no or unsure"
+            )
+        correct += heard == row["label"]
+    return {"n": len(rows), "correct": correct, "passed": correct >= CHECK_MIN_CORRECT}

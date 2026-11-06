@@ -9,14 +9,17 @@ import pandas as pd
 import pytest
 
 from lwim.ft.caption_questions import (
+    CHECK_MIN_CORRECT,
     MAX_PER_CLIP,
     MIN_NO_PER_CLIP,
     MIN_YES_EVIDENCE,
     CaptionQuestion,
     assemble_caption_questions,
+    check_sample,
     load_caption_questions,
     mentions_speech,
     normalize_question,
+    read_check,
     validate_caption_batch_file,
     validate_caption_questions,
 )
@@ -375,3 +378,156 @@ def test_export_keeps_guarded_clips_with_captions_and_batches_them(tmp_path):
     assert ids == ["capq-0001", "capq-0002"]
     second = (tmp_path / "inputs" / "capq-0002.jsonl").read_text().splitlines()
     assert [json.loads(line) for line in second] == [rows[1]]
+
+
+# --- listening check: sample, reading the filled sheet, the sheet script ---------------------
+
+
+def bank_rows(n_yes=300, n_no=200):
+    rows = [q(f"c{i:04d}.wav", "Is a car passing?", "yes") for i in range(n_yes)]
+    rows += [q(f"n{i:04d}.wav", "Is a siren wailing?", "no") for i in range(n_no)]
+    return rows
+
+
+def test_check_sample_is_deterministic_and_has_n_rows():
+    rows = bank_rows()
+    first, second = check_sample(rows, n=100, seed=0), check_sample(rows, n=100, seed=0)
+    assert first == second
+    assert len(first) == 100
+    assert len({(r.clip_id, r.question) for r in first}) == 100
+    assert check_sample(rows, n=100, seed=1) != first
+
+
+def test_check_sample_does_not_depend_on_the_order_of_the_bank():
+    rows = bank_rows()
+    assert check_sample(rows[::-1], n=100, seed=0) == check_sample(rows, n=100, seed=0)
+
+
+@pytest.mark.parametrize("n_yes,n_no", [(300, 200), (123, 877), (999, 1), (500, 500)])
+def test_check_sample_keeps_the_bank_proportion_of_no(n_yes, n_no):
+    rows = bank_rows(n_yes, n_no)
+    sample = check_sample(rows, n=100, seed=0)
+    expected = 100 * n_no / (n_yes + n_no)
+    assert abs(sum(r.label == "no" for r in sample) - expected) <= 1
+
+
+def test_check_sample_mixes_the_labels():
+    labels = [r.label for r in check_sample(bank_rows(), n=100, seed=0)]
+    assert labels != sorted(labels) and labels != sorted(labels, reverse=True)
+
+
+def test_check_sample_rejects_a_bank_smaller_than_n():
+    with pytest.raises(ValueError, match="at most"):
+        check_sample(bank_rows(3, 2), n=100, seed=0)
+
+
+def write_check(path, labels, heard, sha="s" * 64):
+    lines = ["clip_id,question,label,heard,bank_sha256"]
+    for i, (label, said) in enumerate(zip(labels, heard)):
+        lines.append(f"c{i}.wav,Is a car passing?,{label},{said},{sha}")
+    path.write_text("\n".join(lines) + "\n")
+
+
+def test_read_check_89_correct_fails_and_90_passes(tmp_path):
+    labels = ["yes", "no"] * 50
+    for correct, passed in [(CHECK_MIN_CORRECT - 1, False), (CHECK_MIN_CORRECT, True)]:
+        heard = [
+            label if i < correct else ("no" if label == "yes" else "yes")
+            for i, label in enumerate(labels)
+        ]
+        write_check(tmp_path / "c.csv", labels, heard)
+        assert read_check(tmp_path / "c.csv", "s" * 64) == {
+            "n": 100,
+            "correct": correct,
+            "passed": passed,
+        }
+
+
+def test_read_check_counts_unsure_and_blank_as_wrong(tmp_path):
+    labels = ["yes"] * 100
+    heard = ["yes"] * 88 + ["unsure", ""] + ["yes"] * 10
+    write_check(tmp_path / "c.csv", labels, heard)
+    result = read_check(tmp_path / "c.csv", "s" * 64)
+    assert (result["n"], result["correct"], result["passed"]) == (100, 98, True)
+    write_check(tmp_path / "c.csv", labels, ["unsure"] * 11 + ["yes"] * 89)
+    assert read_check(tmp_path / "c.csv", "s" * 64)["passed"] is False
+
+
+def test_read_check_ignores_case_and_spaces_in_heard(tmp_path):
+    write_check(tmp_path / "c.csv", ["yes"] * 100, [" Yes "] * 100)
+    assert read_check(tmp_path / "c.csv", "s" * 64)["correct"] == 100
+
+
+def test_read_check_raises_on_another_bank_hash(tmp_path):
+    write_check(tmp_path / "c.csv", ["yes"] * 100, ["yes"] * 100)
+    with pytest.raises(ValueError, match="bank_sha256"):
+        read_check(tmp_path / "c.csv", "t" * 64)
+
+
+def test_read_check_raises_on_an_unknown_answer(tmp_path):
+    write_check(tmp_path / "c.csv", ["yes"] * 100, ["maybe"] + ["yes"] * 99)
+    with pytest.raises(ValueError, match="maybe"):
+        read_check(tmp_path / "c.csv", "s" * 64)
+
+
+def test_read_check_raises_on_an_empty_sheet(tmp_path):
+    write_check(tmp_path / "c.csv", [], [])
+    with pytest.raises(ValueError, match="no rows"):
+        read_check(tmp_path / "c.csv", "s" * 64)
+
+
+def load_sheet_script():
+    path = REPO / "scripts" / "caption_check_sheet.py"
+    spec = importlib.util.spec_from_file_location("caption_check_sheet", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_sheet_script_writes_players_without_answers_and_an_empty_heard_csv(tmp_path):
+    sheet = load_sheet_script()
+    rows = [q(f"c{i}.wav", f"Is a car <{i}> passing?", "yes") for i in range(6)]
+    rows += [q(f"n{i}.wav", f"Is a siren {i} wailing?", "no") for i in range(4)]
+    audio = {r.clip_id: tmp_path / r.clip_id for r in rows}
+    for path in audio.values():
+        path.write_bytes(b"")
+    bank = tmp_path / "bank.jsonl"
+    bank.write_text("".join(json.dumps(r.__dict__) + "\n" for r in rows))
+    out, csv_path = tmp_path / "out", tmp_path / "check.csv"
+    sheet.main(
+        ["--bank", str(bank), "--out", str(out), "--csv", str(csv_path), "--n", "10"],
+        audio_paths=audio,
+    )
+    html = (out / "sheet.html").read_text()
+    assert html.count("<audio") == 10
+    assert html.count("file://") == 10
+    assert "&lt;3&gt;" in html and "<3>" not in html
+    assert '"yes"' not in html and ">yes<" not in html and ">no<" not in html
+    frame = pd.read_csv(csv_path, keep_default_na=False)
+    assert list(frame.columns) == ["clip_id", "question", "label", "heard", "bank_sha256"]
+    assert len(frame) == 10 and (frame["heard"] == "").all()
+    assert set(frame["bank_sha256"]) == {sheet.prompt_sha256(bank)}
+    positions = [html.index(f"{r.clip_id}") for r in frame.itertuples()]
+    assert positions == sorted(positions)  # the sheet follows the CSV order
+
+
+def test_sheet_script_fails_on_a_clip_without_audio(tmp_path):
+    sheet = load_sheet_script()
+    rows = [q(f"c{i}.wav", "Is a car passing?", "yes") for i in range(5)]
+    (tmp_path / "c0.wav").write_bytes(b"")
+    bank = tmp_path / "bank.jsonl"
+    bank.write_text("".join(json.dumps(r.__dict__) + "\n" for r in rows))
+    with pytest.raises(SystemExit):
+        sheet.main(
+            [
+                "--bank",
+                str(bank),
+                "--out",
+                str(tmp_path / "o"),
+                "--csv",
+                str(tmp_path / "c.csv"),
+                "--n",
+                "5",
+            ],
+            audio_paths={"c0.wav": tmp_path / "c0.wav"},
+        )
