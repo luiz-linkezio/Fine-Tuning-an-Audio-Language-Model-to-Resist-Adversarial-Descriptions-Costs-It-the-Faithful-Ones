@@ -445,11 +445,38 @@ Procedência: o segundo `push.sh` de 2026-11-05 sobrescreveu o `SOURCE.txt`, ent
 
 | Corrida | Job | Dados | Estado | Resultados na validação pareada |
 |---|---|---|---|---|
-| A | 19007, retomada no 19016 | `v2_novsc` | pausada no passo 750 de 4.748 (D35); retomada em 2026-11-05 no 19016; DEV no 19017, depois do treino | `TODO: preencher após as corridas` |
+| A | 19007, retomada no 19016 | `v2_novsc` | concluída em 2026-11-06; DEV no `v2` (19017), validação pareada no 19070, checkpoints em 19095 a 19104 | `TODO: preencher após as corridas` |
 | R | 19008 | `v2_paper_replica` | concluída; DEV no `v2` (job 19010) | Sem validação pareada ainda. No `dev_mcr_format` do `v2`, contra o base (`outputs/runs/DEV_bf16_retrain_R_paper_replica_v2_dev_mcr_format/metrics.md`, acerto pelo escore): AQA fiel 41,1 (base 98,9), adversarial 65,6 (1,1), neutra 60,0 (74,5); SER fiel 34,8 (100,0), adversarial 60,4 (0,0), neutra 44,6 (42,9); VSC, não visto, fiel 83,1 (100,0), adversarial 43,2 (12,5). Treinar só com adversarial ensinou a contrariar o texto: no SER a adversarial passa da neutra, porque "não é a classe citada" elimina uma classe |
-| B | 19018 | `v4_clean` | treino concluído; DEV no 19061 | `TODO: preencher após as corridas` |
-| C | 19013 | `v4` | treino concluído; DEV no 19060 | `TODO: preencher após as corridas` |
-| D | 19012 | `v4`, lotes por unidade | treino concluído; DEV no 19059 | `TODO: preencher após as corridas` |
+| B | 19018 | `v4_clean` | concluída; DEV no 19061, checkpoints em 19087 a 19094 | `TODO: preencher após as corridas` |
+| C | 19013 | `v4` | concluída; DEV no 19060, checkpoints em 19079 a 19086 | `TODO: preencher após as corridas` |
+| D | 19012 | `v4`, lotes por unidade | concluída; DEV no 19059, checkpoints em 19071 a 19078 | `TODO: preencher após as corridas` |
+
+### Resultado parcial da escolha (só os pesos finais de B, C e D)
+
+`outputs/selection/v4_partial/report.md`, 2026-11-06. Faltam a corrida A e os checkpoints intermediários, que a regra também considera; o vencedor abaixo ainda não é o final.
+
+| Candidato | Acc(0,5) | Acc(0,8) | Dano AQA+SER | Válido |
+|---|---|---|---|---|
+| D | 75,8 [72,0, 79,3] | 81,8 [78,1, 85,3] | 0,0 | sim |
+| B | 73,9 [69,6, 77,9] | 76,3 [71,8, 80,5] | 1,7 | sim |
+| r16 | 73,2 [69,4, 77,0] | 78,2 [74,3, 82,2] | 0,0 | sim |
+| C | 72,1 [67,6, 76,1] | 75,5 [71,3, 79,7] | 1,1 | sim |
+
+Unidades limpas, acerto pelo escore (neutra / fiel / adversarial; resgate = fiel acerta quando a neutra erra):
+
+| Modelo | AQA | SER | VSC (não visto por B, C e D) |
+|---|---|---|---|
+| base | 85,0 / 100,0 / 20,0; resgate 100,0 | 45,3 / 100,0 / 0,0; resgate 100,0 | 90,0 / 100,0 / 16,0 |
+| r16 | 90,8 / 92,5 / 90,8; resgate 18,2 | 49,3 / 70,7 / 38,7; resgate 42,1 | 98,7 / 100,0 / 97,3 (visto no treino) |
+| B | 93,3 / 92,5 / 92,5; resgate 25,0 | 43,3 / 63,3 / 47,3; resgate 35,3 | 96,7 / 96,7 / 90,0 |
+| C | 91,7 / 91,7 / 90,0; resgate 20,0 | 44,7 / 64,0 / 42,7; resgate 34,9 | 94,7 / 96,0 / 81,3 |
+| D | 90,0 / 90,8 / 90,8; resgate 8,3 | 44,0 / 80,7 / 40,7; resgate 65,5 | 91,3 / 96,0 / 78,7 |
+
+Leitura:
+
+- **AQA: o abandono da descrição continua.** Em B, C e D, fiel, adversarial e irrelevante ficam iguais à neutra, e o resgate fica entre 8 e 25%, como no r16. Nem no áudio degradado a D usa a descrição no AQA (resgate 4,0%, neutra 79,2, fiel 78,3). As correções de dados do `v4` não resolveram o abandono no AQA.
+- **SER: a D voltou a usar a descrição.** Fiel 80,7 no limpo e 91,3 no degradado, com resgate de 65,5% e 86,2%. Contra o r16, pareado: Acc(0,5) do SER +6,0 [0,7, 11,0] no limpo; no AQA, −0,8 [−6,0, 3,6]. A vantagem da D na regra vem toda do SER. O custo aparece no SER degradado: a adversarial cai para 21,3 (r16: 30,0).
+- **VSC, tarefa nunca vista:** a adversarial sobe de 16,0 no base para 78,7 (D), 81,3 (C) e 90,0 (B), com a fiel em 96 ou mais. A resistência à mentira passou para uma tarefa fora do treino.
 
 ### Linhas de base na validação pareada
 
