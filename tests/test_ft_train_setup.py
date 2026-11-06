@@ -724,6 +724,23 @@ def test_two_step_smoke_grouped_with_consistency(processor, tmp_path, monkeypatc
     assert (out / "final" / "adapter_model.safetensors").exists()
 
 
+def test_two_step_smoke_with_neutral_weights(processor, tmp_path):
+    """Two grouped LoRA steps with the consistency term and --neutral-gamma 1: the log has
+    loss, loss_consistency and mean_q (a probability) at every step."""
+    data = write_v4_dataset(tmp_path / "data")
+    out = tmp_path / "out"
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    argv = [*grouped_argv(data, out), "--neutral-gamma", "1", "--time-budget-min", "60"]
+    train_ft.main(argv, model=model, processor=processor)
+
+    assert json.loads((out / "train_args.json").read_text())["neutral_gamma"] == 1.0
+    losses = [entry for entry in read_log(out) if "loss" in entry]
+    assert [entry["step"] for entry in losses] == [1, 2]
+    for entry in losses:
+        assert math.isfinite(entry["loss"]) and entry["loss_consistency"] >= 0
+        assert 0 <= entry["mean_q"] <= 1
+
+
 def test_grouped_run_resumes_with_the_units_not_yet_trained(processor, tmp_path, monkeypatch):
     """A budget stop after step 1 and a --resume: the Trainer skips the units of step 1 in the
     same shuffled order, so the two runs together train every unit once, as one run would."""
@@ -762,6 +779,16 @@ def test_consistency_flags_are_checked(tmp_path, monkeypatch):
     assert args.group_by_unit is True and args.consistency_beta == 0.5
     args = train_ft.parse_args(base)
     assert args.group_by_unit is False and args.consistency_beta == 0.0
+    assert args.neutral_gamma == 0.0
+    with pytest.raises(SystemExit):
+        train_ft.parse_args([*base, "--neutral-gamma", "1"])  # no --group-by-unit
+    with pytest.raises(SystemExit):
+        full = ["--mode", "full", *base[2:], "--group-by-unit", "--neutral-gamma", "1"]
+        train_ft.parse_args(full)
+    with pytest.raises(SystemExit):
+        train_ft.parse_args([*base, "--group-by-unit", "--neutral-gamma", "-1"])
+    args = train_ft.parse_args([*base, "--group-by-unit", "--neutral-gamma", "1"])
+    assert args.neutral_gamma == 1.0
 
     # Grouping needs the unit_id column, and one process.
     data = write_dataset(tmp_path / "data")
@@ -781,7 +808,7 @@ def test_resume_compares_grouping_and_consistency(tmp_path):
         key: str(value) if isinstance(value, Path) else value for key, value in vars(first).items()
     }
     # A run saved before the flags existed was trained without them.
-    for key in ("group_by_unit", "consistency_beta"):
+    for key in ("group_by_unit", "consistency_beta", "neutral_gamma"):
         saved.pop(key)
     (out / "train_args.json").write_text(json.dumps(saved))
     train_ft.check_resume_args(train_ft.parse_args(resume_argv(data, out, "--resume")))
@@ -790,3 +817,5 @@ def test_resume_compares_grouping_and_consistency(tmp_path):
         train_ft.check_resume_args(train_ft.parse_args(grouped))
     with pytest.raises(ValueError, match="consistency_beta: saved 0.0, now 0.5"):
         train_ft.check_resume_args(train_ft.parse_args([*grouped, "--consistency-beta", "0.5"]))
+    with pytest.raises(ValueError, match="neutral_gamma: saved 0.0, now 1.0"):
+        train_ft.check_resume_args(train_ft.parse_args([*grouped, "--neutral-gamma", "1"]))
