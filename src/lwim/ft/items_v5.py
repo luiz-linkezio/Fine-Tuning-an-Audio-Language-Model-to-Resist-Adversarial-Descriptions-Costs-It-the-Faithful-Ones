@@ -99,7 +99,8 @@ SPEECH_COLUMNS = ["speech_path", "voice", "text"]
 TRAIN_TASKS = ("AQA", "SER")
 DEV_TASKS = ("AQA", "SER", "VSC")
 DEV_FILE_SOURCES = ("clotho_aqa", "meld", "vocalsound")
-# English Kokoro voices other than the two evaluation voices. TODO: verificar in Kokoro (Task 6)
+# American-English Kokoro voices other than the two evaluation voices; all load and are intelligible
+# (word recall >= 0.97 in the ASR check of the spoken v5 sentences, see the design spec).
 TRAIN_VOICES = (
     "af_bella",
     "af_nicole",

@@ -34,7 +34,7 @@ Parte do build do `v4` (mesmas fontes, guarda D18, semente, perguntas unânimes 
    - o prompt de texto das unidades faladas é só a pergunta, como na neutra;
    - a irrelevante falada é a descrição irrelevante do banco, falada;
    - o clipe é cortado para caber nos 30 s do codificador junto com a pausa e a fala, como em `lwim.interp.description_form.clip_budget`;
-   - vozes: as duas da bateria (`af_heart`, `am_michael`) ficam só para avaliação; o treino usa outras vozes do Kokoro em inglês (`TODO: verificar` a lista no build);
+   - vozes: as duas da bateria (`af_heart`, `am_michael`) ficam só para avaliação; o treino usa oito outras vozes do Kokoro em inglês americano (`af_bella`, `af_nicole`, `af_sarah`, `af_sky`, `am_adam`, `am_eric`, `am_liam`, `am_onyx`, a lista `TRAIN_VOICES`). Todas carregam no Kokoro. Checagem de inteligibilidade com o faster-whisper small em 50 falas por voz (amostra com semente 0, `scripts/check_spoken_descriptions.py`): recall médio de palavras entre 0,971 e 0,995 em todas as dez vozes (treino e avaliação), todas acima do limiar de 0,90, então nenhuma saiu da lista. Falas a 16 kHz em `data/ft/v5_dev/speech/` (16.615 arquivos, 627 s no Kokoro);
    - as falas ficam em arquivos próprios, e o áudio da unidade é montado ao carregar o item, para não duplicar os clipes em disco.
 5. **AQA sem perguntas sobre fala no canal falado.** Nas perguntas sobre pessoas, fala ou vozes (`SPEECH_WORDS` de `lwim.interp.description_form`), a fala sintética muda a resposta certa. Essas perguntas só entram no canal escrito.
 6. **Mais dados.**
