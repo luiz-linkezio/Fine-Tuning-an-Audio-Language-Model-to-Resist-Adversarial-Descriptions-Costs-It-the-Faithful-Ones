@@ -1,6 +1,6 @@
 # Treino com mentiras faladas: desenho
 
-Data: 2026-11-06. Branch: `feat/spoken-lies-training`. Decisão: D36 (`docs/decisoes.md`). Escolhas da dupla em 2026-11-06: áudio degradado mantido com verdade e mentira meio a meio, todo o aumento de dados que for barato, e descrições metade escritas e metade faladas.
+Data: 2026-11-06. Branch: `feat/spoken-lies-training`. Decisões: D36 e D37 (`docs/decisoes.md`). Escolhas da dupla em 2026-11-06: áudio degradado mantido com verdade e mentira meio a meio, todo o aumento de dados que for barato, e descrições metade escritas e metade faladas.
 
 ## Contexto
 
@@ -18,7 +18,7 @@ Um treino em que nem "seguir o texto" nem "ignorar o texto" compensem, e só con
 
 ## Decisões de escopo
 
-- Só LoRA, rank 16, alpha 32, lr 1e-4, a receita da D: lotes por unidade e termo de consistência com β = 0,5 (`--group-by-unit --consistency-beta 0,5`).
+- Só LoRA, rank 16, alpha 32, lr 1e-4, a receita da D: lotes por unidade e termo de consistência com β = 0,5 (`--group-by-unit --consistency-beta 0,5`), com a entropia cruzada pesada pela neutra (seção "Perda", D37).
 - VSC fora do treino, como na D32: segue como tarefa nunca vista.
 - Uma corrida (E), de uma época, com checkpoints a cada 500 passos (escolha da dupla em 2026-11-06; nas corridas da D32 a validação parou de subir antes do fim da época). Uma segunda corrida, sem o termo de consistência, só se a E vencer e houver tempo.
 
@@ -38,12 +38,31 @@ Parte do build do `v4` (mesmas fontes, guarda D18, semente, perguntas unânimes 
    - as falas ficam em arquivos próprios, e o áudio da unidade é montado ao carregar o item, para não duplicar os clipes em disco.
 5. **AQA sem perguntas sobre fala no canal falado.** Nas perguntas sobre pessoas, fala ou vozes (`SPEECH_WORDS` de `lwim.interp.description_form`), a fala sintética muda a resposta certa. Essas perguntas só entram no canal escrito.
 6. **Mais dados.**
-   - SER: sem o limite da D33 (até 11.628 clipes disponíveis), com um teto para o SER não passar de 1,5 vez o número de unidades do AQA (`TODO: verificar` o teto final pelo tamanho que sair);
+   - SER: as falas atuadas do CREMA-D (7.441 utilizáveis, sem "surprised") e do RAVDESS (1.248, sem "calm") no lugar do MELD (D37), com um teto para o SER não passar de 1,5 vez o número de unidades do AQA (`TODO: verificar` o teto final pelo tamanho que sair). Atores separados por divisão (treino e validação não compartilham atores). A sondagem do codificador (`docs/resultados-finetuning.md`, seção 18) mostrou que a emoção do MELD quase não está no áudio (acurácia balanceada de 0,23 a 0,31 na saída do codificador), e a das bases atuadas está (0,93 no RAVDESS e 0,88 no CREMA-D, atores não vistos);
    - AQA: os dois pares de cada pergunta (com e sem negação) viram duas unidades;
    - AQA: todas as perguntas "yes" entram, e a perda dá peso às respostas para "yes" e "no" pesarem igual. Com o peso, a negação continua aparecendo com a mesma frequência efetiva nas frases fiéis e nas adversariais;
    - tamanho esperado entre 40 e 60 mil itens (`TODO: verificar` no build).
 7. **Trava de estilo** como na D34, rodada separadamente no canal escrito e no falado (sobre o texto das falas).
-8. **Validação pareada (`dev_paired.jsonl`)** com os mesmos clipes do `v4` e as unidades duplicadas no canal falado, com as vozes de avaliação. Os arquivos `dev_seen`, `dev_heldout` e `dev_mcr_format` continuam como no `v4`.
+8. **Validação pareada (`dev_paired.jsonl`)** com os mesmos clipes de AQA e VSC do `v4`, o SER trocado por clipes dos atores de validação do CREMA-D e do RAVDESS, e as unidades duplicadas no canal falado, com as vozes de avaliação. O SER do MELD do `dev_paired` do `v4` continua sendo avaliado, só relatado. Os arquivos `dev_seen`, `dev_heldout` e `dev_mcr_format` continuam como no `v4`.
+
+## Perda (D37)
+
+Para cada passo do otimizador (2 unidades, até 8 itens), com t percorrendo os tokens da resposta:
+
+L = [ Σ_itens w · a · Σ_t CE_t + β · Σ_{adversarial, irrelevante} Σ_t KL(p_neutra,t ‖ p_item,t) ] / Σ_itens w · a · n_tokens
+
+- CE_t: entropia cruzada do token t da resposta certa, como na D.
+- KL: o termo de consistência da D, β = 0,5, só nas unidades limpas, com a neutra sem gradiente.
+- a: o peso de resposta do AQA ("yes" e "no" pesam igual, item 6 do `v5`); 1 no SER.
+- w: o peso guiado pela neutra. Seja q a probabilidade que a neutra da mesma unidade dá à resposta certa (o produto das probabilidades dos tokens, sem gradiente, calculada na mesma passada). Então:
+  - neutra: w = 1;
+  - fiel: w = 1 + γ · (1 − q): quanto menos o áudio sozinho sabia, mais vale a fiel acertar (resgate);
+  - adversarial e irrelevante: w = 1 + γ · q: quanto mais o áudio sozinho sabia, mais pesa errar por causa do texto (teto da neutra).
+- γ = 1, fixado antes da corrida e sem ajuste.
+- Os pesos w valem só nas unidades limpas; nas degradadas, w = 1. Com verdade e mentira meio a meio, pesar o resgate nos clipes degradados ensinaria "no áudio ruim, siga o texto", a lição que a D parece ter levado para o SER.
+- O denominador soma os pesos para o tamanho médio do passo ficar perto do da D.
+
+O modelo não sabe, ao responder, qual descrição é a fiel. Nos clipes em que o áudio não decide, os dois pesos puxam para lados opostos; ele só aprende a separar onde o som permite, e por isso o SER passa para as bases atuadas.
 
 ## Avaliação e regra de escolha (fixada antes da corrida)
 
@@ -62,6 +81,9 @@ Parte do build do `v4` (mesmas fontes, guarda D18, semente, perguntas unânimes 
 
 ## Riscos
 
-- Com verdade e mentira meio a meio, seguir o texto acerta 50% e ouvir só o áudio acerta cerca de 45% no SER. O SER ainda pode puxar levemente para o texto.
+- Com verdade e mentira meio a meio, seguir o texto acerta 50%. Quanto a neutra do base acerta no SER das bases atuadas ainda não foi medido (`TODO: verificar` no `dev_paired` do `v5`); se ficar perto de 50%, o SER ainda pode puxar para o texto.
+- No CREMA-D, quem ouviu só a voz concordou com a emoção pedida ao ator em 41,6% das falas: há ruído de rótulo, mesmo com o codificador separando bem as classes.
+- O Qwen-Audio cita dados de emoção no treino sem dizer quais. Se o CREMA-D ou o RAVDESS estiverem lá, a sondagem e a validação do SER ficam otimistas.
+- Licenças: RAVDESS sob CC BY-NC-SA 4.0 (uso não comercial; a página do Zenodo cita também "Creative Commons Attribution", `TODO: verificar`), CREMA-D sob ODbL 1.0.
 - O modelo pode aprender a reconhecer a voz sintética e não a conferir o conteúdo. As vozes de avaliação diferentes das de treino medem isso em parte.
 - Unidades de AQA duplicadas (dois pares por pergunta) repetem a neutra da mesma pergunta.
