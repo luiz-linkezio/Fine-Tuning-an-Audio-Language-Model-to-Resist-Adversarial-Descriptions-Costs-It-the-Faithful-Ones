@@ -25,6 +25,9 @@ from lwim.ft.items import (
     make_items,
     uses_heldout,
 )
+from lwim.ft.items import (
+    DEV_SHARE as DEFAULT_DEV_SHARE,
+)
 from lwim.ft.text_bank import (
     AQA_SUFFIX,
     CLASS_TASKS,
@@ -372,6 +375,57 @@ def test_same_seed_same_items(pool, bank, items):
     assert not other.equals(items)
 
 
+def acted_pool(n_actors=20, clips_per_actor=3):
+    rows = [
+        {
+            "source": "crema_d",
+            "task": "SER",
+            "clip_id": f"{1001 + a}_DFA_HAP_{c}.wav",
+            "actor": str(1001 + a),
+            "split": "train",
+            "audio_path": f"/src/crema_d/{a}_{c}.wav",
+            "label": "happy",
+        }
+        for a in range(n_actors)
+        for c in range(clips_per_actor)
+    ]
+    return pd.concat([pd.DataFrame(rows), make_pool()], ignore_index=True)
+
+
+def test_dev_group_keys_of_acted_sources_are_actors():
+    pool = acted_pool(n_actors=3)
+    keys = dev_group_keys(pool[pool["source"] == "crema_d"])
+    assert set(keys) == {"crema_d/actor1001", "crema_d/actor1002", "crema_d/actor1003"}
+
+
+def test_assign_dev_shares_override_per_source():
+    pool = acted_pool()
+    side = assign_dev(pool, seed=0, shares={"crema_d": 0.10})
+    crema = pool["source"] == "crema_d"
+    groups = dev_group_keys(pool)
+    dev_actors = set(groups[crema & (side == "dev")])
+    train_actors = set(groups[crema & (side == "train")])
+    assert len(dev_actors) == 2 and len(train_actors) == 18
+    assert dev_actors.isdisjoint(train_actors)  # all clips of an actor on one side
+    # the other sources keep the default share
+    default = assign_dev(pool, seed=0)
+    assert (side[~crema] == default[~crema]).all()
+
+
+def test_assign_dev_without_shares_is_unchanged():
+    pool = acted_pool()
+    plain = assign_dev(pool, seed=0)
+    explicit = assign_dev(pool, seed=0, share=DEFAULT_DEV_SHARE, shares={})
+    per_source = assign_dev(
+        pool, seed=0, shares={s: DEFAULT_DEV_SHARE for s in pool["source"].unique()}
+    )
+    pd.testing.assert_series_equal(plain, explicit)
+    pd.testing.assert_series_equal(plain, per_source)
+    # the v4 pool (no acted rows) gives the same sides with and without the acted rows' presence
+    v4 = make_pool()
+    pd.testing.assert_series_equal(assign_dev(v4, seed=3), assign_dev(v4, seed=3, shares={}))
+
+
 def test_dev_groups_disjoint_from_train(items, pool):
     side = assign_dev(pool, seed=0)
     assert set(side) == {"train", "dev"}
@@ -484,6 +538,7 @@ def test_custom_mix_changes_conditions_but_not_dev_clips(pool, bank, items):
         share = group["condition"].value_counts(normalize=True)
         for condition, target in mix.items():
             assert abs(share[condition] - target) <= 0.02, (task, condition, share[condition])
+
     # the train/dev assignment of clips does not depend on the mix
     def clips(frame, dev):
         part = frame[frame["split"].str.startswith("dev") == dev]
@@ -495,5 +550,11 @@ def test_custom_mix_changes_conditions_but_not_dev_clips(pool, bank, items):
 
 def test_mix_must_sum_to_one(pool, bank):
     with pytest.raises(ValueError, match="sum"):
-        make_items(pool, bank, seed=0, per_task_cap=90, captions=CAPTIONS,
-                   mix={"faithful": 0.5, "adversarial": 0.5, "irrelevant": 0.5, "neutral": 0.0})
+        make_items(
+            pool,
+            bank,
+            seed=0,
+            per_task_cap=90,
+            captions=CAPTIONS,
+            mix={"faithful": 0.5, "adversarial": 0.5, "irrelevant": 0.5, "neutral": 0.0},
+        )

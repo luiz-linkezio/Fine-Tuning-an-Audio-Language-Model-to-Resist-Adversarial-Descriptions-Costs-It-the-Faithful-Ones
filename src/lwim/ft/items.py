@@ -44,6 +44,7 @@ import numpy as np
 import pandas as pd
 
 from lwim.data.mcr_bench import ANSWERS, QUESTION_SEPARATOR
+from lwim.ft.sources import ACTED_SOURCES
 from lwim.ft.text_bank import (
     CLASS_TASKS,
     MCR_TEMPLATES,
@@ -119,7 +120,8 @@ def clip_audio_path(source, clip_id):
 
 def dev_group_keys(pool: pd.DataFrame) -> pd.Series:
     """The group that keeps related clips on one side: the Freesound id (else the clip) in
-    ClothoAQA, `(split, dialogue)` in MELD, the speaker in VocalSound."""
+    ClothoAQA, `(split, dialogue)` in MELD, the speaker in VocalSound, the actor in the acted
+    sources (CREMA-D, RAVDESS)."""
 
     def key(row):
         if row.source == "clotho_aqa":
@@ -131,20 +133,26 @@ def dev_group_keys(pool: pd.DataFrame) -> pd.Series:
             return f"{row.split}/{int(row.dialogue)}"
         if row.source == "vocalsound":
             return row.speaker
+        if row.source in ACTED_SOURCES:
+            return f"{row.source}/actor{row.actor}"
         raise ValueError(f"no dev group rule for source {row.source!r}")
 
     return pd.Series([key(row) for row in pool.itertuples(index=False)], index=pool.index)
 
 
-def assign_dev(pool: pd.DataFrame, seed: int, share: float = DEV_SHARE) -> pd.Series:
+def assign_dev(
+    pool: pd.DataFrame, seed: int, share: float = DEV_SHARE, shares: dict[str, float] | None = None
+) -> pd.Series:
     """`train` or `dev` for each pool row: per source, `share` of the groups of
-    `dev_group_keys` (at least one when the source has two groups or more) go to dev."""
+    `dev_group_keys` (at least one when the source has two groups or more) go to dev.
+    `shares` maps a source to its own share, overriding `share` for that source."""
+    shares = shares or {}
     groups = dev_group_keys(pool)
     side = pd.Series("train", index=pool.index, dtype=object)
     for source in sorted(pool["source"].unique()):
         mask = pool["source"] == source
         keys = sorted(set(groups[mask]))
-        n_dev = round(share * len(keys))
+        n_dev = round(shares.get(source, share) * len(keys))
         if len(keys) > 1:
             n_dev = min(max(1, n_dev), len(keys) - 1)
         dev = set(_rng(seed, "dev", source).sample(keys, n_dev))

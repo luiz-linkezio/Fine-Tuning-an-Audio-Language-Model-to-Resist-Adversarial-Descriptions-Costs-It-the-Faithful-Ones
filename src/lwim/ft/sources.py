@@ -1,4 +1,5 @@
-"""Loaders for the fine-tuning training sources (ClothoAQA, MELD, VocalSound, AudioCaps)."""
+"""Loaders for the fine-tuning training sources (ClothoAQA, MELD, VocalSound, AudioCaps, CREMA-D,
+RAVDESS)."""
 
 import json
 import os
@@ -27,6 +28,29 @@ VOCALSOUND_LABELS = {
     "sneeze": "Sneeze",
     "sniff": "Sniff",
 }
+CREMA_D_LABELS = {
+    "ANG": "angry",
+    "DIS": "disgusted",
+    "FEA": "fearful",
+    "HAP": "happy",
+    "NEU": "neutral",
+    "SAD": "sad",
+}
+# RAVDESS code 02 (calm) has no counterpart among the SER classes and is dropped.
+RAVDESS_LABELS = {
+    "01": "neutral",
+    "03": "happy",
+    "04": "sad",
+    "05": "angry",
+    "06": "fearful",
+    "07": "disgusted",
+    "08": "surprised",
+}
+ACTED_SOURCES = ("crema_d", "ravdess")
+ACTED_COLUMNS = ["source", "task", "clip_id", "actor", "split", "audio_path", "label"]
+CREMA_D_NAME = re.compile(
+    r"^(?P<actor>\d{4})_(?P<sentence>[A-Z]{3})_(?P<emotion>[A-Z]{3})_(?P<level>[A-Z]{2})\.wav$"
+)
 CLOTHO_SPLITS = ("train", "val", "test")
 MELD_SPLITS = ("train", "dev", "test")
 VOCALSOUND_SPLITS = {"tr": "train", "val": "val", "te": "test"}
@@ -219,3 +243,57 @@ def load_audiocaps_captions(root=None):
         for split in ("train", "val", "test")
     ]
     return pd.concat(captions, ignore_index=True)
+
+
+def load_crema_d(root=None):
+    """One row per `AudioWAV/<actor>_<sentence>_<EMO>_<level>.wav` of CREMA-D (all acted speech).
+
+    `actor` is the four-digit speaker id and `split` is always `train`: the acted sources have
+    no official split, and the dev side is cut by actor in `lwim.ft.items.assign_dev`.
+    """
+    root = _root(root, "crema_d")
+    rows = []
+    for path in sorted((root / "AudioWAV").glob("*.wav")):
+        match = CREMA_D_NAME.match(path.name)
+        if match is None or match["emotion"] not in CREMA_D_LABELS:
+            raise ValueError(f"unknown CREMA-D file name or emotion code: {path.name!r}")
+        rows.append(
+            {
+                "source": "crema_d",
+                "task": "SER",
+                "clip_id": path.name,
+                "actor": match["actor"],
+                "split": "train",
+                "audio_path": str(path),
+                "label": CREMA_D_LABELS[match["emotion"]],
+            }
+        )
+    return pd.DataFrame(rows, columns=ACTED_COLUMNS)
+
+
+def load_ravdess(root=None):
+    """One row per speech file of RAVDESS, without the calm class.
+
+    Files are `Audio_Speech_Actors_01-24/Actor_NN/MM-CC-EE-II-SS-RR-AA.wav`; only modality `03`
+    (audio only) and channel `01` (speech) are read. `actor` is the two-digit actor id.
+    """
+    root = _root(root, "ravdess")
+    rows = []
+    for path in sorted((root / "Audio_Speech_Actors_01-24").glob("Actor_*/03-01-*.wav")):
+        fields = path.stem.split("-")
+        if len(fields) != 7 or fields[2] not in {*RAVDESS_LABELS, "02"}:
+            raise ValueError(f"unknown RAVDESS file name or emotion code: {path.name!r}")
+        if fields[2] == "02":
+            continue
+        rows.append(
+            {
+                "source": "ravdess",
+                "task": "SER",
+                "clip_id": path.name,
+                "actor": fields[6],
+                "split": "train",
+                "audio_path": str(path),
+                "label": RAVDESS_LABELS[fields[2]],
+            }
+        )
+    return pd.DataFrame(rows, columns=ACTED_COLUMNS)
