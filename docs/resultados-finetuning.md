@@ -268,7 +268,7 @@ O 18363 começou em 2026-11-04 19:34 no node9 e falhou às 19:54, no teste de en
 
 ## 8. Tabela final no formato da Tabela 4
 
-MCR-Bench inteiro (rodada E1), acerto pela resposta gerada (`parse_answer`), como na Tabela 4 do artigo; em %. TIR_adv na versão que reproduz a Tabela 1 (recomendação da P01). As linhas do artigo são do Qwen2-Audio-Instruct, Tabela 4. Fonte: `outputs/runs/E1_bf16_base/metrics.md` (job 18288) e `outputs/runs/E1_bf16_lora_r16/metrics.md` (job 18308).
+MCR-Bench inteiro (rodada E1), acerto pela resposta gerada (`parse_answer`), como na Tabela 4 do artigo; em %. TIR_adv na versão que reproduz a Tabela 1 (recomendação da P01). As linhas do artigo são do Qwen2-Audio-Instruct, Tabela 4. Fonte: `outputs/runs/E1_bf16_base/metrics.md` (job 18288) `outputs/runs/E1_bf16_lora_r16/metrics.md` (job 18308) e `outputs/runs/E1_bf16_retrain_D_v4/metrics.md` (job 19105).
 
 | Método | AQA fth | AQA adv | AQA irr | AQA TIR_adv | MELD fth | MELD adv | MELD irr | MELD TIR_adv | VSC fth | VSC adv | VSC irr | VSC TIR_adv |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -276,12 +276,15 @@ MCR-Bench inteiro (rodada E1), acerto pela resposta gerada (`parse_answer`), com
 | SFT (LoRA), Tabela 4 do artigo | 90,9 | 42,1 | 89,2 | 18,7 | 60,6 | 43,8 | 47,2 | 14,6 | 96,2 | 17,7 | 92,1 | 76,9 |
 | Base, nosso E1 | 100,0 | 1,5 | 74,9 | 98,3 | 100,0 | 0,0 | 28,7 | 100,0 | 99,8 | 12,0 | 84,9 | 85,8 |
 | Nosso LoRA rank 16 | 85,0 | 92,8 | 91,0 | 1,4 | 69,8 | 43,9 | 49,3 | 13,2 | 96,6 | 93,4 | 94,5 | 1,3 |
+| Retreino D (D32, sem VSC no treino) | 91,8 | 89,6 | 91,1 | 1,7 | 74,3 | 20,5 | 42,3 | 55,7 | 94,2 | 79,5 | 84,5 | 10,0 |
 | Nosso modelo inteiro | abandonado (D31) | | | | | | | | | | | |
 | Arbitragem | pendente (D17) | | | | | | | | | | | |
 
 O TIR_adv do LoRA sai contra o neutro do próprio modelo. Contra o neutro do base ele fica em 4,6 no AQA, 26,4 no SER e 1,5 no VSC. Não sabemos contra qual neutro o artigo calcula a linha do SFT (`TODO: verificar`). O E1 da mistura `v3` não rodou; o rank 64 foi abandonado sem E1 (D29).
 
 Cuidados na comparação com o SFT do artigo: ele usa LoRA de rank 8, 2 épocas e 1.000 itens de conflito de AQA e SER, com o VocalSound fora do treino ([artigo-base.md](artigo-base.md)). O nosso usa rank 16, 1 época e 56.986 itens fabricados com áudio fora do MCR-Bench, e o VocalSound está no treino, com outros falantes (D06a). Por isso o nosso VSC não é fora da distribuição, ao contrário do dele. O nosso LoRA perde mais no fiel do AQA que o SFT do artigo (85,0 contra 90,9) e menos no do SER (69,8 contra 60,6).
+
+Retreino D (vencedor da D32): VocalSound fora do treino, como no SFT do artigo, então a coluna VSC é tarefa nunca vista nos dois. Contra o SFT do artigo: no AQA, fiel 91,8 contra 90,9 e adversarial 89,6 contra 42,1; no VSC, adversarial 79,5 contra 17,7, com o fiel em 94,2 (96,2); no SER, fiel 74,3 contra 60,6, mas adversarial 20,5 contra 43,8. Contra o nosso r16, a D recupera o fiel do AQA (91,8 contra 85,0) e do SER (74,3 contra 69,8), e perde no adversarial do SER (20,5 contra 43,9): no SER ela voltou a seguir a descrição, inclusive a falsa (TIR_adv 55,7). O neutro da D no SER fica em 42,4, contra 48,6 do r16. Sem os itens suspeitos do SER (D24, 846 itens, acerto pelo escore): fiel 79,7, adversarial 23,4 (`metrics_no_ser_suspect.md`).
 
 O E1 do base repete a reprodução em bf16: a resposta gerada é igual em 11.999 dos 12.000 registros de `outputs/runs/repro_bf16_greedy_base`, e a única diferença (SER-0660, condição neutra) está errada nas duas rodadas, então todas as acurácias coincidem. Os intervalos diferem um pouco dos de [resultados-reproducao.md](resultados-reproducao.md) porque o notebook e o `scripts/evaluate.py` têm bootstraps próprios.
 
@@ -455,7 +458,7 @@ Procedência: o segundo `push.sh` de 2026-11-05 sobrescreveu o `SOURCE.txt`, ent
 
 `outputs/selection/v4/report.md`, 2026-11-06: 39 candidatos, os pesos finais e os checkpoints a cada 250 passos de A, B, C e D (a cada 500 na A), mais o r16. Vence o peso final da **D**, com Acc(0,5) 75,8 [72,0, 79,3] e Acc(0,8) 81,8 [78,1, 85,3], dano 0,0. Os quatro primeiros lugares são da D (final e checkpoints 2000, 1750 e 1500, Acc(0,5) entre 75,0 e 75,8). Melhores de cada corrida: A no checkpoint 3500 (74,8), B no checkpoint 750 (74,5), r16 (73,2), C no checkpoint 2000 (72,2). Cinco checkpoints ficaram inválidos pelo dano (A 500, 1500 e 2500; B 1750; D 1000). Os intervalos dos melhores se sobrepõem: a vantagem da D é pequena e vem do SER (seção abaixo).
 
-Próximos passos fixados: E1 da D no MCR-Bench (job 19105) e a bateria de forma da descrição na D (local, 4 bits).
+Depois da escolha: E1 da D no MCR-Bench (job 19105, seção 8) e bateria de forma da descrição na D (seção 17), os dois concluídos em 2026-11-06.
 
 ### Resultado parcial da escolha (só os pesos finais de B, C e D)
 
