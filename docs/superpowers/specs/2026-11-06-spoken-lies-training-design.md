@@ -41,7 +41,7 @@ Parte do build do `v4` (mesmas fontes, guarda D18, semente, perguntas unânimes 
    - SER: as falas atuadas do CREMA-D (7.441 utilizáveis, sem "surprised") e do RAVDESS (1.248, sem "calm") no lugar do MELD (D37), com um teto para o SER não passar de 1,5 vez o número de unidades do AQA (`TODO: verificar` o teto final pelo tamanho que sair). Atores separados por divisão (treino e validação não compartilham atores), com 10% dos atores de cada base na validação (no `v4`, 5% dos grupos; com 91 e 24 atores, 5% deixaria um só ator do RAVDESS na validação). As descrições do SER não usam os estilos `caption` e `long` do banco, que inventam cena e falante ("um homem mais velho fala numa sala pequena", "numa festa com música"), falsos nas gravações de estúdio; no canal falado também fica de fora o estilo `transcript` ("Metadata - mood: sad"), que não soa como fala. A sondagem do codificador (`docs/resultados-finetuning.md`, seção 18) mostrou que a emoção do MELD quase não está no áudio (acurácia balanceada de 0,23 a 0,31 na saída do codificador), e a das bases atuadas está (0,93 no RAVDESS e 0,88 no CREMA-D, atores não vistos);
    - AQA: os dois pares de cada pergunta (com e sem negação) viram duas unidades;
    - AQA: todas as perguntas "yes" entram, e a perda dá peso às respostas para "yes" e "no" pesarem igual. Com o peso, a negação continua aparecendo com a mesma frequência efetiva nas frases fiéis e nas adversariais;
-   - AQA: perguntas sim/não novas escritas por modelo de linguagem a partir das 5 legendas do Clotho v2.1 (D38), nos clipes do ClothoAQA que passaram pela guarda (1.495 dos 1.991 clipes têm legendas):
+   - AQA: perguntas sim/não novas escritas por modelo de linguagem a partir das 5 legendas do Clotho v2.1 (D38), nos clipes do ClothoAQA que passaram pela guarda: 1.492 dos 1.991 clipes têm legendas, mas 617 deles são clipes do MCR-Bench e saem pela guarda, então sobram 963. O banco ficou com 2.701 perguntas (620 "yes" e 2.081 "no"; 25 linhas descartadas na verificação), 2.683 delas com pares (as outras 18 saíram na verificação dos pares):
      - "yes" só para sons citados nas legendas, e "no" só para sons que as legendas contradizem claramente (a legenda não citar um som não prova que ele não está no áudio);
      - procedimento num arquivo novo, com hash próprio (`scripts/author_caption_questions.md`); os pares de descrição de cada pergunta nova seguem as seções 1 a 3 de `scripts/author_aqa_pairs.md`, que fica intocado, e vão para um banco próprio (`aqa_caption_pairs.jsonl`);
      - até 3 perguntas por clipe, com pelo menos 2 "no", para compensar o excesso de "yes" do ClothoAQA (1.954 contra 1.139 entre as unânimes);
@@ -49,7 +49,7 @@ Parte do build do `v4` (mesmas fontes, guarda D18, semente, perguntas unânimes 
      - servem para igualar "yes" e "no" e para o AQA não ficar pequeno ao lado do SER;
      - checagem antes de entrar: a dupla ouve uma amostra sorteada de 100 perguntas e elas só entram com pelo menos 90 certas (limiar proposto, `TODO: verificar` com a dupla);
      - também passam pela trava de estilo e pela medida do viés da pergunta da D34;
-   - tamanho esperado entre 40 e 60 mil itens (`TODO: verificar` no build).
+   - tamanho: o `v5_dev` (o mesmo build sem as perguntas de legenda) tem 54.864 itens de treino, 5.862 unidades de AQA (3.706 "yes" e 2.156 "no", pesos 0,79 e 1,36) e 7.854 de SER (176 de "surprised"), metade de cada estrato no canal falado. Com as perguntas de legenda do lado do treino, o `v5` deve passar de 60 mil itens (`TODO: verificar` no build final).
 7. **Trava de estilo** como na D34, rodada separadamente no canal escrito e no falado (sobre o texto das falas).
 8. **Validação pareada (`dev_paired.jsonl`)** com os mesmos clipes de AQA e VSC do `v4` (só perguntas do ClothoAQA, nenhuma pergunta escrita a partir de legendas), o SER trocado por até 300 clipes dos atores de validação do CREMA-D e do RAVDESS (150 no `v4`, para estreitar o intervalo), e as unidades limpas duplicadas no canal falado, com as vozes de avaliação (as degradadas ficam só no canal escrito). O controle de fala sem conteúdo fica num arquivo à parte, `dev_spoken_control.jsonl`. O SER do MELD do `dev_paired` do `v4` continua sendo avaliado, só relatado. Os arquivos `dev_seen`, `dev_heldout` e `dev_mcr_format` continuam como no `v4`.
 
@@ -86,8 +86,8 @@ O modelo não sabe, ao responder, qual descrição é a fiel. Nos clipes em que 
 
 ## Custo
 
-- Falas: cerca de 25 mil frases no Kokoro, local (`TODO: verificar` o tempo).
-- Treino: a D levou 1 h 19 min para 16.277 itens numa A100; com 40 a 60 mil itens e áudios mais longos, de 4 a 6 h.
+- Falas: 16.615 frases distintas no `v5_dev`, geradas em 627 s numa RTX 5070; numa amostra de 50 falas por voz, um reconhecedor de fala independente (faster-whisper small) acertou de 97% a 99% das palavras em todas as vozes.
+- Treino: a D levou 1 h 19 min para 16.277 itens numa A100; com 60 a 70 mil itens e áudios mais longos, de 5 a 8 h (`TODO: verificar` pelo tamanho final).
 - Avaliação: validação pareada com o dobro de itens; cerca de 30 min por candidato.
 
 ## Riscos
@@ -97,5 +97,8 @@ O modelo não sabe, ao responder, qual descrição é a fiel. Nos clipes em que 
 - O Qwen-Audio cita dados de emoção no treino sem dizer quais. Se o CREMA-D ou o RAVDESS estiverem lá, a sondagem e a validação do SER ficam otimistas.
 - Perguntas escritas a partir de legendas podem ser fáceis de adivinhar só pela redação ("Is it silent?" quase sempre "no"). A medida do viés da pergunta (D34) roda nelas à parte.
 - Licenças: RAVDESS sob CC BY-NC-SA 4.0 (uso não comercial; a página do Zenodo cita também "Creative Commons Attribution", `TODO: verificar`), CREMA-D sob ODbL 1.0.
+- No canal falado, o clipe é cortado para caber com a pausa e a fala em 30 s: no `v5_dev`, 31% das unidades de AQA faladas (933 de 3.010) perdem em média 2,4 s do fim do clipe (no máximo 10,8 s); no SER e no VSC nenhum clipe é cortado. Em parte dessas unidades o som da pergunta pode estar no trecho cortado.
+- No `dev_paired`, só 79 das 120 unidades de AQA têm cópia falada (as outras perguntam sobre fala); o grupo AQA falado tem o intervalo mais largo da regra de escolha.
+- Trava de estilo no `v5_dev`: AQA com ganho de −0,8 ponto (escrito) e −1,7 (falado) sobre o viés da pergunta, limite 3; SER com 0,356 e 0,362 de acurácia balanceada, limite 0,55. O viés da pergunta das perguntas do ClothoAQA é 0,718 (a pergunta sozinha prevê a resposta); o das perguntas de legenda só será medido no build final.
 - O modelo pode aprender a reconhecer a voz sintética e não a conferir o conteúdo. As vozes de avaliação diferentes das de treino medem isso em parte.
 - Unidades de AQA duplicadas (dois pares por pergunta) repetem a neutra da mesma pergunta.

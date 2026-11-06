@@ -71,6 +71,8 @@ Desenho completo em [superpowers/specs/2026-10-28-adversarial-finetuning-design.
 | FT-C | treino | `data/ft/v4/train.jsonl` (B mais áudio degradado) | LoRA rank 16, receita do r16 | adaptador e checkpoints | controle da D; rodada 2 |
 | FT-D | treino | `data/ft/v4/train.jsonl`, lotes com os itens de uma unidade | LoRA rank 16, perda do r16 mais o termo de consistência | adaptador e checkpoints | rodada 2; prioridade D, C e depois B (D35) |
 | DEV pareada | inferência | `data/ft/v4/dev_paired.jsonl` | base, base com o prompt A4 (D30), r16 e cada corrida do retreino | escores das respostas válidas | `scripts/shortcut_report.py`; regra Acc(π) com π = 0,5 e 0,8, dano de no máximo 2 pontos no AQA e no SER juntos (D32, D33) |
+| FT-E | treino | `data/ft/v5/train.jsonl` (descrições escritas e faladas, verdade e mentira meio a meio, SER do CREMA-D e do RAVDESS, perguntas de AQA escritas a partir das legendas) | LoRA rank 16, receita da D (`--group-by-unit --consistency-beta 0.5`) com `--neutral-gamma 1`, uma época | adaptador e checkpoints a cada 500 passos | corrida E (D36 a D38); desenho em `superpowers/specs/2026-11-06-spoken-lies-training-design.md` |
+| DEV pareada `v5` | inferência | `data/ft/v5/dev_paired.jsonl` e `dev_spoken_control.jsonl` | base, r16, D e a E com os seus checkpoints | escores das respostas válidas | `scripts/shortcut_report.py` com os grupos falados; Acc(π) na média de AQA e SER nos dois canais, dano agrupado nos quatro grupos |
 
 R3 (sem áudio) e R4 (troca de áudios) também rodam no LoRA rank 16 e nos vencedores do retreino, para conferir que eles passaram a usar o áudio. Contagem de passagens: E1 = 12.000 por modelo; DEV = 3.014 itens por modelo nos três arquivos do `v2` (contagem do `manifest.json`).
 

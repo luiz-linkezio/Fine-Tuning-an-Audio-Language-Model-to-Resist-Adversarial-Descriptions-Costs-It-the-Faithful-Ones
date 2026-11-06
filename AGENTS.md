@@ -93,6 +93,13 @@ uv run python -I scripts/build_ft_dataset.py --version v2 --seed 0 --per-task-ca
 uv run python -I scripts/build_ft_dataset.py --version v4 --recipe v4 --seed 0 --per-task-cap 20000 \
     --pairs resources/ft/text_bank/aqa_pairs.jsonl --clean-out data/ft/v4_clean   # v4 e v4_clean (D32); falha se a trava de estilo reprovar (D34)
 uv run python scripts/derive_ft_dataset.py --parent v2 --version v2_novsc --tasks AQA SER   # conjunto derivado (D32)
+# v5 (D36 a D38), em três etapas: build, falas (Kokoro, fora das dependências), fechamento
+uv run python -I scripts/build_ft_dataset.py --version v5 --recipe v5 --seed 0 --per-task-cap 40000 \
+    --pairs resources/ft/text_bank/aqa_pairs.jsonl --caption-pairs resources/ft/text_bank/aqa_caption_pairs.jsonl \
+    --caption-questions resources/ft/text_bank/aqa_caption_questions.jsonl \
+    --caption-check resources/ft/text_bank/aqa_caption_check.csv     # falha sem a escuta aprovada (90 de 100)
+uv run --with kokoro python scripts/make_spoken_v5.py --data data/ft/v5
+uv run python scripts/finalize_v5.py --data data/ft/v5                   # corte dos clipes e áudio falado da validação
 uv run python scripts/train_ft.py --mode lora --precision 4bit --data <dir> \
     --out outputs/ft/smoke --max-steps 2 --batch-size 1 --rank 8 --alpha 16 --lr 1e-4   # teste local
 uv run python scripts/evaluate.py --run outputs/runs/E1_bf16_<tag> --baseline outputs/runs/E1_bf16_base [--exclude-ser-suspect]
@@ -136,4 +143,5 @@ Atualizado em 2026-11-06.
 - O rank 64 foi abandonado (D29).
 - Retreino sem VSC (D32 a D35), em 2026-11-05: banco de pares de AQA e conjuntos `v4`/`v4_clean` prontos (trava de estilo da D34 aprovada) e enviados ao Apuana. Corrida R (réplica do artigo) treinada: no `dev_mcr_format` ela passou a contrariar o texto (fiel do AQA de 98,9 para 41,1, do SER de 100,0 para 34,8). A, B, C e D treinadas e avaliadas na validação pareada, com todos os checkpoints; pela regra fixada, venceu o peso final da D (Acc(0,5) 75,8 contra 73,2 do r16), com ganho só no SER: no AQA todos continuam ignorando a descrição. E1 da D (job 19105): AQA fiel 91,8 e adversarial 89,6, VSC (não visto) adversarial 79,5, SER fiel 74,3 e adversarial 20,5. Na bateria de forma, a D cai mais que o r16 na mentira falada: voltou a usar a descrição, mas sem conferir contra o áudio. Pendente com a dupla: a queda do SER na checagem da degradação (9,3, limiar 10), o abandono da descrição no AQA e o próximo passo. Base e r16 avaliados na validação pareada; na checagem da degradação o SER caiu só 9,3 pontos (limiar 10, decisão pendente com a dupla). A bateria de forma da descrição no r16 mostrou que ele ignora a caixa de texto, mas ainda cai na mentira falada.
 - Próximo treino (D36 a D38), desenhado em 2026-11-06: corrida E no conjunto `v5`. A sondagem do codificador (`scripts/encoder_probe.py`, `docs/resultados-finetuning.md`, seção 18) mostrou que a emoção do MELD quase não está no áudio e a das bases atuadas está; por isso o SER do treino passa para o CREMA-D e o RAVDESS.
-- Falta: o build do `v5` e a corrida E; E1 da `v3` (opcional); R3 e R4; a arbitragem.
+- Código do `v5` pronto (PR #17): fontes atuadas, perguntas de AQA escritas a partir das legendas (2.701 perguntas, 2.683 com pares), unidades com canal escrito e falado, falas no Kokoro, perda pesada pela neutra (`--neutral-gamma`) e relatório pareado por canal. O conjunto de teste `data/ft/v5_dev` (sem as perguntas de legenda) tem 54.864 itens de treino.
+- Falta: a escuta da amostra das perguntas de legenda pela dupla, o build final do `v5`, a corrida E e a escolha; E1 da `v3` (opcional); R3 e R4; a arbitragem.
