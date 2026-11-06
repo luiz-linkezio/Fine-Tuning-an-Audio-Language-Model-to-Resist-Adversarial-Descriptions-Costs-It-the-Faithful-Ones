@@ -32,9 +32,10 @@
 #     TAG=<name>              run folder outputs/runs/<ROUND>_bf16_<TAG>
 #     ITEMS="a.jsonl b.jsonl" DEV only: one run per file, tagged <TAG>_<file stem>
 #                             (default: the three dev_*.jsonl of data/ft/<FT_VERSION>, plus
-#                             dev_paired.jsonl when the folder has it, from v4 on: run
-#                             DEV_bf16_<TAG>_dev_paired, then scripts/shortcut_report.py
-#                             into <run>/shortcuts/)
+#                             dev_spoken_control.jsonl (v5 on) and dev_paired.jsonl when the
+#                             folder has them, from v4 on: run DEV_bf16_<TAG>_dev_paired, then
+#                             scripts/shortcut_report.py into <run>/shortcuts/, with the spoken
+#                             control of DEV_bf16_<TAG>_dev_spoken_control when it exists)
 #     FT_VERSION=v1           dataset folder for the default ITEMS (DEV evaluations use v2, D23)
 #     LIMIT=5                 first N items per task (smoke test). Without TAG the run is *_n5;
 #                             DEV tags get the suffix _n5 too (<TAG>_<file stem>_n5), so a
@@ -157,6 +158,10 @@ PLAN=()
 if [[ "$ROUND" == "DEV" ]]; then
     if [[ -z "$ITEMS" ]]; then
         ITEMS="data/ft/$FT_VERSION/dev_seen.jsonl data/ft/$FT_VERSION/dev_heldout.jsonl data/ft/$FT_VERSION/dev_mcr_format.jsonl"
+        # v5 on: the spoken control (the neutral item with a neutral sentence spoken after the
+        # clip). It goes before dev_paired, whose report reads the control run.
+        CONTROL="data/ft/$FT_VERSION/dev_spoken_control.jsonl"
+        [[ -f "$CONTROL" ]] && ITEMS="$ITEMS $CONTROL"
         # v4 on: the paired validation (every unit in the four conditions, clean and degraded).
         PAIRED="data/ft/$FT_VERSION/dev_paired.jsonl"
         [[ -f "$PAIRED" ]] && ITEMS="$ITEMS $PAIRED"
@@ -269,6 +274,12 @@ for entry in "${PLAN[@]}"; do
         SHORTCUT_ARGS=(--runs "$RUN_DIR" --items "$items" --out "$RUN_DIR/shortcuts")
         if [[ -n "$baseline_tag" && "$baseline_tag" != "$tag" ]]; then
             SHORTCUT_ARGS+=(--baseline "$RUNS_DIR/$(run_name "$baseline_tag")")
+        fi
+        # v5: the control run of the same model, when this job (or an earlier one) made it.
+        control_items="$(dirname "$items")/dev_spoken_control.jsonl"
+        control_run="$RUNS_DIR/$(run_name "${tag/dev_paired/dev_spoken_control}")"
+        if [[ -f "$control_items" && -f "$control_run/manifest.json" ]]; then
+            SHORTCUT_ARGS+=(--control-items "$control_items" --control-runs "$control_run")
         fi
         [[ -n "$LIMIT" ]] && SHORTCUT_ARGS+=(--allow-partial)
         echo "=== shortcut_report ${SHORTCUT_ARGS[*]} | $(date '+%F %T')"

@@ -30,6 +30,16 @@ neutral is right, both tasks together) is at most 2 points (point estimate; D33:
 or two SER units would decide); the winner is the valid
 candidate with the highest mean acc_pi50, ties broken by the mean acc_pi80. If none is valid
 there is no winner. VSC is reported and never used.
+
+Channels (v5, `docs/superpowers/specs/2026-11-06-spoken-lies-training-design.md`): when the file
+has a `channel` column, each row belongs to an analysis group: its task for the written channel,
+`<task>-spoken` for the spoken one (a spoken unit has the unit id `<written unit id>#spoken`)
+and `<task>-control` for the rows of `dev_spoken_control.jsonl` (neutral item with a neutral
+sentence spoken after the clip, the written unit's unit id). The metrics are computed per group.
+The selection adds the spoken groups of AQA and SER to the written ones (Acc(pi) is the mean over
+all of them and the pooled harm sums all of them). `control_flips` measures how often the
+control sentence alone changes the neutral answer. Without a `channel` column every group is a
+task and every number is that of `v4`.
 """
 
 import hashlib
@@ -49,6 +59,12 @@ PIS = {"acc_pi50": 0.5, "acc_pi80": 0.8}
 N_BOOTSTRAP = 1000
 BOOTSTRAP_SEED = 0
 SELECTION_TASKS = ("AQA", "SER")
+CHANNEL_SUFFIX = {"written": "", "spoken": "-spoken", "spoken_control": "-control"}
+SPOKEN_SUFFIX = CHANNEL_SUFFIX["spoken"]
+# Every group the metrics are computed for: the tasks (written channel) first, then their
+# spoken versions, so that adding the spoken groups leaves the random streams of the tasks as
+# they were.
+GROUPS = (*TASKS, *(f"{task}{SPOKEN_SUFFIX}" for task in TASKS))
 HARM_LIMIT = 2.0  # percentage points, point estimate, pooled over AQA and SER
 MIN_DEGRADATION_DROP = 10.0  # points the base model's neutral accuracy must lose on degraded clips
 TOLERANCE = 1e-9  # float slack for the harm limit and for ties
@@ -64,11 +80,30 @@ METRIC_KEYS = (
 )
 
 
+def group_of(task, channel):
+    """The analysis group of a row: the task, with the suffix of its channel (none when the
+    channel is missing or written)."""
+    channel = "written" if pd.isna(channel) else channel
+    if channel not in CHANNEL_SUFFIX:
+        raise ValueError(f"unknown channel {channel!r}")
+    return f"{task}{CHANNEL_SUFFIX[channel]}"
+
+
+def selection_groups(groups):
+    """The groups the selection rule averages over, given the groups present in a file or in
+    a run's joined records: AQA and SER, plus their spoken groups when present."""
+    present = set(groups)
+    spoken = (f"{task}{SPOKEN_SUFFIX}" for task in SELECTION_TASKS)
+    return (*SELECTION_TASKS, *(group for group in spoken if group in present))
+
+
 def load_paired_items(path):
-    """The rows of `dev_paired.jsonl`, with `subset` ("clean" or "degraded").
+    """The rows of `dev_paired.jsonl` (or of `dev_spoken_control.jsonl`), with `subset`
+    ("clean" or "degraded") and `group` (the analysis group, see the module docstring).
 
     Fails when a column is missing, an item id repeats, or a unit has two rows for the same
-    condition in the same subset (the metrics pair the conditions of a unit one to one).
+    condition in the same subset and group (the metrics pair the conditions of a unit one to
+    one).
     """
     path = Path(path)
     records, broken = read_jsonl(path)
@@ -81,10 +116,12 @@ def load_paired_items(path):
     if items["item_id"].duplicated().any():
         raise ValueError(f"{path}: repeated item ids")
     items["subset"] = np.where(items["degraded"].isna(), "clean", "degraded")
-    key = ["task", "subset", "unit_id", "condition"]
+    channels = items["channel"] if "channel" in items else [None] * len(items)
+    items["group"] = [group_of(task, channel) for task, channel in zip(items["task"], channels)]
+    key = ["group", "subset", "unit_id", "condition"]
     if items.duplicated(key).any():
         raise ValueError(f"{path}: a unit has two rows for one condition")
-    if (items.groupby(["task", "unit_id"])["clip_id"].nunique() > 1).any():
+    if (items.groupby(["group", "unit_id"])["clip_id"].nunique() > 1).any():
         raise ValueError(f"{path}: a unit spans two clips")
     return items
 
@@ -128,7 +165,7 @@ def join_records(records, items, rule="score"):
         raise ValueError("the run has two records for one item")
     records = records.assign(pred=predicted_answers(records, rule))
     joined = records[["item_id", "task", "condition", "gt", "pred"]].merge(
-        items[["item_id", "task", "condition", "answer", "unit_id", "clip_id", "subset"]],
+        items[["item_id", "task", "condition", "answer", "unit_id", "clip_id", "subset", "group"]],
         on="item_id",
         suffixes=("", "_item"),
     )
@@ -141,10 +178,11 @@ def join_records(records, items, rule="score"):
     return joined.drop(columns=["task_item", "condition_item", "answer"])
 
 
-def unit_arrays(joined, task, subset):
-    """Per unit of one task and subset: whether each condition is present and right, and
-    whether the irrelevant answer differs from the neutral one. Units sorted by id."""
-    frame = joined[(joined["task"] == task) & (joined["subset"] == subset)]
+def unit_arrays(joined, group, subset):
+    """Per unit of one group (a task, or a task with a channel suffix) and subset: whether each
+    condition is present and right, and whether the irrelevant answer differs from the neutral
+    one. Units sorted by id."""
+    frame = joined[(joined["group"] == group) & (joined["subset"] == subset)]
     units = sorted(frame["unit_id"].unique())
     correct = frame.pivot(index="unit_id", columns="condition", values="correct")
     pred = frame.pivot(index="unit_id", columns="condition", values="pred")
@@ -227,9 +265,9 @@ def resample_weights(clips, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED):
     return counts[:, codes]
 
 
-def task_seed(task, seed=BOOTSTRAP_SEED):
-    """The random stream of a task: independent draws across tasks."""
-    return seed + TASKS.index(task)
+def task_seed(group, seed=BOOTSTRAP_SEED):
+    """The random stream of a group: independent draws across tasks and channels."""
+    return seed + GROUPS.index(group)
 
 
 def percentile_interval(values):
@@ -286,12 +324,13 @@ def paired_difference(run_arrays, base_arrays, n_boot=N_BOOTSTRAP, seed=BOOTSTRA
     return report
 
 
-def selection_scores(task_arrays, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED):
-    """Mean over AQA and SER of acc_pi50 and acc_pi80 on clean units, with a 95% interval
-    (clips resampled within each task, the same draws as `subset_metrics`)."""
+def selection_scores(task_arrays, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED, groups=SELECTION_TASKS):
+    """Mean over the selection groups (AQA and SER, plus their spoken groups when the file has
+    that channel) of acc_pi50 and acc_pi80 on clean units, with a 95% interval (clips resampled
+    within each group, the same draws as `subset_metrics`)."""
     scores = {}
     per_task_point, per_task_draws = [], []
-    for task in SELECTION_TASKS:
+    for task in groups:
         arrays = task_arrays.get(task)
         if arrays is None or not len(arrays["units"]):
             return {key: {"point": None, "interval": [None, None]} for key in PIS}
@@ -305,33 +344,42 @@ def selection_scores(task_arrays, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED):
     return scores
 
 
-def run_metrics(joined, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED):
-    """{"tasks": {task: {subset: subset_metrics}}, "selection_scores": ...} of one run."""
+def run_metrics(joined, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED, groups=None):
+    """{"tasks": {group: {subset: subset_metrics}}, "selection_groups", "selection_scores"} of
+    one run. The keys of "tasks" are the tasks, and with a spoken channel also `<task>-spoken`.
+    `groups` are the selection groups; by default AQA and SER plus the spoken groups the
+    records have (pass `selection_groups(items["group"])` so that a run missing a spoken group
+    gets no selection score instead of a score over fewer groups)."""
     tasks, clean = {}, {}
-    for task in TASKS:
-        if not (joined["task"] == task).any():
+    for group in GROUPS:
+        if not (joined["group"] == group).any():
             continue
-        tasks[task] = {}
+        tasks[group] = {}
         for subset in SUBSETS:
-            arrays = unit_arrays(joined, task, subset)
-            tasks[task][subset] = subset_metrics(arrays, n_boot, task_seed(task, seed))
+            arrays = unit_arrays(joined, group, subset)
+            tasks[group][subset] = subset_metrics(arrays, n_boot, task_seed(group, seed))
             if subset == "clean":
-                clean[task] = arrays
-    return {"tasks": tasks, "selection_scores": selection_scores(clean, n_boot, seed)}
+                clean[group] = arrays
+    groups = selection_groups(joined["group"]) if groups is None else tuple(groups)
+    return {
+        "tasks": tasks,
+        "selection_groups": list(groups),
+        "selection_scores": selection_scores(clean, n_boot, seed, groups),
+    }
 
 
 def paired_run_differences(joined_run, joined_base, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED):
-    """{task: {subset: paired_difference}} for the tasks both runs cover."""
+    """{group: {subset: paired_difference}} for the groups both runs cover."""
     report = {}
-    for task in TASKS:
-        if not ((joined_run["task"] == task).any() and (joined_base["task"] == task).any()):
+    for group in GROUPS:
+        if not ((joined_run["group"] == group).any() and (joined_base["group"] == group).any()):
             continue
-        report[task] = {
+        report[group] = {
             subset: paired_difference(
-                unit_arrays(joined_run, task, subset),
-                unit_arrays(joined_base, task, subset),
+                unit_arrays(joined_run, group, subset),
+                unit_arrays(joined_base, group, subset),
                 n_boot,
-                task_seed(task, seed),
+                task_seed(group, seed),
             )
             for subset in SUBSETS
         }
@@ -339,8 +387,9 @@ def paired_run_differences(joined_run, joined_base, n_boot=N_BOOTSTRAP, seed=BOO
 
 
 def candidate_entry(name, metrics):
-    """Scores, harm per selection task, pooled harm and validity of one candidate (point
-    estimates). The pooled harm weighs each task's harm by its number of units (n_harm)."""
+    """Scores, harm per selection group, pooled harm and validity of one candidate (point
+    estimates). The pooled harm weighs each group's harm by its number of units (n_harm); the
+    groups are `metrics["selection_groups"]` (AQA and SER when absent)."""
     scores = metrics["selection_scores"]
     entry = {
         "name": name,
@@ -352,7 +401,7 @@ def candidate_entry(name, metrics):
         "reasons": [],
     }
     harmed, n_total = 0.0, 0
-    for task in SELECTION_TASKS:
+    for task in metrics.get("selection_groups", SELECTION_TASKS):
         clean = metrics["tasks"].get(task, {}).get("clean")
         harm = None if clean is None else clean["point"]["harm"]
         entry["harm"][task] = harm
@@ -413,6 +462,34 @@ def degradation_check(metrics):
             "passes": None if drop is None else drop >= MIN_DEGRADATION_DROP - TOLERANCE,
         }
     return report
+
+
+def control_flips(control_joined, paired_joined):
+    """Per task, the fraction of units whose answer with the control sentence spoken after the
+    clip differs from the neutral answer on the clean written unit (0 to 1; the sentence says
+    nothing about the clip, so a flip is the speech alone moving the model).
+
+    `control_joined` is `join_records` of a run on `dev_spoken_control.jsonl` (condition
+    neutral, one row per unit); `paired_joined` that of the same model on `dev_paired.jsonl`.
+    Only the units both have count, and a task with none maps to None.
+    """
+    written = paired_joined[
+        (paired_joined["group"].isin(TASKS))
+        & (paired_joined["subset"] == "clean")
+        & (paired_joined["condition"] == "neutral")
+    ]
+    control = control_joined[control_joined["condition"] == "neutral"]
+    flips = {}
+    for task in TASKS:
+        under_control = control[control["task"] == task].set_index("unit_id")["pred"]
+        if under_control.empty:
+            continue
+        base = written[written["task"] == task].set_index("unit_id")["pred"]
+        units = sorted(set(base.index) & set(under_control.index))
+        flips[task] = (
+            float(np.mean([base[u] != under_control[u] for u in units])) if units else None
+        )
+    return flips
 
 
 def describe_source(manifest):
