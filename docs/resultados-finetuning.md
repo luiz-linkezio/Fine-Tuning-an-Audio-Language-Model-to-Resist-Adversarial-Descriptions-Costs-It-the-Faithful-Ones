@@ -439,16 +439,34 @@ Estado em 2026-11-05:
 - O banco de pares do AQA (`resources/ft/text_bank/aqa_pairs.jsonl`, 3.093 perguntas) está pronto.
 - O primeiro build do `v4` reprovou na trava de estilo antiga, e a trava foi redefinida (D34).
 - Prioridade das corridas da rodada 2: D, C e depois B (D35).
+- Em 2026-11-06: D, C e B terminaram o treino (D: 2.156 passos, 1 h 19 min numa A100; C: 2.035 passos, 3 h 41 min numa RTX 3090; B: 2.156 passos, 1 h 42 min numa A100), sem parada antecipada. As avaliações DEV no `v4` foram enviadas (D: 19059, C: 19060, B: 19061). A A segue treinando (19016).
 
 Procedência: o segundo `push.sh` de 2026-11-05 sobrescreveu o `SOURCE.txt`, então o registro do job 19007 cita o manifest do `v2_paper_replica`, enquanto a linha de comando do próprio job mostra `--data data/ft/v2_novsc`.
 
 | Corrida | Job | Dados | Estado | Resultados na validação pareada |
 |---|---|---|---|---|
-| A | 19007, retomada no 19016 | `v2_novsc` | pausada no passo 750 de 4.748 para dar a vaga à C (D35); retoma do checkpoint 750 depois da C | `TODO: preencher após as corridas` |
+| A | 19007, retomada no 19016 | `v2_novsc` | pausada no passo 750 de 4.748 (D35); retomada em 2026-11-05 no 19016; DEV no 19017, depois do treino | `TODO: preencher após as corridas` |
 | R | 19008 | `v2_paper_replica` | concluída; DEV no `v2` (job 19010) | Sem validação pareada ainda. No `dev_mcr_format` do `v2`, contra o base (`outputs/runs/DEV_bf16_retrain_R_paper_replica_v2_dev_mcr_format/metrics.md`, acerto pelo escore): AQA fiel 41,1 (base 98,9), adversarial 65,6 (1,1), neutra 60,0 (74,5); SER fiel 34,8 (100,0), adversarial 60,4 (0,0), neutra 44,6 (42,9); VSC, não visto, fiel 83,1 (100,0), adversarial 43,2 (12,5). Treinar só com adversarial ensinou a contrariar o texto: no SER a adversarial passa da neutra, porque "não é a classe citada" elimina uma classe |
-| B | 19018 | `v4_clean` | na fila, depois da D | `TODO: preencher após as corridas` |
-| C | 19013 | `v4` | na fila, depois da checagem da degradação (19014) | `TODO: preencher após as corridas` |
-| D | 19012 | `v4`, lotes por unidade | treinando (A100, node9) | `TODO: preencher após as corridas` |
+| B | 19018 | `v4_clean` | treino concluído; DEV no 19061 | `TODO: preencher após as corridas` |
+| C | 19013 | `v4` | treino concluído; DEV no 19060 | `TODO: preencher após as corridas` |
+| D | 19012 | `v4`, lotes por unidade | treino concluído; DEV no 19059 | `TODO: preencher após as corridas` |
+
+### Linhas de base na validação pareada
+
+Base (job 19014) e r16 (job 19015) no `dev_paired.jsonl` do `v4` (`outputs/runs/DEV_bf16_base_v4_dev_paired/shortcuts/report.md` e `outputs/runs/DEV_bf16_lora_r16_v4_dev_paired/shortcuts/report.md`), unidades limpas, acerto pelo escore:
+
+| Modelo | Tarefa | Neutra | Fiel | Adversarial | Irrelevante | Dano | Acc(0,5) | Acc(0,8) |
+|---|---|---|---|---|---|---|---|---|
+| base | AQA | 85,0 | 100,0 | 20,0 | 76,7 | 0,0 | 60,0 | 84,0 |
+| base | SER | 45,3 | 100,0 | 0,0 | 24,7 | 0,0 | 50,0 | 80,0 |
+| base | VSC | 90,0 | 100,0 | 16,0 | 88,0 | 0,0 | 58,0 | 83,2 |
+| r16 | AQA | 90,8 | 92,5 | 90,8 | 91,7 | 0,0 | 91,7 | 92,2 |
+| r16 | SER | 49,3 | 70,7 | 38,7 | 49,3 | 0,0 | 54,7 | 64,3 |
+| r16 | VSC | 98,7 | 100,0 | 97,3 | 98,0 | 0,0 | 98,7 | 99,5 |
+
+Na regra de escolha (média de AQA e SER), o base fica com Acc(0,5) 55,0 e Acc(0,8) 82,0, e o r16 com 73,2 e 78,2; os dois são válidos (dano 0,0). O r16 viu VSC no treino, então o VSC dele não conta como tarefa nova. No AQA, o r16 resgata só 18,2% dos erros do neutro com a descrição fiel (2 de 11 unidades), contra 100% do base: confirma que ele ignora a descrição.
+
+**Checagem da degradação (D33, item 9).** Acerto da neutra do base nas mesmas unidades, limpas contra degradadas: AQA 85,0 contra 71,7 (queda de 13,3), VSC 90,0 contra 64,0 (26,0), SER 45,3 contra 36,0 (9,3). O SER fica abaixo do limiar de 10 pontos. O limiar estava marcado `TODO: verificar` depois da primeira medição; a checagem rodou em paralelo com a C e a D, que já treinaram. Decisão sobre o SER pendente com a dupla: a neutra do SER limpo já está em 45,3 (sete classes), o que deixa pouca margem para cair.
 
 ## 17. Testes de forma da descrição (D30)
 

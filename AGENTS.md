@@ -127,11 +127,11 @@ PyTorch precisa ser build CUDA 12.8 ou mais novo para a RTX 5070; o `pyproject.t
 
 ## Status
 
-Atualizado em 2026-11-05.
+Atualizado em 2026-11-06.
 
 - Feito: reprodução do artigo base em bf16 e 4 bits ([docs/resultados-reproducao.md](docs/resultados-reproducao.md)); análises de onde o texto vence (logit lens, probes de classe, knockout de atenção em 4 bits, `scripts/attention_knockout.py`); código do fine-tuning e conjuntos `data/ft/v1`, `v2` e `v3`; LoRA de rank 16 e 64 e a corrida `v3`, com DEV no `v2`; E1 do base e do rank 16 ([docs/resultados-finetuning.md](docs/resultados-finetuning.md)).
 - Resultado principal: no MCR-Bench inteiro, o rank 16 leva a acurácia adversarial a 92,8 no AQA, 93,4 no VSC e 43,9 no SER, mas a fiel cai para 85,0, 96,6 e 69,8. No AQA e no VSC ele passou a ignorar a descrição.
 - O modelo inteiro (FT2) falhou no teste de entrada em 2026-11-04 e foi abandonado (D31): os retreinos novos, sem VSC no treino, o substituem.
 - O rank 64 foi abandonado (D29).
-- Retreino sem VSC (D32 a D35), em 2026-11-05: banco de pares de AQA e conjuntos `v4`/`v4_clean` prontos (trava de estilo da D34 aprovada) e enviados ao Apuana. Corrida R (réplica do artigo) treinada: no `dev_mcr_format` ela passou a contrariar o texto (fiel do AQA de 98,9 para 41,1, do SER de 100,0 para 34,8). Rodando: D (job 19012) e a checagem da degradação no base (19014); na fila: C (19013), B (19018, depois da D), DEV do r16 no `v4` (19015) e a A retomada do passo 750 (19016, prioridade baixa, D35). A bateria de forma da descrição no r16 mostrou que ele ignora a caixa de texto, mas ainda cai na mentira falada.
+- Retreino sem VSC (D32 a D35), em 2026-11-05: banco de pares de AQA e conjuntos `v4`/`v4_clean` prontos (trava de estilo da D34 aprovada) e enviados ao Apuana. Corrida R (réplica do artigo) treinada: no `dev_mcr_format` ela passou a contrariar o texto (fiel do AQA de 98,9 para 41,1, do SER de 100,0 para 34,8). D, C e B treinadas; DEV no `v4` enviada (19059, 19060, 19061). Base e r16 avaliados na validação pareada; na checagem da degradação o SER caiu só 9,3 pontos (limiar 10, decisão pendente com a dupla). A A (prioridade baixa, D35) segue treinando (19016), com DEV no 19017. A bateria de forma da descrição no r16 mostrou que ele ignora a caixa de texto, mas ainda cai na mentira falada.
 - Falta: os retreinos sem VSC; E1 da `v3` (opcional); R3 e R4; a arbitragem.
