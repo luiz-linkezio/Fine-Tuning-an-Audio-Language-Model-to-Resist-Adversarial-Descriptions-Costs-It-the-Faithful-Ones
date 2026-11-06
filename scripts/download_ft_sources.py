@@ -8,9 +8,16 @@ Sources (see docs/superpowers/specs/2026-10-28-adversarial-finetuning-design.md,
 * vocalsound: the 16 kHz zip linked from the YuanGongND/vocalsound README (the zip contains
   datafiles/{tr,val,te}.json).
 * audiocaps: the caption CSVs from the cdjkim/audiocaps GitHub repository.
+* ravdess: Audio_Speech_Actors_01-24.zip from Zenodo record 1188976 (speech audio only, no song or
+  video), candidate extra SER data.
+* crema_d: the AudioWAV clips plus the label and metadata CSVs of the official
+  CheyneyComputerScience/CREMA-D GitHub repository at a pinned commit, candidate extra SER data. The
+  clips are Git LFS objects, fetched from media.githubusercontent.com.
+* clotho_captions: Zenodo record 4783391 (Clotho v2.1), only the caption CSVs, the metadata
+  CSVs and LICENSE; the audio archives are not downloaded.
 
 Every source gets its own fresh directory. Each file is checked against the size and checksum its
-host publishes (Zenodo md5, Hugging Face LFS sha256) and the run writes
+host publishes (Zenodo md5, Hugging Face and GitHub LFS sha256, git blob sha1) and the run writes
 `SOURCES_ROOT/<source>/DOWNLOAD.json` with the url, size, sha256, md5 and date of every file.
 Archives are extracted next to the downloaded files. A finished source is skipped on re-runs.
 
@@ -33,16 +40,45 @@ from pathlib import Path
 from lwim.ft.sources import SOURCES_ROOT
 
 ZENODO_API = "https://zenodo.org/api/records/6473207"
+CLOTHO_API = "https://zenodo.org/api/records/4783391"
+CLOTHO_SPLITS = ("development", "validation", "evaluation")
+CLOTHO_FILES = (
+    *(f"clotho_captions_{split}.csv" for split in CLOTHO_SPLITS),
+    *(f"clotho_metadata_{split}.csv" for split in CLOTHO_SPLITS),
+    "LICENSE",
+)
 HF_REPO = "ajyy/MELD_audio"
 MELD_CSV_URL = (
     "https://raw.githubusercontent.com/declare-lab/MELD/master/data/MELD/{split}_sent_emo.csv"
 )
 VOCALSOUND_URL = "https://www.dropbox.com/s/c5ace70qh1vbyzb/vs_release_16k.zip?dl=1"
 AUDIOCAPS_URL = "https://raw.githubusercontent.com/cdjkim/audiocaps/master/dataset/{split}.csv"
+RAVDESS_API = "https://zenodo.org/api/records/1188976"
+RAVDESS_FILE = "Audio_Speech_Actors_01-24.zip"
+CREMA_D_REPO = "CheyneyComputerScience/CREMA-D"
+CREMA_D_API = f"https://api.github.com/repos/{CREMA_D_REPO}"
+CREMA_D_RAW = f"https://raw.githubusercontent.com/{CREMA_D_REPO}/{{commit}}/{{path}}"
+CREMA_D_MEDIA = f"https://media.githubusercontent.com/media/{CREMA_D_REPO}/{{commit}}/{{path}}"
+CREMA_D_FILES = (  # label and metadata files next to the audio (not the raw rating logs)
+    "LICENSE.txt",
+    "README.md",
+    "SentenceFilenames.csv",
+    "VideoDemographics.csv",
+    "processedResults/summaryTable.csv",
+    "processedResults/tabulatedVotes.csv",
+)
 CHUNK = 1 << 20
 BLOCK = 32 * CHUNK  # block size of the parallel download
 CONNECTIONS = 8  # Zenodo serves about 0.1 to 1 MB/s per connection, so one connection takes hours
-SOURCES = ("clotho_aqa", "meld", "vocalsound", "audiocaps")
+SOURCES = (
+    "clotho_aqa",
+    "meld",
+    "vocalsound",
+    "audiocaps",
+    "clotho_captions",
+    "ravdess",
+    "crema_d",
+)
 
 
 def now():
@@ -271,6 +307,136 @@ def download_audiocaps(root, extract):
     write_manifest(directory, files)
 
 
+def download_clotho_captions(root, extract):
+    """The Clotho v2.1 captions (five per clip) and metadata; no audio, so `extract` is unused."""
+    directory = root / "clotho_captions"
+    if prepare(directory):
+        return print("clotho_captions: already done")
+    with urllib.request.urlopen(CLOTHO_API, timeout=60) as response:
+        api = json.load(response)
+    published = {item["key"]: item for item in api["files"]}
+    files = []
+    for name in CLOTHO_FILES:
+        item = published[name]
+        url = item["links"]["self"]
+        print(f"clotho_captions: {name} ({item['size']:,} B)")
+        fetch(url, directory / name, item["size"])
+        algorithm, value = item["checksum"].split(":")
+        assert algorithm == "md5", item["checksum"]
+        files.append(record(directory / name, url, expected_md5=value))
+    write_manifest(
+        directory,
+        files,
+        zenodo_record=api["id"],
+        doi=api.get("doi"),
+        zenodo_version=api["metadata"].get("version"),
+        zenodo_license=api["metadata"].get("license"),
+        skipped=sorted(set(published) - set(CLOTHO_FILES)),
+    )
+
+
+def download_ravdess(root, extract):
+    directory = root / "ravdess"
+    if prepare(directory):
+        return print("ravdess: already done")
+    with urllib.request.urlopen(RAVDESS_API, timeout=60) as response:
+        api = json.load(response)
+    item = next(f for f in api["files"] if f["key"] == RAVDESS_FILE)
+    url = item["links"]["self"]
+    print(f"ravdess: {item['key']} ({item['size']:,} B)")
+    fetch_blocks(url, directory / item["key"], item["size"])
+    algorithm, value = item["checksum"].split(":")
+    assert algorithm == "md5", item["checksum"]
+    entry = record(directory / item["key"], url, expected_md5=value)
+    if extract:
+        extract_zip(directory / item["key"], directory / "Audio_Speech_Actors_01-24")
+    write_manifest(
+        directory,
+        [entry],
+        zenodo_record=api["id"],
+        doi=api.get("doi"),
+        zenodo_version=api["metadata"].get("version"),
+        zenodo_license=api["metadata"].get("license"),
+        skipped=sorted(f["key"] for f in api["files"] if f["key"] != RAVDESS_FILE),
+        extracted=extract,
+    )
+
+
+def read_url(url, attempts=5):
+    for _ in range(attempts):  # the GitHub API answers 504 now and then
+        try:
+            with urllib.request.urlopen(url, timeout=90) as response:
+                return response.read()
+        except OSError as error:
+            print(f"  {url}: {error}; retrying", file=sys.stderr)
+    raise RuntimeError(f"{url} failed {attempts} times")
+
+
+def git_blob_sha1(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def download_crema_d(root, extract):
+    """The CREMA-D AudioWAV clips and label CSVs from GitHub, pinned to the current commit.
+
+    Every file is checked against the git tree of that commit: the CSVs by their git blob sha1, and
+    each clip by the sha1 of its LFS pointer and then by the sha256 and size the pointer holds.
+    The clips are single files, not an archive, so `extract` is unused.
+    """
+    directory = root / "crema_d"
+    if prepare(directory):
+        return print("crema_d: already done")
+    commit = json.loads(read_url(f"{CREMA_D_API}/git/ref/heads/master"))["object"]["sha"]
+    tree_sha = json.loads(read_url(f"{CREMA_D_API}/git/commits/{commit}"))["tree"]["sha"]
+
+    def listing(sha):  # the recursive tree of this repository times out, so one level at a time
+        tree = json.loads(read_url(f"{CREMA_D_API}/git/trees/{sha}"))
+        assert not tree["truncated"], sha
+        return {t["path"]: t for t in tree["tree"]}
+
+    top = listing(tree_sha)
+    blobs = {name: t for name, t in top.items() if t["type"] == "blob"}
+    results = listing(top["processedResults"]["sha"])
+    blobs |= {f"processedResults/{name}": t for name, t in results.items()}
+    wavs = {f"AudioWAV/{n}": t for n, t in listing(top["AudioWAV"]["sha"]).items()}
+    print(f"crema_d: commit {commit}, {len(wavs)} clips in AudioWAV")
+    files = []
+    for path in CREMA_D_FILES:
+        url = CREMA_D_RAW.format(commit=commit, path=path)
+        data = read_url(url)
+        if git_blob_sha1(data) != blobs[path]["sha"]:
+            raise RuntimeError(f"{path}: git blob sha1 does not match the tree")
+        (directory / path).parent.mkdir(parents=True, exist_ok=True)
+        (directory / path).write_bytes(data)
+        entry = record(directory / path, url, name=path, git_blob=blobs[path]["sha"])
+        files.append(entry | {"checksum_verified": "git_blob_sha1"})
+
+    def get(item):
+        path, tree_entry = item
+        pointer = read_url(CREMA_D_RAW.format(commit=commit, path=path))
+        if git_blob_sha1(pointer) != tree_entry["sha"]:
+            raise RuntimeError(f"{path}: LFS pointer does not match the tree")
+        fields = dict(line.split(" ", 1) for line in pointer.decode().splitlines() if line)
+        algorithm, oid = fields["oid"].split(":")
+        assert algorithm == "sha256", fields["oid"]
+        url = CREMA_D_MEDIA.format(commit=commit, path=path)
+        fetch(url, directory / path, int(fields["size"]))
+        return record(directory / path, url, expected_sha256=oid, name=path)
+
+    with ThreadPoolExecutor(16) as pool:
+        for done, entry in enumerate(pool.map(get, sorted(wavs.items())), 1):
+            files.append(entry)
+            if done % 500 == 0:
+                print(f"  {done}/{len(wavs)} clips", flush=True)
+    write_manifest(
+        directory,
+        files,
+        github_repo=CREMA_D_REPO,
+        git_commit=commit,
+        license="ODbL 1.0 (database), DbCL 1.0 (contents); text in LICENSE.txt",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--root", type=Path, default=SOURCES_ROOT)
@@ -283,6 +449,9 @@ def main():
         "meld": download_meld,
         "vocalsound": download_vocalsound,
         "audiocaps": download_audiocaps,
+        "clotho_captions": download_clotho_captions,
+        "ravdess": download_ravdess,
+        "crema_d": download_crema_d,
     }
     for name in args.only:
         jobs[name](root, not args.no_extract)
