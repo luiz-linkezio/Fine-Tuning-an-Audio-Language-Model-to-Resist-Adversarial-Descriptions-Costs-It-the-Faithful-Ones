@@ -20,6 +20,8 @@ from lwim.ft.items_v4 import DEGRADED_SHARE, make_items_v4, question_of, unit_id
 from lwim.ft.items_v5 import (
     ACTED_DEV_SHARE,
     EVAL_VOICES,
+    ITEMS_PER_UNIT,
+    SER_CAP_RATIO,
     SER_EXCLUDED_STYLES,
     SPEECH_COLUMNS,
     TRAIN_VOICES,
@@ -455,6 +457,21 @@ def test_cap_limits_ser_units_by_the_aqa_ratio(pool):
     capped = build(pool, cap=4 * aqa)  # holds every AQA unit, no more
     units = capped.train.groupby("task")["unit_id"].nunique()
     assert units["AQA"] == aqa and units["SER"] <= aqa
+
+
+def test_ser_cap_binds_at_the_aqa_ratio(pool):
+    """With a third of the AQA clips, SER has more units than SER_CAP_RATIO times AQA: the
+    ratio, and not the per-task cap, decides how many SER units enter."""
+    aqa_clips = sorted(set(pool.loc[pool["task"] == "AQA", "clip_id"]))
+    kept = set(aqa_clips[: len(aqa_clips) // 3])
+    small = pool[(pool["task"] != "AQA") | pool["clip_id"].isin(kept)].reset_index(drop=True)
+    capped = build(small)
+    train = capped.report["train"]
+    ratio_cap = int(SER_CAP_RATIO * train["AQA"]["units"])
+    assert ratio_cap < CAP // ITEMS_PER_UNIT  # the per-task cap does not bind
+    assert train["SER"]["available"] > ratio_cap  # the ratio does
+    assert train["SER"]["cap"] == ratio_cap
+    assert capped.train.query("task == 'SER'")["unit_id"].nunique() == ratio_cap
 
 
 def test_aqa_cap_that_binds_fails_loudly(pool):
