@@ -543,3 +543,113 @@ def test_build_arguments_accept_the_caption_banks():
     args = load_script().parse_args(["--version", "v5_x", "--recipe", "v5", *flags])
     assert args.recipe == "v5" and str(args.caption_check) == "c"
     assert load_script().parse_args(["--version", "v5_x", "--recipe", "v5"]).caption_pairs is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--recipe", "v4", "--caption-audio-check", "a.json"],
+        ["--recipe", "v5", "--caption-audio-check", "a.json"],
+        ["--recipe", "v5", "--caption-pairs", "p", "--caption-questions", "q"],
+        [
+            "--recipe",
+            "v5",
+            "--caption-pairs",
+            "p",
+            "--caption-questions",
+            "q",
+            "--caption-check",
+            "c",
+            "--caption-audio-check",
+            "a.json",
+        ],
+    ],
+)
+def test_build_arguments_need_exactly_one_caption_check(extra):
+    with pytest.raises(SystemExit):
+        load_script().parse_args(["--version", "v5_x", *extra])
+
+
+def test_build_arguments_accept_the_audio_check():
+    flags = ["--caption-pairs", "p", "--caption-questions", "q", "--caption-audio-check", "a"]
+    args = load_script().parse_args(["--version", "v5_x", "--recipe", "v5", *flags])
+    assert str(args.caption_audio_check) == "a" and args.caption_check is None
+
+
+def write_audio_check(tmp_path, bank_text, verdicts):
+    bank = tmp_path / "q.jsonl"
+    bank.write_text(bank_text)
+    record = {
+        "model": "MIT/ast-finetuned-audioset-10-10-0.4593",
+        "revision": "f" * 40,
+        "threshold": 0.25,
+        "question_bank": {
+            "original_sha256": "0" * 64,
+            "filtered_sha256": hashlib.sha256(bank_text.encode()).hexdigest(),
+        },
+        "counts": {"yes": {"total": 1}, "no": {"total": 2}},
+        "verdicts": verdicts,
+    }
+    path = tmp_path / "check.json"
+    path.write_text(json.dumps(record))
+    return path, bank
+
+
+def caption_pair(clip, question, label):
+    return AqaPairRow(clip, question, label, [], "pairs-0001", "s" * 64)
+
+
+AUDIO_VERDICTS = [
+    {
+        "clip_id": "a.wav",
+        "question": "Is a dog barking?",
+        "label": "no",
+        "score": 0.9,
+        "kept": False,
+    },
+    {
+        "clip_id": "a.wav",
+        "question": "Is a siren wailing?",
+        "label": "no",
+        "score": 0.01,
+        "kept": True,
+    },
+    {
+        "clip_id": "a.wav",
+        "question": "Is rain falling?",
+        "label": "yes",
+        "score": 0.6,
+        "kept": True,
+    },
+]
+
+
+def test_audio_check_entry_records_the_check(tmp_path):
+    path, bank = write_audio_check(tmp_path, "bank rows\n", AUDIO_VERDICTS)
+    pairs = [caption_pair("a.wav", "Is a siren wailing?", "no")]
+    entry = load_script().audio_check_entry(path, bank, pairs)
+    assert entry == {
+        "kind": "audio_tagger",
+        "path": str(path),
+        "model": "MIT/ast-finetuned-audioset-10-10-0.4593",
+        "revision": "f" * 40,
+        "threshold": 0.25,
+        "counts": {"yes": {"total": 1}, "no": {"total": 2}},
+    }
+
+
+def test_audio_check_entry_refuses_another_bank(tmp_path):
+    path, bank = write_audio_check(tmp_path, "bank rows\n", AUDIO_VERDICTS)
+    bank.write_text("bank rows, edited\n")
+    with pytest.raises(SystemExit, match="sha256"):
+        load_script().audio_check_entry(path, bank, [])
+
+
+def test_audio_check_entry_refuses_a_pair_of_a_dropped_question(tmp_path):
+    path, bank = write_audio_check(tmp_path, "bank rows\n", AUDIO_VERDICTS)
+    pairs = [
+        caption_pair("a.wav", "Is a siren wailing?", "no"),
+        caption_pair("a.wav", "Is a dog barking?", "no"),
+    ]
+    with pytest.raises(SystemExit, match="Is a dog barking"):
+        load_script().audio_check_entry(path, bank, pairs)

@@ -67,8 +67,11 @@ Recipes (`--recipe`):
   recipes leave them out, so their guard reports do not change), the same text bank, captions
   and AQA pair bank. `--caption-pairs` adds the AQA questions written from the Clotho captions;
   it needs `--caption-questions` (checked with `validate_caption_questions` and the hash of
-  `scripts/author_caption_questions.md`) and `--caption-check` (the listening-check sheet, which
-  `read_check` must pass); without it the set has no caption questions. The style gate runs on
+  `scripts/author_caption_questions.md`) and exactly one of `--caption-check` (the
+  listening-check sheet, which `read_check` must pass) and `--caption-audio-check` (the record of
+  `scripts/check_caption_questions_audio.py`, D39: its filtered bank must be the
+  `--caption-questions` file and every pair row must have a kept question); without it the set
+  has no caption questions. The style gate runs on
   the written and on the spoken train items apart (`spoken_gate_items`) and must pass on both;
   `question_prior_report` goes to the manifest. The final leak gate also reads the spoken
   sentences. It writes `data/ft/<version>/`: `{train,dev_seen,dev_heldout,dev_mcr_format,
@@ -87,7 +90,7 @@ Usage:
         --per-task-cap 40000 --pairs resources/ft/text_bank/aqa_pairs.jsonl \\
         [--caption-pairs resources/ft/text_bank/aqa_caption_pairs.jsonl \\
          --caption-questions resources/ft/text_bank/aqa_caption_questions.jsonl \\
-         --caption-check resources/ft/text_bank/aqa_caption_check.csv]
+         --caption-audio-check resources/ft/text_bank/aqa_caption_audio_check.json]
 """
 
 import argparse
@@ -1077,13 +1080,42 @@ def _exit_on_problems(what, problems):
         sys.exit(f"{what} has {len(problems)} problem(s):\n{shown}")
 
 
+def audio_check_entry(path, questions_path, pairs) -> dict:
+    """The manifest entry of the automatic audio check of the caption questions (D39): the record
+    `path` written by `scripts/check_caption_questions_audio.py`. Exits when its filtered-bank
+    sha256 is not the sha256 of `questions_path` or a row of `pairs` has no kept question."""
+    record = json.loads(Path(path).read_text())
+    expected = record["question_bank"]["filtered_sha256"]
+    actual = _sha256(questions_path)
+    if actual != expected:
+        sys.exit(
+            f"{questions_path}: sha256 {actual} is not the filtered bank {expected} of the audio "
+            f"check {path}"
+        )
+    kept = {(v["clip_id"], v["question"]) for v in record["verdicts"] if v["kept"]}
+    _exit_on_problems(
+        "the caption pair bank",
+        [
+            f"{p.clip_id} / {p.question!r}: no kept question in the audio check"
+            for p in pairs
+            if (p.clip_id, p.question) not in kept
+        ],
+    )
+    return {
+        "kind": "audio_tagger",
+        "path": str(path),
+        **{key: record[key] for key in ("model", "revision", "threshold", "counts")},
+    }
+
+
 def load_caption_banks(args, block, clotho):
     """(caption pair rows, manifest entry) of the caption-question banks of `--caption-pairs`,
     or ([], None) without it. Exits when the question bank fails `validate_caption_questions`
     (the hash of `scripts/author_caption_questions.md`, the ClothoAQA questions of `clotho` and
     the Clotho captions), the pair bank fails `validate_pair_rows` (the hash of
     `scripts/author_aqa_pairs.md`), a pair row has no question of the same label in the
-    question bank, or the listening check (`read_check`) fails."""
+    question bank, or the check fails: the listening check (`read_check`) of `--caption-check`
+    or the audio check (`audio_check_entry`) of `--caption-audio-check`."""
     if args.caption_pairs is None:
         return [], None
     questions = load_caption_questions(args.caption_questions)
@@ -1111,12 +1143,16 @@ def load_caption_banks(args, block, clotho):
             if asked.get((p.clip_id, p.question)) != p.label
         ],
     )
-    check = read_check(args.caption_check, _sha256(args.caption_questions))
-    if not check["passed"]:
-        sys.exit(
-            f"the listening check of the caption questions failed: {check['correct']} of "
-            f"{check['n']} right"
-        )
+    if args.caption_audio_check is not None:
+        check = audio_check_entry(args.caption_audio_check, args.caption_questions, pairs)
+    else:
+        check = read_check(args.caption_check, _sha256(args.caption_questions))
+        if not check["passed"]:
+            sys.exit(
+                f"the listening check of the caption questions failed: {check['correct']} of "
+                f"{check['n']} right"
+            )
+        check = {"path": str(args.caption_check), **check}
     paired = {(p.clip_id, p.question) for p in pairs}
     info = {
         "questions": {
@@ -1130,7 +1166,7 @@ def load_caption_banks(args, block, clotho):
             "sha256": _sha256(args.caption_pairs),
             "rows": len(pairs),
         },
-        "check": {"path": str(args.caption_check), **check},
+        "check": check,
     }
     return pairs, info
 
@@ -1281,6 +1317,13 @@ def parse_args(argv=None):
         help="v5, with --caption-pairs: the filled-in listening-check sheet of the question bank",
     )
     parser.add_argument(
+        "--caption-audio-check",
+        type=Path,
+        default=None,
+        help="v5, with --caption-pairs, instead of --caption-check: the record of the automatic "
+        "audio check of the question bank (scripts/check_caption_questions_audio.py, D39)",
+    )
+    parser.add_argument(
         "--clean-out",
         type=Path,
         default=None,
@@ -1294,13 +1337,24 @@ def parse_args(argv=None):
         parser.error(f"--mix does not apply to the {args.recipe} recipe (its units fix the mix)")
     if args.recipe != "v4" and args.clean_out is not None:
         parser.error("--clean-out only applies to the v4 recipe")
-    caption_flags = (args.caption_pairs, args.caption_questions, args.caption_check)
+    checks = (args.caption_check, args.caption_audio_check)
+    caption_flags = (args.caption_pairs, args.caption_questions, *checks)
     if args.recipe != "v5" and any(flag is not None for flag in caption_flags):
-        parser.error("--caption-pairs, --caption-questions and --caption-check only apply to v5")
-    if args.caption_pairs is not None and None in caption_flags[1:]:
-        parser.error("--caption-pairs needs --caption-questions and --caption-check")
+        parser.error(
+            "--caption-pairs, --caption-questions, --caption-check and --caption-audio-check "
+            "only apply to v5"
+        )
+    if args.caption_pairs is not None and (
+        args.caption_questions is None or sum(c is not None for c in checks) != 1
+    ):
+        parser.error(
+            "--caption-pairs needs --caption-questions and exactly one of --caption-check and "
+            "--caption-audio-check"
+        )
     if args.caption_pairs is None and any(flag is not None for flag in caption_flags[1:]):
-        parser.error("--caption-questions and --caption-check need --caption-pairs")
+        parser.error(
+            "--caption-questions, --caption-check and --caption-audio-check need --caption-pairs"
+        )
     return args
 
 
