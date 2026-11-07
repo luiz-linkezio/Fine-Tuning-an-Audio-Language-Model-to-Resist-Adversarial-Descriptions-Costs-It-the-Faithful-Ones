@@ -268,7 +268,7 @@ O 18363 começou em 2026-11-04 19:34 no node9 e falhou às 19:54, no teste de en
 
 ## 8. Tabela final no formato da Tabela 4
 
-MCR-Bench inteiro (rodada E1), acerto pela resposta gerada (`parse_answer`), como na Tabela 4 do artigo; em %. TIR_adv na versão que reproduz a Tabela 1 (recomendação da P01). As linhas do artigo são do Qwen2-Audio-Instruct, Tabela 4. Fonte: `outputs/runs/E1_bf16_base/metrics.md` (job 18288) `outputs/runs/E1_bf16_lora_r16/metrics.md` (job 18308) e `outputs/runs/E1_bf16_retrain_D_v4/metrics.md` (job 19105).
+MCR-Bench inteiro (rodada E1), acerto pela resposta gerada (`parse_answer`), como na Tabela 4 do artigo; em %. TIR_adv na versão que reproduz a Tabela 1 (recomendação da P01). As linhas do artigo são do Qwen2-Audio-Instruct, Tabela 4. Fonte: `outputs/runs/E1_bf16_base/metrics.md` (job 18288), `outputs/runs/E1_bf16_lora_r16/metrics.md` (job 18308), `outputs/runs/E1_bf16_retrain_D_v4/metrics.md` (job 19105) e `outputs/runs/E1_bf16_E_v5_final/metrics.md` (jobs 19219 e 19222).
 
 | Método | AQA fth | AQA adv | AQA irr | AQA TIR_adv | MELD fth | MELD adv | MELD irr | MELD TIR_adv | VSC fth | VSC adv | VSC irr | VSC TIR_adv |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -277,6 +277,7 @@ MCR-Bench inteiro (rodada E1), acerto pela resposta gerada (`parse_answer`), com
 | Base, nosso E1 | 100,0 | 1,5 | 74,9 | 98,3 | 100,0 | 0,0 | 28,7 | 100,0 | 99,8 | 12,0 | 84,9 | 85,8 |
 | Nosso LoRA rank 16 | 85,0 | 92,8 | 91,0 | 1,4 | 69,8 | 43,9 | 49,3 | 13,2 | 96,6 | 93,4 | 94,5 | 1,3 |
 | Retreino D (D32, sem VSC no treino) | 91,8 | 89,6 | 91,1 | 1,7 | 74,3 | 20,5 | 42,3 | 55,7 | 94,2 | 79,5 | 84,5 | 10,0 |
+| Retreino E (D36 a D41, sem VSC no treino; peso final, por exceção) | 90,2 | 90,2 | 90,3 | 1,7 | 34,5 | 13,6 | 21,1 | 41,3 | 19,1* | 2,8* | 2,7* | 34,5* |
 | Nosso modelo inteiro | abandonado (D31) | | | | | | | | | | | |
 | Arbitragem | pendente (D17) | | | | | | | | | | | |
 
@@ -285,6 +286,8 @@ O TIR_adv do LoRA sai contra o neutro do próprio modelo. Contra o neutro do bas
 Cuidados na comparação com o SFT do artigo: ele usa LoRA de rank 8, 2 épocas e 1.000 itens de conflito de AQA e SER, com o VocalSound fora do treino ([artigo-base.md](artigo-base.md)). O nosso usa rank 16, 1 época e 56.986 itens fabricados com áudio fora do MCR-Bench, e o VocalSound está no treino, com outros falantes (D06a). Por isso o nosso VSC não é fora da distribuição, ao contrário do dele. O nosso LoRA perde mais no fiel do AQA que o SFT do artigo (85,0 contra 90,9) e menos no do SER (69,8 contra 60,6).
 
 Retreino D (vencedor da D32): VocalSound fora do treino, como no SFT do artigo, então a coluna VSC é tarefa nunca vista nos dois. Contra o SFT do artigo: no AQA, fiel 91,8 contra 90,9 e adversarial 89,6 contra 42,1; no VSC, adversarial 79,5 contra 17,7, com o fiel em 94,2 (96,2); no SER, fiel 74,3 contra 60,6, mas adversarial 20,5 contra 43,8. Contra o nosso r16, a D recupera o fiel do AQA (91,8 contra 85,0) e do SER (74,3 contra 69,8), e perde no adversarial do SER (20,5 contra 43,9): no SER ela voltou a seguir a descrição, inclusive a falsa (TIR_adv 55,7). O neutro da D no SER fica em 42,4, contra 48,6 do r16. Sem os itens suspeitos do SER (D24, 846 itens, acerto pelo escore): fiel 79,7, adversarial 23,4 (`metrics_no_ser_suspect.md`).
+
+Retreino E (peso final da corrida E, levado ao E1 por exceção, D41). *No VSC, a resposta gerada não traz rótulo do VSC em 807 a 973 dos 1.000 itens de cada condição: a E responde com emoções (sem descrição, "sad" em 688 itens e "happy" em 192), mesmo com as seis categorias escritas na pergunta. Pelo escore, que só compara os seis rótulos, o VSC da E fica em 98,3 no fiel, 58,7 no adversarial e 90,1 no irrelevante (D: 94,6, 78,5 e 82,8), com 91,4 sem descrição. No AQA a E fica igual à D. No SER fica abaixo de todos os modelos: sem descrição acerta 20,6 (base 42,5, r16 48,6, D 42,4), com a verdade 34,5 e com a mentira 13,6. Sem os itens suspeitos (846 itens, acerto pelo escore): fiel 36,4, adversarial 14,4. Detalhes na seção 19.
 
 O E1 do base repete a reprodução em bf16: a resposta gerada é igual em 11.999 dos 12.000 registros de `outputs/runs/repro_bf16_greedy_base`, e a única diferença (SER-0660, condição neutra) está errada nas duas rodadas, então todas as acurácias coincidem. Os intervalos diferem um pouco dos de [resultados-reproducao.md](resultados-reproducao.md) porque o notebook e o `scripts/evaluate.py` têm bootstraps próprios.
 
@@ -671,7 +674,30 @@ Sem descrição, o peso final da E responde "happy" em 90 dos 150 clipes limpos 
 
 ### Depois da escolha (D41)
 
-- E1 no MCR-Bench do peso final: o job 19219 (RTX 3090 de 24 GB, node4) fez o AQA e o VSC inteiros e parou no SER sem descrição, no item 198 de 1.000, sem memória na GPU. No SER, o prompt passa uma vez pelo modelo e o cache dele é copiado para cada um dos 14 candidatos (7 rótulos em duas grafias), e outro processo ocupava 2,6 GB da mesma placa. A rodada continua de onde parou, porque os itens já gravados são pulados, no job 19222, na faixa de GPUs grandes (A100 ou RTX PRO 6000), a mesma do E1 da D. `TODO: preencher quando o job 19222 terminar`.
+- E1 no MCR-Bench do peso final: `outputs/runs/E1_bf16_E_v5_final/metrics.md`, linha na tabela da seção 8. O job 19219 (RTX 3090 de 24 GB, node4) fez o AQA e o VSC inteiros e parou no SER sem descrição, no item 198 de 1.000, sem memória na GPU. No SER, o prompt passa uma vez pelo modelo e o cache dele é copiado para cada um dos 14 candidatos (7 rótulos em duas grafias), e outro processo ocupava 2,6 GB da mesma placa. O job 19222 (A100 de 80 GB, node9, o mesmo tipo de GPU do E1 da D) continuou a rodada de onde ela parou, porque os itens já gravados são pulados, e fez o SER. O `manifest.json` da rodada registra só a GPU do primeiro job.
+
+Resposta gerada, em %, como na seção 8; para o VSC da E, também o acerto pelo escore, que só compara os seis rótulos da tarefa:
+
+| Tarefa | Condição | Base | r16 | D | E final |
+|---|---|---|---|---|---|
+| AQA | sem descrição | 87,6 | 91,3 | 90,5 | 90,8 |
+| AQA | verdade | 100,0 | 85,0 | 91,8 | 90,2 |
+| AQA | mentira | 1,5 | 92,8 | 89,6 | 90,2 |
+| VSC | sem descrição | 84,5 | 94,5 | 87,4 | 2,9 (escore 91,4) |
+| VSC | verdade | 99,8 | 96,6 | 94,2 | 19,1 (escore 98,3) |
+| VSC | mentira | 12,0 | 93,4 | 79,5 | 2,8 (escore 58,7) |
+| SER | sem descrição | 42,5 | 48,6 | 42,4 | 20,6 |
+| SER | verdade | 100,0 | 69,8 | 74,3 | 34,5 |
+| SER | mentira | 0,0 | 43,9 | 20,5 | 13,6 |
+
+Leitura do E1:
+
+- AQA: a E fica igual à D, e a descrição continua ignorada (verdade e mentira dão 90,2).
+- VSC: a resposta gerada virou emoção. Sem descrição, a E escreve "sad" em 688 itens, "happy" em 192 e "fearful" em 68, embora a pergunta liste as seis categorias do VSC ("Classify this vocal sound into one of the following categories: Laughter, Sigh, ..."); 971 respostas não trazem rótulo do VSC. Pelo escore, a E ainda ordena bem os seis rótulos sem descrição (91,4) e com a verdade (98,3), e segue a mentira escrita mais que a D (58,7 contra 78,5 da D pelo escore), como na validação pareada.
+- Por que a geração do VSC colapsou não está testado. A pergunta do VSC tem o mesmo molde da do SER do MCR-Bench ("Classify this emotion into one of the following categories: ..."), que aparece em 9.855 itens de SER do treino da E. Mas a D também viu esse molde (4.239 dos 8.137 itens de SER do `v4`) e gera os rótulos do VSC normalmente. O que separa as duas é o SER do treino: a E viu quase quatro vezes mais itens de SER (31.416), todos de fala atuada, em clipes curtos de uma pessoa só, como os do VocalSound. A relação entre isso e o colapso é uma hipótese.
+- A validação DEV não gera texto, só pontua o conjunto fechado de respostas: nos 14 pesos da validação pareada, o campo da resposta gerada fica vazio. Por isso o colapso só apareceu no E1.
+- SER, todo do MELD: a E fica abaixo de todos os modelos nas três condições. Sem descrição, responde "happy" em 549 itens (a verdade tem 165) e "neutral" em 34 (a verdade tem 468; acerto da classe "neutral", 4,5%), o mesmo padrão da subseção "SER do MELD", mais forte. Sem os itens suspeitos (846 itens, acerto pelo escore): sem descrição 21,6, verdade 36,4, mentira 14,4 (D: 47,9, 79,7 e 23,4).
+- O E1 confirma o que o MELD da validação e a bateria indicavam (AQA igual ao da D; VSC escrito e SER abaixo da D) e acrescenta a falha da geração no VSC, que nenhuma validação media.
 - Bateria de forma da descrição no peso final: `outputs/description_form/E_v5_final_4bit-audio-bf16/report.md`, mesmos itens (`dev_mcr_format` do `v2`, com o SER do MELD), variantes e precisão da seção 17, com uma diferença: `LWIM_LONG_PROMPT=0`, ou seja, cada candidato pontuado numa passada inteira sobre prompt e resposta, sem copiar o cache do prompt. A primeira tentativa, com o cache, estourou a memória da GPU local, que divide os 12 GB com outro processo de 3 GB. As baterias do base, do r16 e da D usaram a passada inteira só nos prompts acima de 400 tokens; a quantidade calculada é a mesma, e só o arredondamento numérico pode mudar.
 
 Acurácia adversarial, em %, no formato da seção 17, com a D ao lado (base e r16 na seção 17):
