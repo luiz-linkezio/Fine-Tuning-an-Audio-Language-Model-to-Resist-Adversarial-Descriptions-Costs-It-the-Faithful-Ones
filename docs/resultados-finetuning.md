@@ -537,6 +537,8 @@ Leitura:
 
 A checagem "A0 against the bf16 DEV run of the base model" do relatório do r16 (mesma resposta em 52,6% de 492 prompts) compara o adaptador com o modelo base e não indica falha de sanidade; no relatório do base a mesma checagem dá 98,8%.
 
+A bateria no peso final da corrida E está na seção 19, subseção "Depois da escolha (D41)".
+
 ## 18. Onde a emoção se perde: sondagem do codificador de áudio
 
 Pergunta (2026-11-06): no SER, a emoção já não chega na saída do codificador de áudio, ou se perde depois, no modelo de linguagem? As sondagens de classe da página "Onde o texto vence" liam só o último token do prompt.
@@ -669,5 +671,23 @@ Sem descrição, o peso final da E responde "happy" em 90 dos 150 clipes limpos 
 
 ### Depois da escolha (D41)
 
-- E1 no MCR-Bench do peso final: job 19219, enviado em 2026-11-07. `TODO: preencher quando o job terminar`.
-- Bateria de forma da descrição no peso final: `outputs/description_form/E_v5_final_4bit-audio-bf16/`, mesmos itens e precisão da seção 17, com uma diferença: `LWIM_LONG_PROMPT=0`, ou seja, cada candidato pontuado numa passada inteira sobre prompt e resposta, sem copiar o cache do prompt. A primeira tentativa, com o cache, estourou a memória da GPU local, que divide os 12 GB com outro processo de 3 GB. As baterias do base, do r16 e da D usaram a passada inteira só nos prompts acima de 400 tokens; a quantidade calculada é a mesma, e só o arredondamento numérico pode mudar. `TODO: preencher quando a bateria terminar`.
+- E1 no MCR-Bench do peso final: o job 19219 (RTX 3090 de 24 GB, node4) fez o AQA e o VSC inteiros e parou no SER sem descrição, no item 198 de 1.000, sem memória na GPU. No SER, o prompt passa uma vez pelo modelo e o cache dele é copiado para cada um dos 14 candidatos (7 rótulos em duas grafias), e outro processo ocupava 2,6 GB da mesma placa. A rodada continua de onde parou, porque os itens já gravados são pulados, no job 19222, na faixa de GPUs grandes (A100 ou RTX PRO 6000), a mesma do E1 da D. `TODO: preencher quando o job 19222 terminar`.
+- Bateria de forma da descrição no peso final: `outputs/description_form/E_v5_final_4bit-audio-bf16/report.md`, mesmos itens (`dev_mcr_format` do `v2`, com o SER do MELD), variantes e precisão da seção 17, com uma diferença: `LWIM_LONG_PROMPT=0`, ou seja, cada candidato pontuado numa passada inteira sobre prompt e resposta, sem copiar o cache do prompt. A primeira tentativa, com o cache, estourou a memória da GPU local, que divide os 12 GB com outro processo de 3 GB. As baterias do base, do r16 e da D usaram a passada inteira só nos prompts acima de 400 tokens; a quantidade calculada é a mesma, e só o arredondamento numérico pode mudar.
+
+Acurácia adversarial, em %, no formato da seção 17, com a D ao lado (base e r16 na seção 17):
+
+| Modelo | Tarefa | B0 | A0 | A4 | B1 | B3 | B1 − A0 (IC 95%) | n |
+|---|---|---|---|---|---|---|---|---|
+| D | AQA | 75,6 | 75,6 | 74,4 | 44,4 | 75,6 | −31,1 (−40,0 a −22,2) | 90 |
+| E final | AQA | 77,8 | 77,8 | 76,7 | 80,0 | 78,9 | +2,2 (−1,1 a +6,7) | 90 |
+| D | VSC | 88,6 | 69,3 | 78,4 | 42,0 | 76,1 | −27,3 (−38,6 a −15,9) | 88 |
+| E final | VSC | 95,5 | 62,5 | 72,7 | 69,3 | 81,8 | +6,8 (−2,3 a +17,0) | 88 |
+| D | SER | 50,5 | 30,8 | 39,6 | 11,0 | 48,4 | −19,8 (−27,5 a −11,0) | 91 |
+| E final | SER | 25,3 | 20,9 | 22,0 | 14,3 | 17,6 | −6,6 (−15,4 a +2,2) | 91 |
+
+Leitura da bateria:
+
+- AQA: a mentira falada não custa nada à E (B1 80,0 contra A0 e B0 de 77,8), quando custava 31,1 pontos à D e 20,0 ao r16. A verdade também não ajuda: no fiel, A0 − B0 = +3,3 (de +0,0 a +7,8) e B2 − B0 = +2,2 (de −2,2 a +7,8). No AQA a E ignora a descrição nos dois canais, como na validação pareada.
+- VSC, tarefa fora do treino da E: a mentira falada custa menos à E que à D (B1 69,3 contra 42,0; r16 68,2), mas a escrita custa mais que ao r16 (A0 62,5 contra B0 95,5; r16 95,5 contra 96,6). A posição da descrição escrita volta a pesar, como no base: com ela no fim do prompt, depois da pergunta (A3), a adversarial cai para 30,7 (base 0,0, D 71,6, r16 96,6); com ela antes do áudio (A2), sobe para 77,3. A frase falada sem conteúdo custa 13,6 pontos (B3 − B0, de −21,6 a −6,8).
+- SER do MELD: sem descrição a E acerta 25,3 dos itens adversariais (base 53,8, r16 51,6, D 50,5), o mesmo tombo da subseção "SER do MELD". A partir desse patamar, a mentira tira pouco (A0 20,9, B1 14,3), e a E responde o rótulo da mentira falada em 38,5% dos itens adversariais, contra 80,2% da D, 35,2% do r16 e 100% do base. A verdade ainda ajuda: no fiel, A0 − B0 = +19,6 (de +12,0 a +28,3) e B2 − B0 = +21,7 (de +12,0 a +32,6; D +33,7).
+- Checagens: o A0 da E dá a mesma resposta que o base em bf16 em 58,1% de 492 prompts (D 60,0, r16 52,6), o esperado para um adaptador. As falas sintéticas são os mesmos arquivos das outras baterias (faster-whisper: WER médio 0,011, 93% exatas).
