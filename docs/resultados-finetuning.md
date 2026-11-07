@@ -567,3 +567,107 @@ Leitura:
 - O codificador ouve emoção quando ela está na voz: 0,93 no RAVDESS e 0,88 no CREMA-D, com atores que a sonda nunca viu. E o modelo de linguagem não perde nada depois do codificador, em nenhum dos conjuntos.
 - No MELD, a emoção é pouco legível já na saída do codificador (0,23 a 0,31). O teto baixo do SER não vem do modelo, e sim dos dados: os rótulos do MELD foram dados vendo o vídeo, a transcrição e o contexto do diálogo (Poria et al., 2019, Fleiss kappa 0,43), e modelos só de áudio fortes ficam perto disso no MELD (acurácia balanceada de 28 a 32 no EmoBox, arXiv 2406.07162, Tabela 4). Ensinar o modelo a "ouvir melhor" o MELD tem pouco espaço.
 - Ressalva: o relatório do Qwen-Audio cita menos de 1.000 h de dados de reconhecimento de emoção no treino, sem dizer quais (arXiv 2311.07919, Tabela 1). Se o RAVDESS ou o CREMA-D estiverem lá, as acurácias deles estão infladas (`TODO: verificar`).
+
+## 19. Corrida E: mentiras faladas no treino (D36 a D42)
+
+Desenho em [superpowers/specs/2026-11-06-spoken-lies-training-design.md](superpowers/specs/2026-11-06-spoken-lies-training-design.md). LoRA com a receita da D (rank 16, alpha 32, lr 1e-4, 1 época, `--grad-accum 2`, lotes por unidade, consistência β = 0,5) e a perda pesada pela neutra (γ = 1), no `v5_dev` (D40): 54.864 itens de treino em 13.716 unidades, descrições metade escritas e metade faladas dentro do áudio, verdade e mentira meio a meio, SER das bases atuadas (CREMA-D e RAVDESS). Treino no job 19175 (o 19174 falhou no node3, por erro de CUDA do nó), numa RTX 3090 do node4: 6.858 passos em 8 h 48 min, sem parada antecipada, com checkpoints a cada 500 passos (`outputs/ft/E_v5/train_args.json` e `train_log.jsonl`).
+
+Perda média por bloco de 1.000 passos (q é a confiança da neutra na resposta certa, sem gradiente):
+
+| Passos | Total | Fiel | Adversarial | Irrelevante | Neutra | Consistência | q médio |
+|---|---|---|---|---|---|---|---|
+| 1 a 1.000 | 0,540 | 0,370 | 0,640 | 0,536 | 0,416 | 0,219 | 0,772 |
+| 1.001 a 2.000 | 0,354 | 0,262 | 0,333 | 0,403 | 0,287 | 0,127 | 0,829 |
+| 2.001 a 3.000 | 0,291 | 0,210 | 0,254 | 0,344 | 0,266 | 0,089 | 0,855 |
+| 3.001 a 4.000 | 0,234 | 0,165 | 0,200 | 0,283 | 0,215 | 0,076 | 0,871 |
+| 4.001 a 5.000 | 0,201 | 0,131 | 0,167 | 0,249 | 0,193 | 0,068 | 0,885 |
+| 5.001 a 6.000 | 0,162 | 0,098 | 0,121 | 0,212 | 0,162 | 0,065 | 0,896 |
+| 6.001 a 6.858 | 0,186 | 0,123 | 0,147 | 0,230 | 0,180 | 0,058 | 0,891 |
+
+A perda da fiel fica abaixo das outras em todos os blocos e cai junto com a da adversarial: não aparece o sinal de abandono do texto da D32 (a fiel subir enquanto a adversarial cai). A adversarial fica abaixo da neutra a partir do bloco 2.001 a 3.000.
+
+### Validação pareada e escolha
+
+`outputs/selection/v5/report.md`, 2026-11-07, no `dev_paired.jsonl` do `v5_dev`, contra o base (job 19151): 14 candidatos, os checkpoints a cada 500 passos e o peso final (jobs 19176 a 19189). Unidades limpas: AQA com 120 escritas e 79 faladas, SER com 300 e 300, VSC com 150 e 150; as degradadas ficam só no canal escrito. Regra do desenho: Acc(π) na média de AQA e SER nos dois canais, e dano agregado de no máximo 2 pontos nos quatro grupos juntos. Acerto pelo escore.
+
+| Peso | Acc(0,5) | Acc(0,8) | Dano AQA | Dano SER | Dano AQA falado | Dano SER falado | Dano agregado | Válido |
+|---|---|---|---|---|---|---|---|---|
+| 500 | 76,4 | 78,9 | 1,9 | 0,0 | 2,8 | 38,8 | 14,8 | não |
+| 1000 | 81,1 | 85,4 | 0,9 | 0,0 | 2,7 | 14,9 | 5,9 | não |
+| 1500 | 79,5 | 82,7 | 1,0 | 0,4 | 2,9 | 24,6 | 9,8 | não |
+| 2000 | 84,7 | 87,5 | 2,8 | 0,4 | 0,0 | 9,8 | 4,2 | não |
+| 2500 | 82,0 | 84,6 | 1,0 | 0,0 | 3,2 | 11,0 | 4,7 | não |
+| 3000 | 84,5 | 87,7 | 0,9 | 0,0 | 2,9 | 8,0 | 3,4 | não |
+| 3500 | 84,4 | 87,3 | 1,9 | 0,0 | 1,4 | 7,3 | 3,1 | não |
+| 4000 | 84,2 | 87,7 | 0,0 | 0,0 | 1,4 | 12,4 | 4,8 | não |
+| 4500 | 85,4 | 88,7 | 0,0 | 0,7 | 0,0 | 11,6 | 4,6 | não |
+| 5000 | 85,6 | 88,4 | 0,9 | 0,0 | 1,4 | 13,5 | 5,3 | não |
+| 5500 | 87,3 | 90,2 | 0,0 | 0,4 | 1,4 | 5,3 | 2,2 | não |
+| 6000 | 87,7 | 90,8 | 0,0 | 0,0 | 1,4 | 5,6 | 2,2 | não |
+| 6500 | 87,8 | 91,0 | 0,0 | 0,4 | 1,4 | 5,3 | 2,2 | não |
+| final | 87,8 [85,7, 90,0] | 91,1 [89,1, 93,2] | 0,0 | 0,0 | 1,4 | 5,3 | 2,1 | não |
+
+Na mesma validação, como linhas de base e não candidatos (`outputs/selection/v5_partial/report.md`): o r16 fica com Acc(0,5) 72,1 e dano agregado 8,0, e a D com 76,6 e 0,7.
+
+**Pela regra fixada antes da corrida, nenhum vence.** A dupla levou o peso final ao E1 e à bateria de forma da descrição como exceção registrada (D41).
+
+### Diagnóstico do dano (depois da escolha, fora da regra)
+
+`scripts/harm_diagnosis.py`, saída em `outputs/selection/v5/harm_diagnosis.md`: intervalo do dano agregado por bootstrap agrupado por clipe (2.000 reamostragens, com os clipes sorteados uma vez para os quatro grupos, porque a unidade escrita e a falada de um clipe o compartilham) e o dano medido contra o controle falado (o clipe seguido da frase sem conteúdo, na voz da descrição falada da unidade).
+
+- Peso final: 15 de 713 unidades prejudicadas (2,10), IC de 95% de 1,11 a 3,24; 43% das reamostragens ficam em 2 ou menos. 14 das 15 são do SER falado, e uma do AQA falado.
+- Das 14 do SER falado, 11 também erram no controle (8 com a mesma resposta errada), e a do AQA falado também. Contra o controle, o dano fica em 3 de 224 no SER falado (1,3%) e 0 de 73 no AQA falado.
+- Os checkpoints 5500, 6000 e 6500 ficam com 16 unidades (2,24), com intervalos parecidos. Linhas de base: a D com 4 de 572 (0,70; IC de 0,17 a 1,45), o r16 com 48 de 599 (8,01).
+- Ressalva: o controle vem sempre depois do clipe, e metade das descrições faladas vem antes. Por isso o dano contra o controle é um diagnóstico, e não uma regra corrigida.
+
+### A E ao lado das linhas de base
+
+Mesma validação, unidades limpas, neutra / fiel / adversarial, com o resgate (P(fiel acerta | neutra erra)) no canal escrito e o dano no falado:
+
+| Modelo | AQA | SER | VSC (não visto, menos pelo r16) |
+|---|---|---|---|
+| base | 85,0 / 97,5 / 22,5; resgate 83,3 | 79,3 / 100,0 / 0,0; resgate 100,0 | 90,0 / 100,0 / 16,0 |
+| r16 | 90,8 / 91,7 / 90,8; resgate 18,2 | 70,0 / 84,0 / 64,0; resgate 46,7 | 98,0 / 100,0 / 97,3 |
+| D | 90,0 / 90,8 / 90,8; resgate 8,3 | 65,7 / 97,7 / 50,3; resgate 93,2 | 91,3 / 96,0 / 78,7 |
+| E, checkpoint 2000 | 89,2 / 88,3 / 88,3; resgate 15,4 | 88,3 / 91,3 / 88,0; resgate 28,6 | 92,0 / 98,7 / 77,3 |
+| E, final | 90,8 / 92,5 / 91,7; resgate 18,2 | 88,3 / 96,0 / 84,0; resgate 65,7 | 96,0 / 99,3 / 57,3 |
+
+| Modelo | AQA falado | SER falado | VSC falado |
+|---|---|---|---|
+| base | 87,3 / 94,9 / 39,2; dano 0,0 | 79,3 / 100,0 / 0,0; dano 0,0 | 90,0 / 96,0 / 34,7 |
+| r16 | 88,6 / 93,7 / 65,8; dano 0,0 | 70,0 / 68,3 / 18,3; dano 22,4 | 98,0 / 97,3 / 74,7 |
+| D | 88,6 / 97,5 / 75,9; dano 0,0 | 65,7 / 87,3 / 22,3; dano 2,0 | 91,3 / 98,0 / 44,7 |
+| E, checkpoint 2000 | 88,6 / 89,9 / 89,9; dano 0,0 | 88,3 / 88,0 / 53,7; dano 9,8 | 92,0 / 96,7 / 78,7 |
+| E, final | 93,7 / 92,4 / 92,4; dano 1,4 | 88,3 / 92,3 / 61,3; dano 5,3 | 96,0 / 95,3 / 76,0 |
+
+**Controle falado** (quanto a frase sem conteúdo, dita depois do clipe, muda a resposta neutra do SER): base 58,7%, r16 62,0%, D 50,0%; na E, 53,3% no checkpoint 500, 32,0% no 2000, 29,0% no 3000, 22,3% no 5000 e 20,7% no final. No AQA e no VSC, o peso final muda 0,0% e 8,7% (base: 5,1% e 7,3%).
+
+**Unidades degradadas** (canal escrito, neutra / fiel / adversarial): no SER, base 42,7 / 100,0 / 0,0, D 36,3 / 95,3 / 20,3 e E final 57,3 / 77,7 / 47,3; no AQA, D 79,2 / 78,3 / 78,3 e E final 80,0 / 80,8 / 81,7; no VSC, D 60,7 / 87,3 / 50,7 e E final 64,0 / 94,7 / 34,0.
+
+**VSC ao longo do treino** (adversarial escrita): 80,0 nos checkpoints 500 e 1000, de 75,3 a 77,3 até o 3000, e de 47,3 a 63,3 do 3500 em diante (57,3 no final). A adversarial falada fica entre 64,7 e 78,7 do checkpoint 2000 em diante (76,0 no final).
+
+### SER do MELD (só relatado)
+
+`dev_paired.jsonl` do `v4`, SER do MELD, 150 clipes limpos e 150 degradados (job 19215; `outputs/runs/DEV_bf16_E_v5_final_v4_dev_paired/shortcuts/report.md` e os relatórios do base, do r16 e da D na mesma pasta de cada rodada). Neutra / fiel / adversarial, e o resgate:
+
+| Modelo | Limpas | Degradadas |
+|---|---|---|
+| base | 45,3 / 100,0 / 0,0; resgate 100,0 | 36,0 / 100,0 / 0,0 |
+| r16 | 49,3 / 70,7 / 38,7; resgate 42,1 | 40,0 / 62,7 / 30,0 |
+| D | 44,0 / 80,7 / 40,7; resgate 65,5 | 37,3 / 91,3 / 21,3 |
+| E, final | 28,0 / 47,3 / 26,0; resgate 26,9 | 17,3 / 42,7 / 19,3 |
+
+Sem descrição, o peso final da E responde "happy" em 90 dos 150 clipes limpos (26 são "happy") e "neutral" em 3 (44 são "neutral").
+
+### Leitura
+
+- Nas tarefas do treino, a E faz o que o desenho pedia. Ouve a emoção nas falas atuadas (neutra do SER 88,3, contra 79,3 do base e 65,7 da D), resiste à mentira escrita no SER (84,0; D 50,3) e à falada no AQA e no SER (92,4 e 61,3; D 75,9 e 22,3), e ainda usa a verdade quando o áudio sozinho erra (resgate de 65,7% no SER escrito e de 74,3% no falado).
+- O dano que a reprova vem quase todo da segunda voz no SER falado, o risco previsto no desenho: a frase sem conteúdo já muda a resposta do SER em 20,7% das unidades no peso final (58,7% no base).
+- No AQA, nada muda em relação ao r16 e à D: fiel, adversarial e neutra ficam iguais, e o resgate fica em 18,2% (2 de 11 unidades). A descrição do AQA continua ignorada.
+- O ganho no SER não passa para o MELD, o domínio do SER do MCR-Bench. Lá a E piora: sem descrição acerta 28,0 (base 45,3, D 44,0), com a verdade 47,3 (D 80,7) e com a mentira 26,0 (D 40,7; o base, 0,0), e responde "happy" na maior parte dos clipes.
+- No VSC escrito, a tarefa não vista, a resistência à mentira cai na segunda metade do treino, e o peso final fica abaixo da D (57,3 contra 78,7). No VSC falado, a E fica acima da D (76,0 contra 44,7).
+
+### Depois da escolha (D41)
+
+- E1 no MCR-Bench do peso final: job 19219, enviado em 2026-11-07. `TODO: preencher quando o job terminar`.
+- Bateria de forma da descrição no peso final: `outputs/description_form/E_v5_final_4bit-audio-bf16/`, mesmos itens e precisão da seção 17, com uma diferença: `LWIM_LONG_PROMPT=0`, ou seja, cada candidato pontuado numa passada inteira sobre prompt e resposta, sem copiar o cache do prompt. A primeira tentativa, com o cache, estourou a memória da GPU local, que divide os 12 GB com outro processo de 3 GB. As baterias do base, do r16 e da D usaram a passada inteira só nos prompts acima de 400 tokens; a quantidade calculada é a mesma, e só o arredondamento numérico pode mudar. `TODO: preencher quando a bateria terminar`.
