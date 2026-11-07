@@ -1,6 +1,6 @@
 # Treino com mentiras faladas: desenho
 
-Data: 2026-11-06. Branch: `feat/spoken-lies-training`. Decisões: D36, D37 e D38 (`docs/decisoes.md`). Escolhas da dupla em 2026-11-06: áudio degradado mantido com verdade e mentira meio a meio, todo o aumento de dados que for barato, e descrições metade escritas e metade faladas.
+Data: 2026-11-06. Branch: `feat/spoken-lies-training`. Decisões: D36 a D40 (`docs/decisoes.md`). Escolhas da dupla em 2026-11-06: áudio degradado mantido com verdade e mentira meio a meio, todo o aumento de dados que for barato, e descrições metade escritas e metade faladas.
 
 ## Contexto
 
@@ -52,6 +52,8 @@ Parte do build do `v4` (mesmas fontes, guarda D18, semente, perguntas unânimes 
    - tamanho: o `v5_dev` (o mesmo build sem as perguntas de legenda) tem 54.864 itens de treino, 5.862 unidades de AQA (3.706 "yes" e 2.156 "no", pesos 0,79 e 1,36) e 7.854 de SER (176 de "surprised"), metade de cada estrato no canal falado. Com as perguntas de legenda do lado do treino, o `v5` deve passar de 60 mil itens (`TODO: verificar` no build final).
 7. **Trava de estilo** como na D34, rodada separadamente no canal escrito e no falado (sobre o texto das falas).
 8. **Validação pareada (`dev_paired.jsonl`)** com os mesmos clipes de AQA e VSC do `v4` (só perguntas do ClothoAQA, nenhuma pergunta escrita a partir de legendas), o SER trocado por até 300 clipes dos atores de validação do CREMA-D e do RAVDESS (150 no `v4`, para estreitar o intervalo), e as unidades limpas duplicadas no canal falado, com as vozes de avaliação (as degradadas ficam só no canal escrito). O controle de fala sem conteúdo fica num arquivo à parte, `dev_spoken_control.jsonl`. O SER do MELD do `dev_paired` do `v4` continua sendo avaliado, só relatado. Os arquivos `dev_seen`, `dev_heldout` e `dev_mcr_format` continuam como no `v4`.
+
+**Conjunto da corrida E (D40):** o `v5_dev`, o build do `v5` sem as perguntas de legenda (a pergunta sozinha prevê a resposta em 90,2% delas). Job 19174 no Apuana, numa RTX 3090.
 
 ## Perda (D37)
 
