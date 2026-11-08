@@ -21,7 +21,7 @@ Artigo base: Wang et al., *When Audio and Text Disagree: Revealing Text Bias in 
 | `docs/superpowers/plans/2026-10-28-adversarial-finetuning.md` | Plano de implementação do fine-tuning, tarefa por tarefa |
 | `docs/superpowers/specs/2026-11-05-retrain-without-vsc-design.md` | Desenho do retreino sem VSC (D32): corridas A, R, B, C e D, conjunto `v4`, termo de consistência, validação pareada e regra de escolha |
 | `docs/superpowers/specs/2026-11-06-spoken-lies-training-design.md` | Desenho da corrida E (D36 a D38): conjunto `v5` com descrições escritas e faladas, verdade e mentira meio a meio, SER das bases atuadas (CREMA-D e RAVDESS), perguntas de AQA escritas a partir das legendas do Clotho e perda pesada pela neutra |
-| `docs/resultados-finetuning.md` | Resultados do fine-tuning ao lado das Tabelas 1 e 4: conjuntos, validação, escolha do LoRA, E1, procedência, retreino sem VSC, testes de forma da descrição (D30) e corrida E (seção 19, D36 a D42); R3, R4 e os retreinos da D32 ainda com `TODO`; FT2 abandonado (D31) |
+| `docs/resultados-finetuning.md` | Resultados do fine-tuning ao lado das Tabelas 1 e 4: conjuntos, validação, escolha do LoRA, E1, procedência, retreino sem VSC, testes de forma da descrição (D30), corrida E (seção 19, D36 a D42) e avaliação geral contra mentiras (seção 20, D43); R3, R4 e os retreinos da D32 ainda com `TODO`; FT2 abandonado (D31) |
 | `docs/resultados-reproducao.md` | Nossos números ao lado dos do artigo (Tabelas 1, 3 e 4, Figuras 4 a 6), bf16 e 4 bits, com intervalos e procedência das rodadas |
 | `docs/referencias.bib` | BibTeX conferido |
 | `docs/comparacao-benchmarks.md` | Comparação dos formatos de benchmark de conflito áudio-texto (base da D15) |
@@ -120,6 +120,7 @@ uv run python scripts/finalize_v5.py --data data/ft/v4_meld_spoken
 uv run python scripts/general_eval.py --rule generation --out outputs/general_eval/<nome> \
     --model E <run E>=data/ft/v5_dev/dev_paired.jsonl <run E MELD>=data/ft/v4_meld_spoken/dev_paired.jsonl \
     --model D <run D>=data/ft/v5_dev/dev_paired.jsonl <run D MELD>=data/ft/v4_meld_spoken/dev_paired.jsonl --compare E D
+    # --tasks AQA SER dá a visão sem o VSC, fora da regra da D43
 uv run pytest
 
 # Apuana (depois de push.sh e setup_env.sh; detalhes no cabeçalho de cada sbatch)
@@ -150,7 +151,7 @@ PyTorch precisa ser build CUDA 12.8 ou mais novo para a RTX 5070; o `pyproject.t
 
 ## Status
 
-Atualizado em 2026-11-07.
+Atualizado em 2026-11-08.
 
 - Feito: reprodução do artigo base em bf16 e 4 bits ([docs/resultados-reproducao.md](docs/resultados-reproducao.md)); análises de onde o texto vence (logit lens, probes de classe, knockout de atenção em 4 bits, `scripts/attention_knockout.py`); código do fine-tuning e conjuntos `data/ft/v1`, `v2` e `v3`; LoRA de rank 16 e 64 e a corrida `v3`, com DEV no `v2`; E1 do base e do rank 16 ([docs/resultados-finetuning.md](docs/resultados-finetuning.md)).
 - Resultado principal: no MCR-Bench inteiro, o rank 16 leva a acurácia adversarial a 92,8 no AQA, 93,4 no VSC e 43,9 no SER, mas a fiel cai para 85,0, 96,6 e 69,8. No AQA e no VSC ele passou a ignorar a descrição.
@@ -160,4 +161,5 @@ Atualizado em 2026-11-07.
 - Corrida E (D36 a D40), desenhada em 2026-11-06: conjunto `v5`. A sondagem do codificador (`scripts/encoder_probe.py`, `docs/resultados-finetuning.md`, seção 18) mostrou que a emoção do MELD quase não está no áudio e a das bases atuadas está; por isso o SER do treino passa para o CREMA-D e o RAVDESS.
 - Código do `v5` pronto (PR #17): fontes atuadas, perguntas de AQA escritas a partir das legendas (2.701 perguntas, 2.683 com pares), unidades com canal escrito e falado, falas no Kokoro, perda pesada pela neutra (`--neutral-gamma`) e relatório pareado por canal. O `data/ft/v5_dev` (sem as perguntas de legenda, D40) tem 54.864 itens de treino; o `v5` final, 64.828.
 - Corrida E treinada e avaliada em 2026-11-07 (job 19175, 8 h 48 min numa RTX 3090; validação pareada do `v5_dev` com os 14 pesos). Pela regra, nenhum vence: o peso final, de maior Acc(0,5) (87,8, contra 76,6 da D), ficou com dano agregado de 2,10 (15 de 713 unidades, limite 2), quase todo no SER falado, onde a segunda voz já confunde o modelo. A dupla levou o peso final ao E1 e à bateria de forma como exceção (D41). A E ouve a emoção nas falas atuadas e resiste à mentira escrita e falada nas tarefas do treino, mas piora no SER do MELD (neutra 28,0, contra 44,0 da D) e no VSC escrito (adversarial 57,3, contra 78,7 da D); no AQA continua ignorando a descrição. Na bateria de forma, a mentira falada não custa nada à E no AQA (ela ignora a descrição) e custa menos que à D no VSC (69,3 contra 42,0), mas no SER do MELD ela acerta 25,3 sem descrição (D 50,5). E1 da E (jobs 19219 e 19222): AQA igual ao da D (verdade e mentira 90,2); SER abaixo de todos os modelos (sem descrição 20,6, verdade 34,5, mentira 13,6; responde "happy" na maior parte dos itens); no VSC a resposta gerada virou emoção ("sad", "happy") em 971 de 1.000 itens sem descrição, embora pelo escore a E ainda ordene bem os rótulos (91,4 sem descrição, 58,7 com a mentira). A validação DEV só pontua, não gera, e por isso não pegou o colapso. Detalhes em `docs/resultados-finetuning.md`, seções 8 e 19.
-- Falta: E1 da `v3` (opcional); R3 e R4; a arbitragem; decidir se a validação passa a gerar texto antes do E1 (P14).
+- Avaliação geral contra mentiras (D43), em 2026-11-08: base, r16, D e E numa grade que pesa igual as tarefas, os canais e, no SER, o MELD e a fala atuada, com a célula nova do SER do MELD falado (`data/ft/v4_meld_spoken`) e rodadas DEV que geram texto (jobs 29372 a 29375 e 29383 a 29386). Pela regra (acurácia adversarial pela resposta gerada), o r16 fica à frente (67,0), seguido da D (59,7), da E (47,8) e do base (18,1), em todos os cortes e em qualquer proporção de MELD e de canal falado. A vantagem do r16 vem do VSC, que ele viu no treino (D06a): sem o VSC (fora da regra), a E fica à frente (69,6, contra 57,7 da D e do r16), mas usa menos a verdade (fiel 81,2, contra 91,7 da D). A E perde pela regra porque no VSC responde com um rótulo de emoção em 90% a 97% das respostas, como no E1. Pelo escore, a E ficaria à frente (68,7, r16 67,1, D 59,1). Detalhes em `docs/resultados-finetuning.md`, seção 20.
+- Falta: E1 da `v3` (opcional); R3 e R4; a arbitragem; decidir se a validação passa a gerar texto antes do E1 (P14; a opção `--generate` já existe e foi usada na avaliação geral); a dupla decidir o que segue depois da avaliação geral (D43).

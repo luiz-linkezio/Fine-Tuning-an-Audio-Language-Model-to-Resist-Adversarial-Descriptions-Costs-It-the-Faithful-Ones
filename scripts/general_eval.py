@@ -10,7 +10,8 @@ Writes `<out>/metrics.json` and `<out>/report.md`: the cells and their weights; 
 value of every metric per model, with 95% intervals (bootstrap clustered by clip, the same draws
 for every model); the differences of the `--compare` pairs; the crop check (every cell cut at
 random to its share, `--crops` times); the sensitivity to the share of MELD in SER and of the
-spoken channel; and the degraded units apart (written channel only).
+spoken channel; and the degraded units apart (written channel only). `--tasks` keeps only some
+tasks, with the weights rescaled to them: a view outside the D43 rule, which weighs all three.
 
 Usage:
     uv run python scripts/general_eval.py --rule score --out outputs/general_eval/score \\
@@ -40,6 +41,7 @@ REPORT_METRICS = (
 CELL_METRICS = ("acc_adversarial", "acc_neutral", "acc_faithful", "corruption")
 TASK_METRICS = ("acc_adversarial", "acc_neutral", "acc_pi50")
 SENSITIVITY_METRICS = (general.PRIMARY, "acc_pi50")
+ALL_TASKS = [task for task, _ in general.TASK_DOMAINS]
 
 
 def parse_args(argv=None):
@@ -53,6 +55,13 @@ def parse_args(argv=None):
         help="a model name followed by its RUN=ITEMS pairs",
     )
     parser.add_argument("--compare", nargs=2, action="append", default=[], metavar=("A", "B"))
+    parser.add_argument(
+        "--tasks",
+        nargs="+",
+        choices=ALL_TASKS,
+        default=ALL_TASKS,
+        help="tasks to weigh (default all three, the D43 rule; a subset is a view outside it)",
+    )
     parser.add_argument("--rule", choices=sorted(shortcuts.RULES), default="score")
     parser.add_argument("--bootstrap", type=int, default=shortcuts.N_BOOTSTRAP)
     parser.add_argument("--crops", type=int, default=general.N_CROPS)
@@ -108,8 +117,8 @@ def load_joined(run_dir, items_path, items, items_sha256, rule):
     return joined, description
 
 
-def subset_report(subset, joined, models, items, compare, n_boot, n_crops):
-    """Everything computed for one subset (clean or degraded)."""
+def subset_report(subset, joined, models, items, compare, n_boot, n_crops, tasks=ALL_TASKS):
+    """Everything computed for one subset (clean or degraded), over the cells of `tasks`."""
     cells_by_model, origins = {}, {}
     for name, runs in models.items():
         sources = [
@@ -123,9 +132,10 @@ def subset_report(subset, joined, models, items, compare, n_boot, n_crops):
         raise SystemExit(str(error)) from error
     reference = next(iter(cells_by_model.values()))
     origin = next(iter(origins.values()))
-    expected = general.design_for(subset)
+    design = general.design_for(subset)
+    expected = [cell for cell in design if cell[0] in tasks]
     present = [cell for cell in expected if cell in reference]
-    ignored = sorted(general.cell_name(c) for c in reference if c not in expected)
+    ignored = sorted(general.cell_name(c) for c in reference if c not in design)
     missing = [general.cell_name(c) for c in expected if c not in reference]
     weights = general.cell_weights(present)
     trimmed = {name: {c: cells[c] for c in present} for name, cells in cells_by_model.items()}
@@ -402,6 +412,13 @@ def write_markdown(path, payload):
             f"{shortcuts.BOOTSTRAP_SEED}, 95% percentile intervals."
         ),
         "- Numbers in percent.",
+    ]
+    if payload["tasks"] != ALL_TASKS:
+        lines.append(
+            f"- Tasks: {', '.join(payload['tasks'])} only, a view outside the D43 rule (which "
+            "weighs the three tasks); the weights below are rescaled to these tasks."
+        )
+    lines += [
         "",
         "Runs:",
         "",
@@ -423,6 +440,7 @@ def main(argv=None):
     for a, b in args.compare:
         if a not in names or b not in names:
             raise SystemExit(f"--compare {a} {b}: unknown model")
+    tasks = [task for task in ALL_TASKS if task in args.tasks]
     paths = [path for _, path in next(iter(models.values()))]
     items = {path: shortcuts.load_paired_items(path) for path in paths}
     sha = {path: shortcuts.file_sha256(path) for path in paths}
@@ -436,11 +454,12 @@ def main(argv=None):
     payload = {
         "rule": args.rule,
         "bootstrap": args.bootstrap,
+        "tasks": tasks,
         "models": described,
         "items_sha256": {general.items_name(p): sha[p] for p in paths},
         "subsets": {
             subset: subset_report(
-                subset, joined, models, items, args.compare, args.bootstrap, args.crops
+                subset, joined, models, items, args.compare, args.bootstrap, args.crops, tasks
             )
             for subset in general.SUBSETS
         },

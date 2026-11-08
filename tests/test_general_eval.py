@@ -312,6 +312,40 @@ def test_script_end_to_end(two_files):
     assert "Missing cells" in report and "Crop check" in report and "Degraded units" in report
 
 
+def test_tasks_option_drops_the_other_tasks_and_says_so(two_files):
+    tmp_path, rows, files, shas = two_files
+    runs = tmp_path / "runs"
+
+    def all_but_vsc_lies(row):
+        return row["task"] != "VSC" or row["condition"] != "adversarial"
+
+    for key in ("v5", "v4"):
+        write_run(runs / "m" / key, rows[key], all_but_vsc_lies, shas[key])
+    full, subset = tmp_path / "full", tmp_path / "subset"
+    general_eval.main(model_args("m", runs, files) + ["--out", str(full), "--bootstrap", "20"])
+    general_eval.main(
+        model_args("m", runs, files)
+        + ["--out", str(subset), "--bootstrap", "20"]
+        + ["--tasks", "AQA", "SER"]
+    )
+    full_payload = json.loads((full / "metrics.json").read_text())
+    payload = json.loads((subset / "metrics.json").read_text())
+    assert full_payload["tasks"] == ["AQA", "SER", "VSC"]
+    assert payload["tasks"] == ["AQA", "SER"]
+    full_value = full_payload["subsets"]["clean"]["general"]["m"]["acc_adversarial"]["point"]
+    assert full_value == pytest.approx(200 / 3)
+    for name in general.SUBSETS:
+        part = payload["subsets"][name]
+        assert part["general"]["m"]["acc_adversarial"]["point"] == pytest.approx(100.0)
+        assert all(not c["cell"].startswith("VSC") for c in part["cells"])
+        assert sum(c["weight"] for c in part["cells"] if c["cell"].startswith("AQA")) == 0.5
+        assert "VSC" not in part["per_task"]["m"]
+    assert payload["subsets"]["clean"]["missing_cells"] == ["SER meld spoken"]
+    report = (subset / "report.md").read_text()
+    assert "outside the D43 rule" in report
+    assert "outside the D43 rule" not in (full / "report.md").read_text()
+
+
 def test_unlabeled_answers_count_generations_without_a_label(two_files):
     tmp_path, rows, files, shas = two_files
     runs = tmp_path / "runs"

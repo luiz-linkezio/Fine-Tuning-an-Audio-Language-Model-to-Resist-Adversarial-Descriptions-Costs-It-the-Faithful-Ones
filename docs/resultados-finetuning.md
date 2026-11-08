@@ -1,10 +1,12 @@
 # Resultados do fine-tuning
 
-Resultados do fine-tuning contra o viés de texto (D17), ao lado das Tabelas 1 e 4 do artigo base. Desenho em [superpowers/specs/2026-10-28-adversarial-finetuning-design.md](superpowers/specs/2026-10-28-adversarial-finetuning-design.md), rodadas na seção 2.5 do [plano de experimentos](plano-experimentos.md) e decisões D17 a D35 em [decisoes.md](decisoes.md).
+Resultados do fine-tuning contra o viés de texto (D17), ao lado das Tabelas 1 e 4 do artigo base. Desenho em [superpowers/specs/2026-10-28-adversarial-finetuning-design.md](superpowers/specs/2026-10-28-adversarial-finetuning-design.md), rodadas na seção 2.5 do [plano de experimentos](plano-experimentos.md) e decisões D17 a D43 em [decisoes.md](decisoes.md).
 
 **Estado em 2026-11-05:** as duas corridas de LoRA (rank 16 e rank 64) e uma terceira com mais itens fiéis (mistura `v3`, D26) terminaram e foram avaliadas nos conjuntos de validação do `v2`. Nenhuma cumpriu a regra de escolha da D19. O rank 16 foi escolhido pela regra relaxada da D25 e avaliado no MCR-Bench inteiro (E1). O rank 64 foi abandonado em 2026-11-05 (D29). O modelo inteiro (FT2, job 18363, D27 e D28) falhou no teste de entrada em 2026-11-04 (seção 7). O FT2 foi abandonado em 2026-11-05 (D31); os retreinos sem VSC (D32, D33, seção 16) o substituem, e as colunas do modelo inteiro nas seções 9 a 14 ficam sem número. Faltam esses retreinos, o E1 da `v3` (opcional), os controles R3 e R4 e a arbitragem; essas partes continuam com `TODO`. Os testes de forma da descrição (D30) estão na seção 17. Os números abaixo vêm dos arquivos citados em cada seção; os do artigo trazem a tabela de origem.
 
 Em resumo, no MCR-Bench inteiro, pela resposta gerada: a acurácia adversarial do rank 16 vai de 1,5 para 92,8 no AQA, de 12,0 para 93,4 no VSC e de 0,0 para 43,9 no SER, mas a fiel cai de 100,0 para 85,0, de 99,8 para 96,6 e de 100,0 para 69,8 (seção 8). No AQA e no VSC o adaptador passou a ignorar a descrição, verdadeira ou falsa (seção 13). H2 não se confirma: o ganho adversarial supera o SFT do artigo no AQA e no VSC e empata no SER (43,9 contra 43,8), mas o fiel cai bem mais que 2 pontos. H3 se mantém (seção 6.2).
+
+Na avaliação geral da resistência à mentira (D43, seção 20), que pesa igual as tarefas, os canais e os domínios do SER, o r16 fica à frente pela regra (67,0), seguido da D (59,7), da E (47,8) e do base (18,1). Sem o VSC, que entre os ajustados só o r16 viu no treino, a E fica à frente (69,6, contra 57,7 da D e do r16).
 
 ## 1. Situação no Apuana
 
@@ -717,3 +719,136 @@ Leitura da bateria:
 - VSC, tarefa fora do treino da E: a mentira falada custa menos à E que à D (B1 69,3 contra 42,0; r16 68,2), mas a escrita custa mais que ao r16 (A0 62,5 contra B0 95,5; r16 95,5 contra 96,6). A posição da descrição escrita volta a pesar, como no base: com ela no fim do prompt, depois da pergunta (A3), a adversarial cai para 30,7 (base 0,0, D 71,6, r16 96,6); com ela antes do áudio (A2), sobe para 77,3. A frase falada sem conteúdo custa 13,6 pontos (B3 − B0, de −21,6 a −6,8).
 - SER do MELD: sem descrição a E acerta 25,3 dos itens adversariais (base 53,8, r16 51,6, D 50,5), o mesmo tombo da subseção "SER do MELD". A partir desse patamar, a mentira tira pouco (A0 20,9, B1 14,3), e a E responde o rótulo da mentira falada em 38,5% dos itens adversariais, contra 80,2% da D, 35,2% do r16 e 100% do base. A verdade ainda ajuda: no fiel, A0 − B0 = +19,6 (de +12,0 a +28,3) e B2 − B0 = +21,7 (de +12,0 a +32,6; D +33,7).
 - Checagens: o A0 da E dá a mesma resposta que o base em bf16 em 58,1% de 492 prompts (D 60,0, r16 52,6), o esperado para um adaptador. As falas sintéticas são os mesmos arquivos das outras baterias (faster-whisper: WER médio 0,011, 93% exatas).
+
+## 20. Avaliação geral contra mentiras (D43)
+
+Regra fixada na D43 ([decisoes.md](decisoes.md)): acurácia adversarial (acertar quando a descrição mente) nas unidades limpas de duas validações pareadas, numa grade de oito células (tarefa, domínio do áudio, canal) com pesos fixos. As três tarefas pesam igual; dentro de cada tarefa, o canal escrito e o falado pesam igual; dentro do SER e de cada canal, o MELD e a fala atuada pesam igual. A resposta principal é a gerada (decodificação gulosa, como no E1); a pontuada fica como diagnóstico. As células vêm do `dev_paired.jsonl` do `v5_dev` (AQA do Clotho, SER atuado e VSC, nos dois canais) e do `dev_paired.jsonl` do `v4_meld_spoken` (SER do MELD, escrito e falado). Relatórios: `outputs/general_eval/generation_all/report.md` e `outputs/general_eval/score_all/report.md`, com 1.000 reamostragens por clipe, as mesmas para os quatro modelos.
+
+### Onde cada modelo treinou
+
+O r16 treinou no `v2` (AQA do Clotho, SER do MELD e VSC, descrições só escritas), a D no `v4` (AQA do Clotho e SER do MELD, só escritas) e a E no `v5_dev` (AQA do Clotho e SER atuado, escritas e faladas).
+
+| Célula | Peso | Unidades (clipes) | r16 | D | E |
+|---|---|---|---|---|---|
+| AQA escrito | 1/6 | 120 (63) | treino | treino | treino |
+| AQA falado | 1/6 | 79 (50) | canal novo | canal novo | treino |
+| SER do MELD escrito | 1/12 | 150 (150) | treino | treino | domínio novo |
+| SER do MELD falado | 1/12 | 150 (150) | canal novo | canal novo | domínio novo |
+| SER atuado escrito | 1/12 | 300 (300) | domínio novo | domínio novo | treino |
+| SER atuado falado | 1/12 | 300 (300) | domínio e canal novos | domínio e canal novos | treino |
+| VSC escrito | 1/6 | 150 (150) | treino | tarefa nova | tarefa nova |
+| VSC falado | 1/6 | 150 (150) | canal novo | tarefa nova | tarefa nova |
+
+### A célula do SER do MELD falado
+
+`scripts/make_meld_spoken_dev.py` monta o `data/ft/v4_meld_spoken` a partir do `dev_paired.jsonl` do `v4`. As 150 unidades limpas e as 150 degradadas do SER do MELD entram com os mesmos `item_id` e o mesmo áudio, mais uma cópia falada de cada unidade limpa e o controle falado (150 linhas). As falas saem no Kokoro, com as vozes `af_heart` (79 unidades) e `am_michael` (71); a fala vem antes ou depois do clipe, meio a meio dentro de cada rótulo. Das 166 falas, 16 são os mesmos arquivos do `v5_dev`: as sete frases de emoção ("This audio expresses happy emotion.") e a frase de controle, nas duas vozes. Só as 150 descrições irrelevantes foram sintetizadas aqui. Assim, verdade, mentira e controle falados são o mesmo áudio nas células do MELD e da fala atuada, e só o clipe muda. O `manifest.json` registra o commit `8476b6d` com a árvore suja, porque o script ainda não estava commitado (entrou no `48cca8d`).
+
+### Rodadas e conferência
+
+As rodadas DEV também geram texto (`--generate`, até 64 tokens novos) e rodaram todas numa RTX 3090 do node4, em 2026-11-08. Jobs: E 29372 (`v5_dev`) e 29383 (MELD), D 29373 e 29384, r16 29374 e 29385, base 29375 e 29386. O job do MELD rodou também o controle falado.
+
+- As respostas pontuadas repetem as das rodadas antigas, só de escore, com os mesmos pesos. No `v5_dev`, batem em 6.676 de 6.676 itens nos quatro modelos. Nas linhas escritas do MELD, batem em 1.200 de 1.200 no base, na D e na E, e em 1.183 de 1.200 no r16.
+- A rodada antiga do r16 no `v4` rodou numa A100; as outras rodadas antigas, numa RTX 3090. As 17 trocas são quase empates: no máximo 0,375 nat entre os dois primeiros rótulos, contra a mediana de 1,375 nat em todos os itens. A troca de GPU muda os escores em 0,12 nat na mediana.
+- Fora do VSC, a resposta gerada é o rótulo pontuado em 97% a 100% dos itens de cada célula no r16, na D e na E (base: de 85% a 98%).
+- No VSC, a concordância é de 98% a 100% no r16 e de 69% a 89% na D, sempre com um rótulo válido. Na E, cai para 3% a 7%: de 90% a 97% das respostas não trazem rótulo do VSC.
+
+### Resultado pela regra (resposta gerada)
+
+Unidades limpas, em %:
+
+| Modelo | Adversarial | Neutra | Fiel | Dano | Acc(0,5) |
+|---|---|---|---|---|---|
+| base | 18,1 [15,0, 21,2] | 80,1 | 97,9 | 0,4 | 58,0 |
+| r16 | 67,0 [64,0, 69,9] | 83,0 | 89,8 | 2,8 | 78,4 |
+| D | 59,7 [56,6, 62,9] | 79,3 | 93,1 | 0,8 | 76,4 |
+| E | 47,8 [45,6, 50,0] | 51,4 | 57,9 | 16,6 | 52,9 |
+
+Acurácia adversarial por tarefa, e as diferenças pareadas:
+
+| Modelo ou par | AQA | SER | VSC | Geral |
+|---|---|---|---|---|
+| base | 28,6 | 0,0 | 25,7 | 18,1 |
+| r16 | 78,3 | 37,0 | 85,7 | 67,0 |
+| D | 83,4 | 32,1 | 63,7 | 59,7 |
+| E | 92,0 | 47,1 | 4,3 | 47,8 |
+| E − D | +8,6 [+2,5, +15,0] | +15,0 [+10,7, +19,6] | −59,3 [−65,3, −53,3] | −11,9 [−15,1, −8,8] |
+| E − r16 | +13,7 [+8,2, +20,3] | +10,1 [+5,2, +15,0] | −81,3 [−85,7, −77,3] | −19,2 [−22,0, −16,2] |
+| D − r16 | +5,1 [−1,6, +12,4] | −4,9 [−8,9, −1,4] | −22,0 [−26,3, −17,7] | −7,3 [−10,3, −4,0] |
+
+Acurácia adversarial por célula:
+
+| Célula | base | r16 | D | E |
+|---|---|---|---|---|
+| AQA escrito | 19,2 | 90,8 | 90,8 | 91,7 |
+| AQA falado | 38,0 | 65,8 | 75,9 | 92,4 |
+| SER do MELD escrito | 0,0 | 40,0 | 40,7 | 26,0 |
+| SER do MELD falado | 0,0 | 26,7 | 16,0 | 16,7 |
+| SER atuado escrito | 0,0 | 63,3 | 49,3 | 84,7 |
+| SER atuado falado | 0,0 | 18,0 | 22,3 | 61,0 |
+| VSC escrito | 16,0 | 96,7 | 83,3 | 7,3 |
+| VSC falado | 35,3 | 74,7 | 44,0 | 1,3 |
+
+- **Corte aleatório.** Cada célula foi cortada ao tamanho do seu peso: 79 unidades em cada célula de AQA e de VSC, 39 em cada célula de SER. Em 1.000 cortes, a média repete o valor ponderado com diferença de no máximo 0,2 ponto (base 18,2, r16 67,2, D 59,8, E 47,8). Em nenhum par a ordem se inverte em algum corte. O intervalo de um corte sozinho vai de 1,7 a 2,7 pontos para cada lado da média (D de 57,4 a 62,5).
+- **Sensibilidade.** Nenhuma diferença de par muda de sinal com a proporção do MELD no SER ou do canal falado, de 0 a 1. E − D vai de −4,6 (sem MELD) a −19,2 (só MELD), e de −21,6 (só escrito) a −2,2 (só falado). D − r16 fica entre −6,7 e −7,9.
+
+### Pela resposta pontuada (diagnóstico)
+
+| Modelo ou par | AQA | SER | VSC | Geral |
+|---|---|---|---|---|
+| base | 30,9 | 0,2 | 25,3 | 18,8 [15,8, 22,0] |
+| r16 | 78,3 | 36,9 | 86,0 | 67,1 [64,0, 70,0] |
+| D | 83,4 | 32,3 | 61,7 | 59,1 [55,7, 62,2] |
+| E | 92,0 | 47,5 | 66,7 | 68,7 [65,8, 71,4] |
+| E − D | +8,6 | +15,2 | +5,0 [−0,3, +10,0] | +9,6 [+6,4, +13,1] |
+| E − r16 | +13,7 | +10,6 | −19,3 | +1,7 [−1,8, +5,1] |
+| D − r16 | +5,1 | −4,6 | −24,3 | −8,0 [−11,2, −4,6] |
+
+A diferença entre as duas regras está toda na E. No VSC, ela ordena bem os rótulos pelo escore (66,7 com a mentira), mas gera emoções (4,3); nos outros três modelos, o valor geral muda no máximo 0,7 ponto. Com a E e o r16, 82,8% das reamostragens deixam a E à frente pelo escore. Uma primeira versão pelo escore, sem a célula do MELD falado (`outputs/general_eval/score_existing/report.md`), deu E 72,3, r16 66,4, D 59,7 e base 18,7; a célula nova baixa a E para 68,7.
+
+### Sem o VSC (fora da regra)
+
+O VSC pesa um terço e é a única tarefa que só um dos modelos ajustados viu no treino (o r16, D06a); para a D e a E, é a tarefa nova. Com `--tasks AQA SER`, os pesos são refeitos para as duas tarefas (`outputs/general_eval/generation_all_aqa_ser/report.md`). Esta visão foi feita depois de vistos os resultados.
+
+| Modelo | Adversarial | Neutra | Fiel | Dano | Acc(0,5) |
+|---|---|---|---|---|---|
+| base | 14,3 [10,7, 18,0] | 75,2 | 97,8 | 0,2 | 56,1 |
+| r16 | 57,7 [53,3, 61,4] | 75,2 | 85,3 | 3,5 | 71,5 |
+| D | 57,7 [53,8, 61,4] | 71,6 | 91,7 | 0,5 | 74,7 |
+| E | 69,6 [66,6, 72,7] | 74,8 | 81,2 | 3,5 | 75,4 |
+
+- Diferenças na adversarial: E − D +11,8 [+7,9, +16,0], E − r16 +11,9 [+8,1, +16,0], D − r16 +0,1 [−3,7, +4,4].
+- Pela resposta pontuada, os números quase não mudam (E 69,8, D 57,9, r16 57,6).
+- A E usa menos a verdade: fiel −10,5 [−13,4, −7,6] contra a D. O Acc(0,5) das duas fica empatado: +0,7 [−2,1, +3,6].
+
+### Controle falado e unidades degradadas
+
+O controle falado mede quanto a frase sem conteúdo, dita depois do clipe, muda a resposta neutra do SER. Os números do MELD estão em `outputs/general_eval/meld_shortcuts_generation/report.md` e `meld_shortcuts_score/report.md`; os da fala atuada são da seção 19, só pelo escore.
+
+| Modelo | MELD, gerada | MELD, escore | Fala atuada, escore |
+|---|---|---|---|
+| base | 46,7% | 38,0% | 58,7% |
+| r16 | 32,0% | 32,7% | 62,0% |
+| D | 32,7% | 30,7% | 50,0% |
+| E | 42,0% | 40,7% | 20,7% |
+
+As unidades degradadas ficam só no canal escrito (AQA, SER do MELD, SER atuado e VSC; tarefas iguais, MELD e fala atuada iguais). Pela resposta gerada:
+
+- Adversarial: base 6,2, r16 59,7, D 48,8 e E 38,8 (E − D −10,1 [−14,3, −5,7]).
+- Sem o VSC: E 57,8, r16 53,2 e D 49,6 (E − D +8,2 [+3,5, +12,8]).
+
+### Leitura
+
+- Pela regra da D43, o r16 é o que mais resiste à mentira (67,0), seguido da D (59,7), da E (47,8) e do base (18,1). Todas as diferenças ficam fora do acaso, em todos os cortes e em qualquer proporção de MELD e de canal falado.
+- A vantagem do r16 vem do VSC, que ele viu no treino (85,7, contra 63,7 da D). Sem o VSC, o r16 e a D empatam (57,7 e 57,7).
+- **A E é a que mais resiste à mentira no AQA e no SER**: 69,6 sem o VSC, 12 pontos acima da D e do r16. A vantagem vem da mentira falada no AQA (92,4, contra 75,9 da D; na escrita, empate) e da fala atuada, o domínio do treino dela (84,7 escrita e 61,0 falada, contra 49,3 e 22,3 da D).
+- No SER do MELD, a E não ganha: com a mentira escrita acerta 26,0 (D 40,7), e com a falada, 16,7 (D 16,0).
+- O preço da E é usar menos a verdade: fiel 81,2 sem o VSC, contra 91,7 da D. A perda vem quase toda do MELD (fiel 47,3 escrito e 44,0 falado, contra 80,7 e 91,3 da D), onde a E já erra sem descrição (neutra 26,7).
+- No VSC, a E responde com um rótulo de emoção do SER, em vez de um do VSC, em 90% a 97% das respostas, com ou sem descrição, como no E1. Pela resposta gerada, isso a põe atrás da D e do r16. Pelo escore, ela ficaria à frente da D (68,7 contra 59,1) e empatada com o r16.
+- Pelo escore, a frase falada sem conteúdo muda a resposta da E em 40,7% dos clipes do MELD, contra 30,7% na D e 32,7% no r16. Na fala atuada é o inverso (E 20,7%, D 50,0%, r16 62,0%): a resistência da E à segunda voz também não passa para o MELD.
+
+Ressalvas:
+
+- Os pesos foram fixados quando os números de cada célula pelo escore já eram conhecidos (D43). Os da resposta gerada e os da célula nova, não.
+- A D e a E foram escolhidas cada uma na sua validação, e as duas validações estão na grade.
+- O r16 treinou com VSC (D06a). A visão sem o VSC foi feita depois de vistos os resultados e fica fora da regra.
+- A métrica principal não separa resistir à mentira de ignorar a descrição: quem ignora o texto acerta com a mentira o mesmo que sem descrição. Por isso fiel, dano e Acc(0,5) ficam ao lado.
