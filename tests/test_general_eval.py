@@ -290,8 +290,28 @@ def test_script_end_to_end(two_files):
         "VSC vocalsound written",
     }
     assert degraded["missing_cells"] == []
+    assert set(clean["unlabeled_answers"]["good"].values()) == {0.0}
     report = (out / "report.md").read_text()
     assert "Missing cells" in report and "Crop check" in report and "Degraded units" in report
+
+
+def test_unlabeled_answers_count_generations_without_a_label(two_files):
+    tmp_path, rows, files, shas = two_files
+    runs = tmp_path / "runs"
+    for key in ("v5", "v4"):
+        write_run(runs / "m" / key, rows[key], even_adversarial, shas[key], generate=True)
+    # every VSC answer of the v5 run becomes an emotion word, as E did in E1
+    for folder in (runs / "m" / "v5" / "VSC").iterdir():
+        path = folder / "records.jsonl"
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        path.write_text("".join(json.dumps({**r, "generated_text": "sad"}) + "\n" for r in records))
+    out = tmp_path / "out"
+    general_eval.main(model_args("m", runs, files) + ["--out", str(out), "--rule", "generation"])
+    clean = json.loads((out / "metrics.json").read_text())["subsets"]["clean"]
+    assert clean["unlabeled_answers"]["m"]["VSC vocalsound written"] == 100.0
+    assert clean["unlabeled_answers"]["m"]["AQA clotho_aqa written"] == 0.0
+    assert clean["per_cell"]["m"]["VSC vocalsound spoken"]["point"]["acc_neutral"] == 0.0
+    assert "Answers that name no label" in (out / "report.md").read_text()
 
 
 def test_script_refuses_other_files_partial_runs_and_missing_generations(two_files):

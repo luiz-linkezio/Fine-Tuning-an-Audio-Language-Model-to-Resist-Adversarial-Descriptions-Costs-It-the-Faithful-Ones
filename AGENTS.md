@@ -33,6 +33,7 @@ Artigo base: Wang et al., *When Audio and Text Disagree: Revealing Text Bias in 
 | `src/lwim/` | Pacote: data, model, inference, probes, arbitration, eval, reporting, ft, interp |
 | `src/lwim/ft/` | Fine-tuning: fontes de treino (`sources`), guarda contra vazamento (`guard`), banco de textos (`text_bank`), fabricação dos itens (`items`), collator (`collate`), perda só na resposta (`trainer`), preparo de LoRA e modelo inteiro (`train_setup`); no `v4` (D32, D33): banco de pares do AQA (`aqa_pairs`), degradação do áudio (`degrade`), itens do `v4` (`items_v4`), trava de estilo (`style_gate`), conjuntos derivados (`derive`) |
 | `src/lwim/eval/shortcuts.py`, `scripts/shortcut_report.py` | Métricas da validação pareada (resgate, dano, corrupção, Acc(π)), checagem da degradação e regra de escolha do retreino (D32, D33); `scripts/harm_diagnosis.py` dá o intervalo do dano agregado e o dano contra o controle falado, fora da regra (D41) |
+| `src/lwim/eval/general.py`, `scripts/general_eval.py` | Avaliação geral da resistência à mentira (D43): células (tarefa, domínio do áudio, canal) das validações pareadas com pesos fixos, intervalos pareados entre modelos, o corte aleatório e a sensibilidade às proporções; `scripts/make_meld_spoken_dev.py` monta a célula do SER do MELD com descrição falada (`data/ft/v4_meld_spoken`) |
 | `resources/ft/text_bank/` | Banco de textos versionado (afirmações do AQA, famílias de descrição, pistas, preâmbulos, perguntas, pares confundíveis); procedimento de escrita em `scripts/author_text_bank.md`; o banco de pares do AQA do `v4` (`aqa_pairs.jsonl`) segue `scripts/author_aqa_pairs.md` |
 | `data/ft/<versão>/` | Conjunto de treino e validação (`train`, `dev_seen`, `dev_heldout`, `dev_mcr_format`), `audio/`, `removed.csv`, `manifest.json`; fora do git. A avaliação usa o `v2` (D23) |
 | `cluster/apuana/train_ft.sbatch`, `cluster/apuana/eval_ft.sbatch` | Jobs de treino (LoRA ou modelo inteiro) e de avaliação (DEV, E1, R3, R4) no Apuana; uso no cabeçalho de cada um. `run_method.sbatch` roda R1, R3 e R4 do modelo base (com `scripts/check_scoring.py` via `CHECK=1`) e `run_reproduction.sbatch` executa `notebooks/reproduction.ipynb` |
@@ -46,7 +47,7 @@ Leia `docs/decisoes.md` antes de mudar qualquer coisa de método.
 - Arbitragem suave (λ = p) e binária (λ = 1[p > τ]); z_A vem da condição neutra.
 - **Uma rodada de inferência por condição** salva geração, escores das respostas válidas e estados ocultos de todas as camadas. Todo o resto é offline.
 - Divisão por arquivo de áudio 60/20/20; até 1.000 itens de treino de AQA + SER; VocalSound só como teste (tarefa não vista). Para o fine-tuning, a D06a pôs o VocalSound no treino e reescreveu H3, e a D32 o tirou de novo nos retreinos.
-- Fine-tuning: retreinar é permitido (D17, substitui D02 e D07). LoRA (FT1) e modelo inteiro (FT2) com dados fabricados de áudios fora do MCR-Bench e guarda contra vazamento (D18); escolha só na validação própria, sem item do MCR-Bench (D19); avaliação E1 no MCR-Bench inteiro. Grade de LoRA reduzida a 2 corridas nas RTX 3090 (D22); avaliação DEV no conjunto `v2` (D23). Nenhum LoRA cumpriu a D19; o rank 16 foi escolhido por uma regra relaxada (D25) e é o avaliado no E1. Corrida extra com mais itens fiéis no conjunto `v3` (D26). O modelo inteiro (FT2) foi abandonado (D31). Rank 64 abandonado (D29). Prompt com atribuição (A4) como linha de base sem treino (D30). Retreino sem VSC só com LoRA, corridas A, R, B, C e D (D32), com os ajustes do `v4` e da regra de escolha (D33), a trava de estilo nova do AQA (D34) e a prioridade D, C e depois B (D35). Corrida E no conjunto `v5_dev`, com descrições escritas e faladas, SER das bases atuadas e perda pesada pela neutra (D36 a D40); nenhum peso passou na regra, e a dupla levou o peso final da E ao E1 como exceção registrada (D41). A queda de 9,3 do SER na checagem da degradação do `v4` ficou como limitação (D42).
+- Fine-tuning: retreinar é permitido (D17, substitui D02 e D07). LoRA (FT1) e modelo inteiro (FT2) com dados fabricados de áudios fora do MCR-Bench e guarda contra vazamento (D18); escolha só na validação própria, sem item do MCR-Bench (D19); avaliação E1 no MCR-Bench inteiro. Grade de LoRA reduzida a 2 corridas nas RTX 3090 (D22); avaliação DEV no conjunto `v2` (D23). Nenhum LoRA cumpriu a D19; o rank 16 foi escolhido por uma regra relaxada (D25) e é o avaliado no E1. Corrida extra com mais itens fiéis no conjunto `v3` (D26). O modelo inteiro (FT2) foi abandonado (D31). Rank 64 abandonado (D29). Prompt com atribuição (A4) como linha de base sem treino (D30). Retreino sem VSC só com LoRA, corridas A, R, B, C e D (D32), com os ajustes do `v4` e da regra de escolha (D33), a trava de estilo nova do AQA (D34) e a prioridade D, C e depois B (D35). Corrida E no conjunto `v5_dev`, com descrições escritas e faladas, SER das bases atuadas e perda pesada pela neutra (D36 a D40); nenhum peso passou na regra, e a dupla levou o peso final da E ao E1 como exceção registrada (D41). A queda de 9,3 do SER na checagem da degradação do `v4` ficou como limitação (D42). Para comparar corridas sem favorecer o tipo de dado de nenhuma, a avaliação geral (D43) pesa igual as tarefas, os canais e, no SER, o MELD e a fala atuada, com a acurácia adversarial pela resposta gerada como métrica principal.
 - Controles de estilo: probe sem áudio (R3) e troca de áudios em SER e VSC (R4).
 - Bootstrap com 1.000 reamostragens pareadas; 3 sementes nos probes.
 - Local (RTX 5070, 12 GB, Blackwell): 4 bits, só desenvolvimento. Final: bf16 no Apuana. Plano B: tudo em 4 bits local, declarado como limitação.
@@ -112,6 +113,13 @@ uv run python scripts/shortcut_report.py --items data/ft/v4/dev_paired.jsonl \
 uv run python scripts/harm_diagnosis.py --items data/ft/v5_dev/dev_paired.jsonl \
     --control-items data/ft/v5_dev/dev_spoken_control.jsonl --runs <dev_paired runs> \
     --control-runs <dev_spoken_control runs> --out outputs/selection/v5  # dano agregado com intervalo e contra o controle falado (só relatado, D41)
+# avaliação geral (D43): a célula do SER do MELD falado (como as do v5), depois o relatório sobre rodadas DEV que geram texto
+uv run python scripts/make_meld_spoken_dev.py                            # data/ft/v4_meld_spoken, a partir do dev_paired do v4
+uv run --with kokoro python scripts/make_spoken_v5.py --data data/ft/v4_meld_spoken
+uv run python scripts/finalize_v5.py --data data/ft/v4_meld_spoken
+uv run python scripts/general_eval.py --rule generation --out outputs/general_eval/<nome> \
+    --model E <run E>=data/ft/v5_dev/dev_paired.jsonl <run E MELD>=data/ft/v4_meld_spoken/dev_paired.jsonl \
+    --model D <run D>=data/ft/v5_dev/dev_paired.jsonl <run D MELD>=data/ft/v4_meld_spoken/dev_paired.jsonl --compare E D
 uv run pytest
 
 # Apuana (depois de push.sh e setup_env.sh; detalhes no cabeçalho de cada sbatch)
@@ -121,6 +129,8 @@ MODE=lora RUN=lora_r16_lr1e-4 TRAIN_ARGS="--rank 16 --alpha 32 --lr 1e-4 --epoch
 ROUND=DEV TAG=base_v2 FT_VERSION=v2 sbatch cluster/apuana/eval_ft.sbatch
 ROUND=DEV ADAPTER=outputs/ft/<RUN>/final TAG=<RUN>_v2 FT_VERSION=v2 BASELINE_TAG=base_v2 sbatch cluster/apuana/eval_ft.sbatch
 ROUND=E1 ADAPTER=outputs/ft/<RUN>/final TAG=<RUN> BASELINE_TAG=base EXCLUDE_SER_SUSPECT=1 sbatch cluster/apuana/eval_ft.sbatch
+ROUND=DEV GENERATE=1 EVALUATE=0 ITEMS=data/ft/v5_dev/dev_paired.jsonl ADAPTER=outputs/ft/<RUN>/final TAG=<RUN>_gen_v5 \
+    sbatch cluster/apuana/eval_ft.sbatch                                  # DEV que também gera texto (D43); TAG próprio, as configurações mudam
 sbatch --nodelist=cluster-node9 cluster/apuana/full_ft_gated.sbatch     # modelo inteiro (D27, D28); abandonado (D31), só se voltar, com o cache desligado
 bash cluster/apuana/pull_results.sh
 ```

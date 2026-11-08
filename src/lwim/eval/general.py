@@ -116,6 +116,20 @@ def cells_of(sources, subset):
     return cells, origin
 
 
+def unlabeled_shares(sources, subset):
+    """{cell: share of the records whose answer names no label}, over the four conditions, with
+    the cells chosen as in `cells_of`. Only meaningful for the generation rule (`pred` is None
+    when the greedy answer names no single label; the score rule always names one)."""
+    shares, seen = {}, set()
+    for joined, items, _ in sources:
+        for cell, rows in split_cells(joined, items, subset).items():
+            if cell in seen:
+                continue
+            seen.add(cell)
+            shares[cell] = float(rows["pred"].isna().mean() * 100.0) if len(rows) else None
+    return shares
+
+
 def check_same_units(cells_by_model):
     """Fails unless every model has the same cells, with the same units in the same order."""
     models = list(cells_by_model)

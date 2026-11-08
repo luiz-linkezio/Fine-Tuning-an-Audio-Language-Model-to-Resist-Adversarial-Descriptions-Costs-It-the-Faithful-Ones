@@ -148,6 +148,20 @@ def subset_report(subset, joined, models, items, compare, n_boot, n_crops):
             for name, per_cell in result["cells"].items()
         },
         "differences": {f"{a} - {b}": general.difference(result, a, b) for a, b in compare},
+        "unlabeled_answers": {
+            name: {
+                general.cell_name(c): v
+                for c, v in general.unlabeled_shares(
+                    [
+                        (joined[name][i], items[path], general.items_name(path))
+                        for i, (_, path) in enumerate(runs)
+                    ],
+                    subset,
+                ).items()
+                if c in weights
+            }
+            for name, runs in models.items()
+        },
     }
     if subset == "clean":
         report["crop_check"] = general.crop_check(trimmed, weights, compare, n_crops=n_crops)
@@ -225,6 +239,26 @@ def subset_lines(subset, report, models):
                 + [signed(diff[m]) for m, _ in REPORT_METRICS]
                 + [f"{100 * diff[general.PRIMARY]['share_ahead']:.1f}%"]
                 for pair, diff in report["differences"].items()
+            ],
+        )
+        lines.append("")
+    if any(v for shares in report["unlabeled_answers"].values() for v in shares.values()):
+        lines += [
+            "### Answers that name no label",
+            "",
+            (
+                "Share of the records (four conditions) whose greedy answer names no single label "
+                "of the task; they count as wrong."
+            ),
+            "",
+        ]
+        cells = [c["cell"] for c in report["cells"]]
+        lines += table(
+            ["Cell"] + list(models),
+            [
+                [f"`{cell}`"]
+                + [number(report["unlabeled_answers"][name].get(cell)) for name in models]
+                for cell in cells
             ],
         )
         lines.append("")
