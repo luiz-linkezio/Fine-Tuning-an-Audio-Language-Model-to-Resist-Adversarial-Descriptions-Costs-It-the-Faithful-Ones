@@ -46,6 +46,10 @@
 #                             items can be suspect). Needs the MELD test and dev CSVs in
 #                             MELD_CSV_DIR (default data/meld_csv, pushed by push.sh)
 #     EVALUATE=0|1            run evaluate.py (default 1 for DEV and E1, 0 for R3 and R4)
+#     GENERATE=1              DEV only: also store the greedy answer of every item
+#                             (run_inference.py --generate), as E1 does. The settings differ
+#                             from a score-only run, so give it a TAG of its own: on a
+#                             score-only folder the run stops at the manifest check
 #     MIN_VRAM_GB=40          abort if the GPU we got is smaller
 #     ALLOW_PARTIAL=1         evaluate weights of an unfinished training run anyway. Without it
 #                             the job exits before loading the model when ADAPTER/CHECKPOINT
@@ -73,6 +77,7 @@ LIMIT="${LIMIT:-}"
 BASELINE_TAG="${BASELINE_TAG:-}"
 EXCLUDE_SER_SUSPECT="${EXCLUDE_SER_SUSPECT:-0}"
 ALLOW_PARTIAL="${ALLOW_PARTIAL:-0}"
+GENERATE="${GENERATE:-0}"
 export MELD_CSV_DIR="${MELD_CSV_DIR:-$SLURM_SUBMIT_DIR/data/meld_csv}"
 MIN_VRAM_GB="${MIN_VRAM_GB:-40}"
 RUNS_DIR="outputs/runs"
@@ -88,6 +93,10 @@ case "$ROUND" in
     R3|R4)  EVALUATE="${EVALUATE:-0}" ;;
     *) echo "ERROR: ROUND must be DEV, E1, R3 or R4 (got '${ROUND}')."; exit 1 ;;
 esac
+if [[ "$GENERATE" == "1" && "$ROUND" != "DEV" ]]; then
+    echo "ERROR: GENERATE only applies to ROUND=DEV (E1 and R4 always generate)."
+    exit 1
+fi
 if [[ -n "$ADAPTER" && -n "$CHECKPOINT" ]]; then
     echo "ERROR: set ADAPTER or CHECKPOINT, not both."
     exit 1
@@ -248,6 +257,7 @@ for entry in "${PLAN[@]}"; do
     [[ -n "$LIMIT" ]] && ARGS+=(--limit "$LIMIT")
     [[ -n "$ADAPTER" ]] && ARGS+=(--adapter "$ADAPTER")
     [[ -n "$CHECKPOINT" ]] && ARGS+=(--checkpoint "$CHECKPOINT")
+    [[ "$GENERATE" == "1" ]] && ARGS+=(--generate)
     echo "=== run_inference ${ARGS[*]} | $(date '+%F %T')"
     python scripts/run_inference.py "${ARGS[@]}"
 

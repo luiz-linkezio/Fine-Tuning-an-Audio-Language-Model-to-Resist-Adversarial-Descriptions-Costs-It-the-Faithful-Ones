@@ -13,10 +13,12 @@ the GPU is computed here, without generation unless stated:
     E1  the 4 conditions with their own audio, for a base or fine-tuned model: candidate
         scores and the greedy answer, without hidden states (the metrics of the base paper).
     DEV the items of one of our validation files (`data/ft/<version>/dev_*.jsonl`): candidate
-        scores only. The answer column of the file is the ground truth and its audio paths
-        are relative to the file's folder.
+        scores, and the greedy answer only when asked (`generate=True`, `--generate` of
+        `scripts/run_inference.py`). The answer column of the file is the ground truth and
+        its audio paths are relative to the file's folder.
 
-Whether a round generates is the `generate` key of the round, never its name.
+Whether a round generates is the `generate` key of the round, never its name; only DEV can be
+asked to generate when its key says no.
 """
 
 import time
@@ -146,8 +148,21 @@ def round_jobs(round_name, items, swaps=None):
     return jobs
 
 
-def run_settings(round_name, precision, model_id, revision, limit, extra=None):
-    """Everything that changes the outputs of a round."""
+def wants_generation(round_name, generate=None):
+    """Whether a round stores the greedy answer: the round's `generate` key, or True when a DEV
+    round is asked to (`generate=True`). Fails when another round is asked to change it."""
+    default = ROUNDS[round_name]["generate"]
+    if generate is None or bool(generate) == default:
+        return default
+    if round_name != "DEV" or not generate:
+        raise ValueError(f"round {round_name} always has generate={default}")
+    return True
+
+
+def run_settings(round_name, precision, model_id, revision, limit, extra=None, generate=None):
+    """Everything that changes the outputs of a round. A DEV round asked to generate records
+    `max_new_tokens`, so its runs never share a folder with the score-only ones."""
+    generate = wants_generation(round_name, generate)
     return {
         "round": round_name,
         "model_id": model_id,
@@ -159,7 +174,7 @@ def run_settings(round_name, precision, model_id, revision, limit, extra=None):
         "score_parts": list(PARTS),
         "end_token": END_OF_TURN,
         "save_hidden_states": ROUNDS[round_name]["hidden"],
-        "max_new_tokens": MAX_NEW_TOKENS if ROUNDS[round_name]["generate"] else None,
+        "max_new_tokens": MAX_NEW_TOKENS if generate else None,
         **(extra or {}),
     }
 
@@ -199,9 +214,11 @@ def greedy_answer(model, processor, prompt_inputs, max_new_tokens):
     return processor.tokenizer.decode(new_ids, skip_special_tokens=True), len(new_ids)
 
 
-def run_round(round_name, model, processor, jobs, run_dir, reference_dir=None):
-    """Run every call of a round that is not on disk yet. Returns the number of calls made."""
+def run_round(round_name, model, processor, jobs, run_dir, reference_dir=None, generate=None):
+    """Run every call of a round that is not on disk yet. Returns the number of calls made.
+    `generate` as in `wants_generation`."""
     spec = ROUNDS[round_name]
+    generate = wants_generation(round_name, generate)
     tokenizer = processor.tokenizer
     end_token_id = tokenizer.convert_tokens_to_ids(END_OF_TURN)
     made = 0
@@ -239,7 +256,7 @@ def run_round(round_name, model, processor, jobs, run_dir, reference_dir=None):
                 "n_audio_tokens": n_audio_tokens,
                 "best_answer": best_answer(scores, ANSWERS[task]),
             }
-            if spec["generate"]:
+            if generate:
                 record["generated_text"], record["n_new_tokens"] = greedy_answer(
                     model, processor, inputs, MAX_NEW_TOKENS
                 )

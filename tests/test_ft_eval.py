@@ -385,6 +385,21 @@ def test_generation_flag_drives_generation():
     assert runner.run_settings("R1", "bf16", "m", "r", None)["max_new_tokens"] is None
 
 
+def test_dev_generates_only_when_asked():
+    assert runner.run_settings("DEV", "bf16", "m", "r", None)["max_new_tokens"] is None
+    assert runner.run_settings("DEV", "bf16", "m", "r", None, generate=True)["max_new_tokens"] == 64
+    assert runner.wants_generation("DEV") is False
+    assert runner.wants_generation("DEV", True) is True
+    assert runner.wants_generation("DEV", False) is False
+    # asking for what the round already does is accepted
+    assert runner.wants_generation("E1", True) is True
+    assert runner.wants_generation("R1", False) is False
+    with pytest.raises(ValueError):
+        runner.wants_generation("R1", True)
+    with pytest.raises(ValueError):
+        runner.wants_generation("E1", False)
+
+
 def write_dev_run(run_dir, right_share, n=10, start=0):
     """A DEV run: one record per item, unique item ids, scores only (DEV does not generate).
 
