@@ -89,6 +89,21 @@ def test_general_value_is_the_weighted_mean_of_the_cells():
     assert result["cells"]["m"][AQA_W]["n_units"] == 10
 
 
+def test_task_values_rescale_the_weights_of_their_cells():
+    cells = {
+        AQA_W: arrays_of(10, {"adversarial": set(range(5))}),  # 50%
+        AQA_S: arrays_of(10, {"adversarial": set(range(9))}),  # 90%
+        ACTED_W: arrays_of(4, {"adversarial": set()}),  # 0%
+    }
+    weights = general.cell_weights(cells)
+    result = general.evaluate({"m": cells, "z": cells}, weights, n_boot=50)
+    assert result["tasks"]["m"]["AQA"]["acc_adversarial"]["point"] == pytest.approx(70.0)
+    assert result["tasks"]["m"]["SER"]["acc_adversarial"]["point"] == 0.0
+    assert result["general"]["m"]["acc_adversarial"]["point"] == pytest.approx(35.0)
+    diff = general.difference(result, "m", "z", task="AQA")["acc_adversarial"]
+    assert diff["point"] == 0.0 and diff["interval"] == [0.0, 0.0]
+
+
 def test_identical_models_differ_by_zero_in_every_resample():
     cells = {AQA_W: arrays_of(8, {"adversarial": {0, 1, 2}}), ACTED_S: arrays_of(6)}
     weights = general.cell_weights(cells)
@@ -291,6 +306,8 @@ def test_script_end_to_end(two_files):
     }
     assert degraded["missing_cells"] == []
     assert set(clean["unlabeled_answers"]["good"].values()) == {0.0}
+    assert clean["per_task"]["good"]["SER"]["acc_adversarial"]["point"] == pytest.approx(50.0)
+    assert clean["task_differences"]["good - bad"]["VSC"]["acc_adversarial"]["point"] == 50.0
     report = (out / "report.md").read_text()
     assert "Missing cells" in report and "Crop check" in report and "Degraded units" in report
 

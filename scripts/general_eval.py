@@ -38,6 +38,7 @@ REPORT_METRICS = (
     ("acc_pi50", "Acc(0.5)"),
 )
 CELL_METRICS = ("acc_adversarial", "acc_neutral", "acc_faithful", "corruption")
+TASK_METRICS = ("acc_adversarial", "acc_neutral", "acc_pi50")
 SENSITIVITY_METRICS = (general.PRIMARY, "acc_pi50")
 
 
@@ -148,6 +149,14 @@ def subset_report(subset, joined, models, items, compare, n_boot, n_crops):
             for name, per_cell in result["cells"].items()
         },
         "differences": {f"{a} - {b}": general.difference(result, a, b) for a, b in compare},
+        "per_task": result["tasks"],
+        "task_differences": {
+            f"{a} - {b}": {
+                task: general.difference(result, a, b, task=task)
+                for task in sorted(result["tasks"][a])
+            }
+            for a, b in compare
+        },
         "unlabeled_answers": {
             name: {
                 general.cell_name(c): v
@@ -230,6 +239,23 @@ def subset_lines(subset, report, models):
         ],
     )
     lines.append("")
+    tasks = sorted(next(iter(report["per_task"].values())))
+    for metric in TASK_METRICS:
+        lines += [f"### Per task: `{metric}`", ""]
+        rows = [
+            [name]
+            + [with_interval(report["per_task"][name][task][metric]) for task in tasks]
+            + [with_interval(report["general"][name][metric])]
+            for name in models
+        ]
+        rows += [
+            [pair]
+            + [signed(report["task_differences"][pair][task][metric]) for task in tasks]
+            + [signed(report["differences"][pair][metric])]
+            for pair in report["task_differences"]
+        ]
+        lines += table(["Model or pair"] + tasks + ["General"], rows)
+        lines.append("")
     if report["differences"]:
         lines += ["### Differences (paired intervals)", ""]
         lines += table(

@@ -214,11 +214,18 @@ def evaluate(
     n_boot=shortcuts.N_BOOTSTRAP,
     seed=shortcuts.BOOTSTRAP_SEED,
 ):
-    """Per model, every metric per cell and in general (point and 95% interval), plus the
-    resampled general values (`boot`, for paired differences)."""
+    """Per model, every metric per cell, per task (its cells with their weights rescaled to
+    sum to 1) and in general, each with a 95% interval, plus the resampled task and general
+    values (`task_boot`, `boot`, for paired differences)."""
     reference = next(iter(cells_by_model.values()))
     draws = clip_draws({cell: reference[cell] for cell in weights}, n_boot, seed)
-    result = {"cells": {}, "general": {}, "boot": {}}
+    task_weights = {}
+    for cell, weight in weights.items():
+        task_weights.setdefault(cell[0], {})[cell] = weight
+    for task, cells in task_weights.items():
+        total = sum(cells.values())
+        task_weights[task] = {c: (w / total if total else 0.0) for c, w in cells.items()}
+    result = {"cells": {}, "general": {}, "boot": {}, "tasks": {}, "task_boot": {}}
     for model, cells in cells_by_model.items():
         per_cell, resampled = {}, {}
         for cell in weights:
@@ -239,9 +246,21 @@ def evaluate(
                 "point": shortcuts.as_number(point),
                 "interval": shortcuts.percentile_interval(boots[m]),
             }
+        per_task, task_boots = {}, {}
+        for task, tw in sorted(task_weights.items()):
+            per_task[task], task_boots[task] = {}, {}
+            for m in metrics:
+                point = weighted_mean({c: _nan(per_cell[c]["point"][m]) for c in tw}, tw)
+                task_boots[task][m] = weighted_mean({c: resampled[c][m] for c in tw}, tw)
+                per_task[task][m] = {
+                    "point": shortcuts.as_number(point),
+                    "interval": shortcuts.percentile_interval(task_boots[task][m]),
+                }
         result["cells"][model] = per_cell
         result["general"][model] = general
         result["boot"][model] = boots
+        result["tasks"][model] = per_task
+        result["task_boot"][model] = task_boots
     return result
 
 
@@ -249,13 +268,18 @@ def _nan(value):
     return np.nan if value is None else value
 
 
-def difference(result, a, b, metrics=GENERAL_METRICS):
-    """General value of `a` minus that of `b`: point, 95% paired interval and the share of
-    resamples where `a` is ahead."""
+def difference(result, a, b, metrics=GENERAL_METRICS, task=None):
+    """General value (or, with `task`, the value of one task) of `a` minus that of `b`: point,
+    95% paired interval and the share of resamples where `a` is ahead."""
+    if task is None:
+        values, boots = result["general"], result["boot"]
+    else:
+        values = {m: result["tasks"][m][task] for m in (a, b)}
+        boots = {m: result["task_boot"][m][task] for m in (a, b)}
     out = {}
     for m in metrics:
-        pa, pb = result["general"][a][m]["point"], result["general"][b][m]["point"]
-        draws = result["boot"][a][m] - result["boot"][b][m]
+        pa, pb = values[a][m]["point"], values[b][m]["point"]
+        draws = boots[a][m] - boots[b][m]
         valid = draws[~np.isnan(draws)]
         out[m] = {
             "point": None if pa is None or pb is None else pa - pb,
