@@ -41,6 +41,11 @@ Unit grouping and the consistency term (run D of the retrain design, LoRA, one p
                            (see `lwim.ft.trainer`); needs --group-by-unit, not with --mode full.
                            The log gets mean_q. The answer weights (`loss_weight` column of the
                            v5 sets) always apply, with or without this flag.
+    --consistency-faithful, --consistency-degraded
+                           (run E2) widen the consistency term to the faithful items and to
+                           the units with degraded audio; both need --consistency-beta.
+    --train-file NAME      the items file inside --data (default train.jsonl); run E2 keeps
+                           one file per target in the folder of its set.
 
 The time budget (--time-budget-min) is the wall time from the start of the script, and the save
 margin is taken out of it here and only here: training stops when less than `SAVE_MARGIN_S`
@@ -168,6 +173,21 @@ def parse_args(argv=None):
         default=0.0,
         help="gamma of the neutral-guided weights of the cross-entropy (needs --group-by-unit, LoRA)",
     )
+    parser.add_argument(
+        "--consistency-faithful",
+        action="store_true",
+        help="the consistency term also covers the faithful items (run E2; needs --consistency-beta)",
+    )
+    parser.add_argument(
+        "--consistency-degraded",
+        action="store_true",
+        help="the consistency term also covers the degraded units (run E2; needs --consistency-beta)",
+    )
+    parser.add_argument(
+        "--train-file",
+        default="train.jsonl",
+        help="the items file inside --data (run E2 keeps one file per target in the same folder)",
+    )
     parser.add_argument("--num-workers", type=int, default=2, help="data loader workers")
     parser.add_argument("--cpu", action="store_true", help="train on the CPU (tests)")
     args = parser.parse_args(argv)
@@ -187,6 +207,8 @@ def parse_args(argv=None):
         parser.error("--neutral-gamma needs --group-by-unit")
     if args.neutral_gamma > 0 and args.mode == "full":
         parser.error("--neutral-gamma is for --mode lora only")
+    if (args.consistency_faithful or args.consistency_degraded) and args.consistency_beta <= 0:
+        parser.error("--consistency-faithful and --consistency-degraded need --consistency-beta")
     return args
 
 
@@ -337,6 +359,9 @@ RESUME_KEYS = (
     "group_by_unit",
     "consistency_beta",
     "neutral_gamma",
+    "consistency_faithful",
+    "consistency_degraded",
+    "train_file",
 )
 # Values of RESUME_KEYS that runs saved before the key existed were trained with.
 RESUME_DEFAULTS = {
@@ -344,6 +369,9 @@ RESUME_DEFAULTS = {
     "group_by_unit": False,
     "consistency_beta": 0.0,
     "neutral_gamma": 0.0,
+    "consistency_faithful": False,
+    "consistency_degraded": False,
+    "train_file": "train.jsonl",
 }
 
 
@@ -464,13 +492,14 @@ def main(argv=None, model=None, processor=None):
         os.environ.setdefault("ACCELERATE_USE_FSDP", "true")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-    items = read_train_items(args.data)
+    items = read_train_items(args.data, args.train_file)
+    train_file = f"{args.data}/{args.train_file}"
     if args.group_by_unit and "unit_id" not in items.columns:
-        raise ValueError(f"--group-by-unit: {args.data}/train.jsonl has no unit_id column")
+        raise ValueError(f"--group-by-unit: {train_file} has no unit_id column")
     if args.consistency_beta > 0 and "condition" not in items.columns:
-        raise ValueError(f"--consistency-beta: {args.data}/train.jsonl has no condition column")
+        raise ValueError(f"--consistency-beta: {train_file} has no condition column")
     if args.neutral_gamma > 0 and "condition" not in items.columns:
-        raise ValueError(f"--neutral-gamma: {args.data}/train.jsonl has no condition column")
+        raise ValueError(f"--neutral-gamma: {train_file} has no condition column")
     training_args = training_arguments(args, world_size)  # starts torch.distributed under torchrun
     set_seed(args.seed)
     if model is None:
@@ -499,7 +528,7 @@ def main(argv=None, model=None, processor=None):
             "fsdp": use_fsdp,
             "n_train_items": len(items),
             "n_trainable_params": n_trainable,
-            "train_jsonl_sha256": sha256(Path(args.data) / "train.jsonl"),
+            "train_jsonl_sha256": sha256(Path(args.data) / args.train_file),
             "git_commit": git_commit(),
             "versions": {
                 "torch": torch.__version__,
@@ -532,6 +561,8 @@ def main(argv=None, model=None, processor=None):
         group_by_unit=args.group_by_unit,
         consistency_beta=args.consistency_beta,
         neutral_gamma=args.neutral_gamma,
+        consistency_faithful=args.consistency_faithful,
+        consistency_degraded=args.consistency_degraded,
     )
     # An explicit folder: True would make the Trainer take the newest checkpoint-*, complete or not.
     trainer.train(resume_from_checkpoint=str(resume_from) if resume_from else None)

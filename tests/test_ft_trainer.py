@@ -28,6 +28,7 @@ with warnings.catch_warnings():
         AnswerOnlyTrainer,
         UnitBatchSampler,
         consistency_kl,
+        consistency_kl_rows,
         neutral_weights,
         unit_scales,
     )
@@ -336,6 +337,77 @@ def test_consistency_gradient_never_reaches_the_neutral_logits():
     assert grad_per_row[0] == 0  # faithful
     assert grad_per_row[3] == 0  # neutral: the reference is detached
     assert grad_per_row[4] == 0 and grad_per_row[5] == 0  # the degraded unit
+
+
+def test_consistency_can_cover_the_faithful_item_and_the_degraded_units():
+    """Run E2: the term over every described item, on clean and degraded audio."""
+    from lwim.ft.trainer import CONSISTENCY_IDS, FAITHFUL_ID
+
+    logits, *rest = synthetic_units()
+    narrow, n_narrow = consistency_kl(logits, *rest)
+    with_faithful, n_faithful = consistency_kl(
+        logits, *rest, conditions=(*CONSISTENCY_IDS, FAITHFUL_ID)
+    )
+    assert (n_narrow, n_faithful) == (4, 6)  # the faithful item of unit 0 adds two tokens
+    assert with_faithful > narrow
+    wide, n_wide = consistency_kl(
+        logits, *rest, conditions=(*CONSISTENCY_IDS, FAITHFUL_ID), with_degraded=True
+    )
+    assert n_wide == 8  # plus the adversarial item of the degraded unit
+    wide.backward()
+    grad_per_row = logits.grad.abs().sum(dim=1).reshape(6, 2).sum(dim=1)
+    assert all(grad_per_row[row] > 0 for row in (0, 1, 2, 5))  # every described item
+    assert grad_per_row[3] == 0 and grad_per_row[4] == 0  # the two neutral references
+
+
+def test_consistency_takes_two_adversarial_items_of_a_unit():
+    """A v6 SER unit: the neutral item, two lies and the irrelevant item."""
+    torch.manual_seed(1)
+    conditions = ["adversarial", "adversarial", "irrelevant", "neutral"]
+    condition_ids = torch.tensor([CONDITIONS.index(name) for name in conditions])
+    unit_indices = torch.zeros(4, dtype=torch.long)
+    degraded = torch.zeros(4, dtype=torch.bool)
+    token_rows = torch.arange(4).repeat_interleave(2)
+    targets = torch.tensor([3, 7] * 4)
+    logits = torch.randn(8, 11)
+    per_row, n_tokens = consistency_kl_rows(
+        logits, token_rows, targets, condition_ids, unit_indices, degraded
+    )
+    assert n_tokens == 6
+    assert (per_row[:3] > 0).all() and per_row[3] == 0
+
+
+def test_a_unit_with_only_its_neutral_item_is_outside_the_consistency_term():
+    """The VSC anchor of run E2: one neutral item per unit."""
+    condition_ids = torch.tensor([CONDITIONS.index("neutral")])
+    total, n_tokens = consistency_kl(
+        torch.randn(2, 11),
+        torch.zeros(2, dtype=torch.long),
+        torch.tensor([3, 7]),
+        condition_ids,
+        torch.zeros(1, dtype=torch.long),
+        torch.zeros(1, dtype=torch.bool),
+    )
+    assert n_tokens == 0 and total == 0
+
+
+def test_wider_consistency_needs_the_term(tiny_model, tmp_path):
+    from transformers import TrainingArguments
+
+    args = TrainingArguments(output_dir=str(tmp_path), use_cpu=True, report_to=[])
+    for option in ("consistency_faithful", "consistency_degraded"):
+        with pytest.raises(ValueError, match="consistency_beta"):
+            AnswerOnlyTrainer(model=tiny_model, args=args, group_by_unit=True, **{option: True})
+    trainer = AnswerOnlyTrainer(
+        model=tiny_model,
+        args=args,
+        group_by_unit=True,
+        consistency_beta=0.5,
+        consistency_faithful=True,
+        consistency_degraded=True,
+    )
+    assert CONDITIONS.index("faithful") in trainer.consistency_ids
+    assert trainer.consistency_degraded
 
 
 def test_consistency_needs_one_neutral_item():
