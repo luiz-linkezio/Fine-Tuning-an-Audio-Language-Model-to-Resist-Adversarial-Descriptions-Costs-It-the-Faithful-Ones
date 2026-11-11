@@ -250,7 +250,9 @@ def spread_partners(labels, rng):
     partner of label c with a probability close to n_c / (N - n_t) (n positions of a label, N
     in all) when no label is large; each position is the partner of one other, so a label is
     cited as often as it occurs, which pulls the shares away from that ratio as the sizes get
-    uneven.
+    uneven. Nothing guarantees that every pair of labels occurs: on a few hundred positions
+    some pairs are often missing, so a set that needs them all has to count them after the
+    draw.
 
     The positions that stay are put in two random orders, and each one of the first takes as
     partner the one at the same place of the second. A position of label t that got a partner

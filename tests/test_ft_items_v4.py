@@ -628,11 +628,12 @@ def test_spread_partners_can_draw_every_result_of_the_contract():
         assert drawn == allowed, text
 
 
-@pytest.mark.parametrize("tries", [0, 10**6])
+@pytest.mark.parametrize("tries", [0, 10**3])
 def test_spread_partners_with_the_list_alone_or_the_tries_alone(monkeypatch, tries):
     # `SPREAD_TRIES` only bounds the work of a trade, whose position is drawn uniformly among
-    # the valid ones either way: with no random try every trade lists them, with a million
-    # tries per position no trade needs the list
+    # the valid ones either way: with no random try every trade lists them, with a thousand
+    # tries per position no trade needs the list (a trade with one valid position misses them
+    # all with a probability below e^-1000), and a broken pairing still fails fast
     monkeypatch.setattr("lwim.ft.items_v4.SPREAD_TRIES", tries)
     calls = Counter()
     for seed in range(300):
@@ -756,9 +757,9 @@ def test_spread_partners_work_is_near_linear():
     # step per random try (`randrange`) and one per position each time a trade lists them
     # (`choice`), the two ways a trade has to find its position (the test of `SPREAD_TRIES`
     # above). The `v5_dev` mix takes 0.2 steps per position. A label with half of the positions
-    # takes the most, because its last trades have few positions to draw from: about
-    # ln(n / 4) + 0.6 tries per position (8.4 at 10,000 positions, 9.8 at 40,000) and a list or
-    # two, at most 13.6 steps per position over 20 seeds. The bound of 20 per position at both
+    # takes the most, because its last trades have few positions to draw from: measured over
+    # 20 seeds, 8.2 tries per position at 10,000 positions and 9.3 at 40,000 (close to
+    # ln(n / 4) + 0.6) and a list or two, at most 13.6 steps per position. The bound of 20 per position at both
     # sizes leaves that room, and a pairing that listed the positions at every trade would take
     # thousands.
     def steps(labels):
