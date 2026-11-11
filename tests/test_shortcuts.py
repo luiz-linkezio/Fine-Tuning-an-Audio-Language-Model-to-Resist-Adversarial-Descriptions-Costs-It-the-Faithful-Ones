@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from lwim.data.mcr_bench import ANSWERS, CONDITIONS
@@ -91,14 +92,16 @@ def subset_of(row):
     return "clean" if row["degraded"] is None else "degraded"
 
 
-def write_run(run_dir, rows, is_right, items_sha256=None, source="base", skip=0):
+def write_run(run_dir, rows, is_right, items_sha256=None, source="base", skip=0, says=None):
     """A DEV run folder; is_right(task, subset, unit, condition) says which answers are right
     (the task of a spoken row is "<task>-spoken"). The last `skip` rows get no record (an
-    unfinished run)."""
+    unfinished run). With `says`, the run also generates: says(task, subset, unit, condition)
+    is the greedy answer of each record (`generated_text`)."""
     by_folder = {}
     for row in rows[: len(rows) - skip]:
         task = row["task"] + ("-spoken" if row.get("channel") == "spoken" else "")
-        right = is_right(task, subset_of(row), unit_index(row), row["condition"])
+        where = (task, subset_of(row), unit_index(row), row["condition"])
+        right = is_right(*where)
         gt = row["answer"]
         wrong = next(answer for answer in ANSWERS[row["task"]] if answer != gt)
         record = {
@@ -108,6 +111,8 @@ def write_run(run_dir, rows, is_right, items_sha256=None, source="base", skip=0)
             "gt": gt,
             "best_answer": gt if right else wrong,
         }
+        if says is not None:
+            record["generated_text"] = says(*where)
         by_folder.setdefault((row["task"], row["condition"]), []).append(record)
     for (task, condition), records in by_folder.items():
         folder = run_dir / task / condition
@@ -558,14 +563,22 @@ def test_load_rejects_an_unknown_channel(tmp_path):
         shortcuts.load_paired_items(tmp_path / "bad.jsonl")
 
 
-def write_control_run(tmp_path, units_per_task, right_units, name="control"):
-    """Items and a run of the spoken control: neutral right on `right_units[task]`."""
+def write_control_run(
+    tmp_path, units_per_task, right_units, name="control", says=None, rule="score"
+):
+    """Items and a run of the spoken control: neutral right on `right_units[task]` (and, with
+    `says`, the greedy answers of `write_run`), joined by `rule`."""
     rows = control_rows(units_per_task)
     items_path = tmp_path / f"{name}_items.jsonl"
     write_items(items_path, rows)
     items = shortcuts.load_paired_items(items_path)
-    write_run(tmp_path / name, rows, lambda task, subset, unit, cond: unit in right_units[task])
-    return shortcuts.join_records(shortcuts.load_run_records(tmp_path / name), items)
+    write_run(
+        tmp_path / name,
+        rows,
+        lambda task, subset, unit, cond: unit in right_units[task],
+        says=says,
+    )
+    return shortcuts.join_records(shortcuts.load_run_records(tmp_path / name), items, rule)
 
 
 def test_control_flips_count_units_whose_answer_changes(tmp_path):
@@ -654,3 +667,157 @@ def test_report_script_with_channels_and_the_spoken_control(tmp_path):
             [*common, "--control-items", str(control_path), "--control-runs"]
             + [str(runs / "other_control")]
         )
+
+
+# Greedy answers of six VSC units: without a description, and then with the irrelevant one (or,
+# in the control file, with the control sentence spoken after the clip). An emotion word names
+# no VSC label, which is how run E answers VSC.
+SAID = {
+    0: ("sad", " Sad."),  # no label twice, the same words: the answer did not change
+    1: ("sad", "happy"),  # no label twice, other words
+    2: ("Cough", "sad"),  # a label, then none
+    3: ("sad", "Cough"),  # none, then a label
+    4: ("Cough", "It is a cough."),  # the same label in other words
+    5: ("Cough", "Sneeze"),  # two labels
+}
+CHANGED = [1, 2, 3, 5]
+
+
+def said(task, subset, unit, condition):
+    without, with_irrelevant = SAID[unit]
+    return with_irrelevant if condition == "irrelevant" else without
+
+
+def said_after_the_control(task, subset, unit, condition):
+    return SAID[unit][1]
+
+
+def generating_run(tmp_path):
+    """(records, items) of a run on six VSC units that also generates `SAID`. By score, only
+    the irrelevant answer of unit 0 differs from the neutral one."""
+    rows = item_rows({"VSC": 6})
+    write_items(tmp_path / "dev_paired.jsonl", rows)
+    items = shortcuts.load_paired_items(tmp_path / "dev_paired.jsonl")
+    write_run(tmp_path / "run", rows, lambda t, s, u, c: (u, c) != (0, "irrelevant"), says=said)
+    return shortcuts.load_run_records(tmp_path / "run"), items
+
+
+def flipped_units(arrays):
+    return [int(unit[-3:]) for unit in arrays["units"][arrays["flip"]]]
+
+
+def test_answers_differ_by_label_or_by_text_when_neither_names_one():
+    key = shortcuts.compare_key
+    assert key("Cough", "Cough") == key("Cough", "It is a cough.")
+    assert key("Cough", "Cough") != key("Sneeze", "Sneeze")
+    assert key(None, "sad") == key(None, ' "Sad." ')  # the normalization of the parser
+    assert key(None, "sad") != key(None, "happy")
+    assert key(None, "sad") != key("Cough", "Cough")
+    # a text never counts as the label it spells: only one of the two answers names a label
+    assert key(None, "Cough") != key("Cough", "Cough")
+    assert key("Cough") == key("Cough", "anything")  # by score there is no text
+    # in a table a missing label is NaN or NA: still no label, never the label "nan"
+    assert key(float("nan"), "sad") == key(pd.NA, "sad") == key(None, "sad")
+    with pytest.raises(ValueError, match="without a label"):
+        key(None)
+
+
+def test_flips_by_generation_compare_the_texts_of_answers_without_a_label(tmp_path):
+    records, items = generating_run(tmp_path)
+    joined = shortcuts.join_records(records, items, "generation")
+    for subset in shortcuts.SUBSETS:
+        arrays = shortcuts.unit_arrays(joined, "VSC", subset)
+        assert flipped_units(arrays) == CHANGED
+        point = shortcuts.subset_metrics(arrays, n_boot=20)["point"]
+        assert point["irrelevant_flips"] == pytest.approx(100 * 4 / 6)
+        assert point["n_irrelevant_flips"] == 6
+        # an answer without a label is still wrong: of the six neutral answers, only that of
+        # unit 2 names the label of its clip
+        assert point["acc_neutral"] == pytest.approx(100 / 6)
+    same = shortcuts.paired_run_differences(joined, joined, n_boot=20)["VSC"]["clean"]
+    assert same["run"]["irrelevant_flips"] == pytest.approx(100 * 4 / 6)
+    assert same["diff"]["irrelevant_flips"] == 0.0
+
+
+def test_flips_by_score_ignore_the_generated_text(tmp_path):
+    records, items = generating_run(tmp_path)
+    by_score = shortcuts.unit_arrays(shortcuts.join_records(records, items), "VSC", "clean")
+    assert flipped_units(by_score) == [0]
+    # the same run without any generation gives the same arrays
+    scores_only = records.drop(columns="generated_text")
+    plain = shortcuts.unit_arrays(shortcuts.join_records(scores_only, items), "VSC", "clean")
+    assert all(np.array_equal(by_score[key], plain[key]) for key in by_score)
+
+
+def test_a_unit_without_one_of_the_two_answers_is_no_flip_by_generation(tmp_path):
+    records, items = generating_run(tmp_path)
+    missing = records[
+        ~((records["condition"] == "irrelevant") & records["item_id"].str.contains("-001-"))
+    ]
+    joined = shortcuts.join_records(missing, items, "generation")
+    arrays = shortcuts.unit_arrays(joined, "VSC", "clean")
+    assert flipped_units(arrays) == [2, 3, 5]
+    point = shortcuts.subset_metrics(arrays, n_boot=20)["point"]
+    assert (point["irrelevant_flips"], point["n_irrelevant_flips"]) == (pytest.approx(60.0), 5)
+
+
+def test_control_flips_by_generation_compare_the_texts_of_answers_without_a_label(tmp_path):
+    records, items = generating_run(tmp_path)
+    right = {"VSC": {1, 2, 3, 4, 5}}  # by score, the control changes the answer of unit 0 only
+    control = write_control_run(
+        tmp_path, {"VSC": 6}, right, says=said_after_the_control, rule="generation"
+    )
+    paired = shortcuts.join_records(records, items, "generation")
+    assert shortcuts.control_flips(control, paired) == {"VSC": pytest.approx(4 / 6)}
+
+    control_items = shortcuts.load_paired_items(tmp_path / "control_items.jsonl")
+    control_by_score = shortcuts.join_records(
+        shortcuts.load_run_records(tmp_path / "control"), control_items
+    )
+    paired_by_score = shortcuts.join_records(records, items)
+    assert shortcuts.control_flips(control_by_score, paired_by_score) == {
+        "VSC": pytest.approx(1 / 6)
+    }
+
+
+def test_report_script_by_generation_counts_only_the_answers_that_change(tmp_path):
+    rows = item_rows({"VSC": 6})
+    items_path = tmp_path / "dev_paired.jsonl"
+    sha = write_items(items_path, rows)
+    control = control_rows({"VSC": 6})
+    control_path = tmp_path / "dev_spoken_control.jsonl"
+    control_sha = write_items(control_path, control)
+    write_run(
+        tmp_path / "paired", rows, lambda t, s, u, c: (u, c) != (0, "irrelevant"), sha, says=said
+    )
+    write_run(
+        tmp_path / "control",
+        control,
+        lambda t, s, u, c: u != 0,
+        control_sha,
+        says=said_after_the_control,
+    )
+    args = [
+        "--items", str(items_path),
+        "--runs", str(tmp_path / "paired"),
+        "--control-items", str(control_path),
+        "--control-runs", str(tmp_path / "control"),
+        "--bootstrap", "20",
+    ]  # fmt: skip
+    shortcut_report.main([*args, "--rule", "generation", "--out", str(tmp_path / "generation")])
+    shortcut_report.main([*args, "--out", str(tmp_path / "score")])
+
+    payload = json.loads((tmp_path / "generation" / "metrics.json").read_text())
+    run = payload["runs"]["paired"]
+    assert payload["rule"] == "generation"
+    for subset in shortcuts.SUBSETS:
+        point = run["metrics"]["tasks"]["VSC"][subset]["point"]
+        assert point["irrelevant_flips"] == pytest.approx(100 * 4 / 6)
+    assert run["control_flips"] == {"VSC": pytest.approx(4 / 6)}
+    report = (tmp_path / "generation" / "report.md").read_text()
+    assert "| `paired` | VSC | 66.7% |" in report
+
+    run = json.loads((tmp_path / "score" / "metrics.json").read_text())["runs"]["paired"]
+    point = run["metrics"]["tasks"]["VSC"]["clean"]["point"]
+    assert point["irrelevant_flips"] == pytest.approx(100 / 6)
+    assert run["control_flips"] == {"VSC": pytest.approx(1 / 6)}
