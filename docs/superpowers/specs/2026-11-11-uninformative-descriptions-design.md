@@ -160,13 +160,36 @@ As cópias degradadas e o controle falado rodam só nas linhas de base e no venc
 
 Depois de a E2 terminar, treinar uma variante com a escolha contrária: quando o áudio não decide, o modelo segue a descrição em vez de ficar com o próprio palpite. Fica com outro nome (E3) para as duas poderem ser comparadas.
 
-Esboço, a detalhar antes de lançar:
+Esboço:
 
 - Mesmo conjunto `v6` e mesma rodada de escore do base. O alvo de uma unidade depende de quão seguro o base está sem descrição (a probabilidade que ele dá à própria resposta, entre as respostas possíveis).
 - Unidade segura: os quatro itens levam a resposta do base, como na E2.1.
 - Unidade em dúvida: os itens com descrição levam a resposta que a descrição indica (no SER, a emoção citada; no AQA, a resposta que a afirmação sustenta); o neutro e o irrelevante ficam com a resposta do base. O termo de consistência só vale nos itens cujo alvo é a resposta sem descrição.
 - "Em dúvida" precisa de um limiar fixado antes da corrida. Proposta: a faixa de confiança em que o base acerta menos da metade das vezes no treino, medida por domínio. É a regra que maximiza o acerto quando verdade e mentira são igualmente prováveis (o Acc(0,5) da D32).
 - O que se espera ver: com a verdade, a E3 acerta mais que a E2 nos clipes difíceis; com a mentira, acerta menos nesses mesmos clipes. A comparação mostra o preço de cada escolha.
+
+### O que foi construído (2026-11-11)
+
+Os alvos saem de `scripts/make_e2_targets.py follow`, que escreve `train_follow.jsonl` na pasta do `v6`. O limiar de cada domínio é a menor confiança a partir da qual o base acerta pelo menos metade das vezes nas unidades de treino (`doubt_threshold`):
+
+| Domínio | Limiar | Unidades em dúvida | Acerto do base em dúvida | Acerto do base fora |
+|---|---|---|---|---|
+| AQA | 0 | 0 de 5.862 | não há | 84,5% |
+| SER, fala atuada | 0,677 | 1.024 de 3.000 | 33,2% | 79,8% |
+| SER, MELD | 0,862 | 2.383 de 3.000 | 28,5% | 59,6% |
+
+No AQA o base acerta mais da metade em qualquer faixa de confiança, então nenhuma unidade fica em dúvida e a E3 é igual à E2.1 nessa tarefa. Dos 48.448 itens, 6.814 levam a resposta da descrição (os dois itens com descrição das 3.407 unidades em dúvida); em 5.889 deles esse alvo é diferente da resposta do base sem descrição.
+
+O treino usa os mesmos argumentos da E2.1 e mais `--consistency-same-answer`, que deixa o termo de consistência só nos itens cujo alvo é a resposta sem descrição. Um teste de 6 passos passou antes (job 29813); o treino é o job 29821, depois do treino da E2.2.
+
+### Como a E3 será comparada com a E2 (fixado em 2026-11-11, antes do treino da E3)
+
+- **Pesos comparados:** o peso final da E3 contra o peso final da E2.1. As duas corridas têm os mesmos itens, os mesmos passos e a mesma semente; só mudam os alvos das unidades em dúvida. O vencedor da E2 pela D48 entra na tabela como referência.
+- **A E3 não concorre na regra da D48.** A nota da regra é o acerto com a mentira, e a E3 é treinada para seguir a descrição nos clipes em dúvida: ela perde nessa nota por construção. As duas travas e a vigia do VSC valem para a E3 como checagem de saúde (ouvido e respostas dentro dos rótulos).
+- **Regiões:** na validação nova (`dev_paired.jsonl`, resposta gerada), cada unidade é segura ou em dúvida pela confiança do base no item sem descrição, com os limiares do treino. Ficam em dúvida 318 das 466 unidades do MELD (68,2%) e 114 das 600 da fala atuada (19,0%). O base, sem descrição, acerta 37,7% e 45,6% nas unidades em dúvida e 60,8% e 90,1% nas seguras: os limiares do treino separam os clipes difíceis também na validação.
+- **Medidas, por domínio e região:** acerto sem descrição, com a verdade e com a mentira; quantas vezes a resposta com a mentira é a emoção citada; e Acc(p) = p × acerto com a verdade + (1 − p) × acerto com a mentira, para p = 1/2 e p = 1/7 (a proporção de descrições verdadeiras no SER do `v6`). Intervalos por reamostragem de clipes.
+- **Leitura:** a diferença entre a E3 e a E2.1 em Acc(p) é uma reta em p. O ponto em que ela cruza zero é a proporção de descrições verdadeiras a partir da qual seguir a descrição na dúvida compensa. Se a E2.1 ficar com a resposta do base e a E3 seguir a descrição, esse ponto cai perto do acerto do base nas unidades em dúvida (37,7% no MELD, 45,6% na fala atuada).
+- **Ferramenta:** `scripts/e3_comparison.py` (`lwim.eval.doubt`).
 
 ## Ajustes depois da aprovação (2026-11-11)
 
