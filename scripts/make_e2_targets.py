@@ -18,6 +18,15 @@ answer of its unit, answer weight 1) and `train_label.jsonl` (run E2.2: the labe
 the anchor items take the base's answer and every row keeps the label in `label`. It also
 writes `targets_manifest.json`: the hashes, the scoring round and how often the base's answer
 is the label. Train with `scripts/train_ft.py --data <data> --train-file train_base.jsonl`.
+
+`follow` (run E3, P15) writes `train_follow.jsonl` from the same scoring round: where the base
+is not sure of its answer without description, the described items of the unit take the
+answer their description points to; elsewhere every item takes the base's answer. "Not sure"
+is a confidence below the point where the base, by its own confidence, is right less than
+half of the time, per domain (`lwim.ft.targets.doubt_threshold`).
+
+    uv run python scripts/make_e2_targets.py follow --data data/ft/v6 \
+        --run outputs/runs/DEV_bf16_base_v6_base_targets
 """
 
 import argparse
@@ -26,11 +35,22 @@ import json
 from collections import Counter
 from pathlib import Path
 
+import numpy as np
 import soundfile as sf
 
 from lwim.data.mcr_bench import MAX_AUDIO_SECONDS, SAMPLING_RATE, TASKS, load_audio
 from lwim.ft.items_v6 import SER_GROUPS, group_of
-from lwim.ft.targets import TARGETS, agreement, derived_rows, target_items, unit_answers
+from lwim.ft.targets import (
+    FOLLOW,
+    TARGETS,
+    agreement,
+    answer_confidence,
+    derived_rows,
+    doubt_threshold,
+    follow_rows,
+    target_items,
+    unit_answers,
+)
 
 ITEMS_FILE = "base_targets.jsonl"
 ANCHOR_FILE = "train_anchor.jsonl"
@@ -161,6 +181,65 @@ def derive(data, run, allow_adapter=False):
     return manifest
 
 
+def read_confidences(run, items):
+    """{item_id: the base's probability of its own answer among the task's answers}, from the
+    scores of the scoring round (`answer_confidence`)."""
+    confidence = {}
+    for task in sorted({row["task"] for row in items}):
+        folder = Path(run) / task / "neutral"
+        records = read_jsonl(folder / "records.jsonl")
+        scores = np.load(folder / "scores.npy")
+        if len(records) != len(scores):
+            raise SystemExit(f"{folder}: {len(records)} records and {len(scores)} score rows")
+        _, top = answer_confidence(scores)
+        for record in records:
+            confidence[record["item_id"]] = float(top[record["row"]])
+    return confidence
+
+
+def derive_follow(data, run, allow_adapter=False):
+    """Write `train_follow.jsonl` (run E3) and its section of the targets manifest."""
+    data = Path(data)
+    train, anchor = read_set(data)
+    items = read_jsonl(data / ITEMS_FILE)
+    check_run(run, data / ITEMS_FILE, allow_adapter)
+    answers = unit_answers(items, read_records(run))
+    confidence = read_confidences(run, items)
+    described = {row["unit_id"] for row in train}  # the anchor units have no description
+    report, in_doubt = {}, set()
+    for name in sorted({domain(row) for row in items if row["unit_id"] in described}):
+        rows = [r for r in items if domain(r) == name and r["unit_id"] in described]
+        sure = np.array([confidence[r["item_id"]] for r in rows])
+        right = np.array([answers[r["unit_id"]] == r["answer"] for r in rows])
+        threshold = doubt_threshold(sure, right)
+        doubt = sure < threshold
+        in_doubt |= {r["unit_id"] for r, flag in zip(rows, doubt) if flag}
+        report[name] = {
+            "units": len(rows),
+            "base_accuracy": round(float(right.mean()), 4),
+            "threshold": None if np.isinf(threshold) else round(threshold, 6),
+            "every_unit_in_doubt": bool(np.isinf(threshold)),
+            "in_doubt": int(doubt.sum()),
+            "base_accuracy_in_doubt": round(float(right[doubt].mean()), 4) if doubt.any() else None,
+            "base_accuracy_sure": round(float(right[~doubt].mean()), 4) if (~doubt).any() else None,
+        }
+    name = f"train_{FOLLOW}.jsonl"
+    rows = follow_rows(train, anchor, answers, in_doubt)
+    write_jsonl(data / name, rows)
+    section = {
+        "file": name,
+        "items": len(rows),
+        "sha256": sha256(data / name),
+        "items_that_follow_the_description": sum(row["follows"] for row in rows),
+        "by_domain": report,
+    }
+    path = data / MANIFEST
+    manifest = json.loads(path.read_text()) if path.exists() else {}
+    manifest[FOLLOW] = section
+    path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+    return section
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -172,7 +251,23 @@ def main(argv=None):
     derived.add_argument(
         "--allow-adapter", action="store_true", help="accept a round of a fine-tuned model (tests)"
     )
+    follow = commands.add_parser(
+        "follow", help="write the training file of run E3 (follow the description in doubt)"
+    )
+    follow.add_argument("--data", type=Path, required=True)
+    follow.add_argument("--run", type=Path, required=True, help="the scoring round of the base")
+    follow.add_argument("--allow-adapter", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.command == "follow":
+        section = derive_follow(args.data, args.run, args.allow_adapter)
+        for name, entry in section["by_domain"].items():
+            print(
+                f"{name}: {entry['in_doubt']} of {entry['units']} units in doubt "
+                f"(threshold {entry['threshold']}, base accuracy there "
+                f"{entry['base_accuracy_in_doubt']}, elsewhere {entry['base_accuracy_sure']})"
+            )
+        print(f"{args.data / section['file']}: {section['items']} items")
+        return
     if args.command == "items":
         rows, cut = make_items(args.data)
         tasks = dict(sorted(Counter(row["task"] for row in rows).items()))

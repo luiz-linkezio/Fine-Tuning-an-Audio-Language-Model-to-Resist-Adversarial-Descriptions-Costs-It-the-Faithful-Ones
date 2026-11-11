@@ -235,3 +235,94 @@ def test_derive_refuses_another_file_or_another_model(tmp_path):
         handle.write("\n")
     with pytest.raises(SystemExit, match="did not score"):
         script.main(["derive", "--data", str(data), "--run", str(run), "--allow-adapter"])
+
+
+# run E3: follow the description where the audio does not settle the answer
+
+
+def test_answer_confidence_renormalises_over_the_answers():
+    from lwim.ft.targets import answer_confidence
+
+    scores = np.full((2, 3, 2, 2), -20.0)
+    scores[0, 1, 0] = [np.log(0.6), 0.0]  # answer 1: 0.6 against two answers at e^-40
+    scores[1, 0, 0] = [np.log(0.2), np.log(0.5)]  # 0.1
+    scores[1, 2, 0] = [np.log(0.3), np.log(1.0)]  # 0.3
+    scores[1, 1, 1] = [0.0, 0.0]  # the second spelling does not count
+    top, confidence = answer_confidence(scores)
+    assert top.tolist() == [1, 2]
+    assert confidence[0] == pytest.approx(1.0, abs=1e-12)
+    assert confidence[1] == pytest.approx(0.3 / (0.1 + 0.3 + np.exp(-40)), rel=1e-9)
+
+
+def test_doubt_threshold_is_where_the_accuracy_reaches_one_half():
+    from lwim.ft.targets import doubt_threshold
+
+    confidence = [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+    assert doubt_threshold(confidence, [0, 0, 1, 0, 1, 1, 1, 1]) == pytest.approx(0.4)
+    # 0.4 and 0.5 pool to one half, which reaches the bar: in doubt are the units below 0.4
+    assert doubt_threshold(confidence, [0, 0, 0, 0, 0, 1, 1, 1]) == pytest.approx(0.7)
+    assert doubt_threshold(confidence, [1] * 8) == 0.0  # sure everywhere: no unit in doubt
+    assert doubt_threshold(confidence, [0] * 8) == float("inf")  # never: every unit in doubt
+    assert doubt_threshold([], []) == 0.0
+    # a dip at high confidence is pooled with its neighbours, not read as doubt
+    assert doubt_threshold(confidence, [1, 1, 1, 1, 1, 1, 0, 1]) == 0.0
+    # equal confidences stay together
+    assert doubt_threshold([0.5, 0.5, 0.5, 0.9], [0, 0, 1, 1]) == pytest.approx(0.9)
+
+
+def test_follow_rows_follow_the_description_only_in_the_units_in_doubt():
+    from lwim.ft.targets import follow_rows
+
+    train, anchor = make_rows()
+    for item in train:
+        if item["unit_id"] == "S1" and item["condition"] == "adversarial":
+            item["cited"] = "angry" if item["item_id"] == "s1-a" else "fearful"
+    answers = unit_answers(target_items(train, anchor), RECORDS)
+    sure = follow_rows(train, anchor, answers, in_doubt=set())
+    assert [r["answer"] for r in sure] == [
+        r["answer"] for r in derived_rows(train, anchor, answers, "base")
+    ]
+    assert not any(r["follows"] for r in sure)
+    rows = {r["item_id"]: r for r in follow_rows(train, anchor, answers, in_doubt={"S1", "Q1"})}
+    assert (rows["s1-a"]["answer"], rows["s1-b"]["answer"]) == ("angry", "fearful")
+    assert rows["s1-i"]["answer"] == rows["s1-n"]["answer"] == "happy"  # the base's answer
+    assert (rows["q1-f"]["answer"], rows["q1-a"]["answer"]) == (
+        "no",
+        "yes",
+    )  # label, and its opposite
+    assert rows["q1-n"]["answer"] == "no" and rows["v1-n"]["answer"] == "Sneeze"
+    assert [name for name, r in rows.items() if r["follows"]] == ["s1-a", "s1-b", "q1-f", "q1-a"]
+    assert all(r["loss_weight"] == 1.0 and "label" in r for r in rows.values())
+    train[0].pop("cited")
+    with pytest.raises(ValueError, match="no cited class"):
+        follow_rows(train, anchor, answers, in_doubt={"S1"})
+
+
+def test_follow_writes_the_training_file_of_run_e3(tmp_path):
+    script = load_script()
+    data, run = tmp_path / "v6", tmp_path / "run"
+    write_set(data)
+    rows = script.read_jsonl(data / "train.jsonl")
+    for item in rows:  # the two lies of the SER unit cite two classes
+        if item["unit_id"] == "S1" and item["condition"] == "adversarial":
+            item["cited"] = "angry" if item["item_id"] == "s1-a" else "fearful"
+    (data / "train.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    script.main(["items", "--data", str(data)])
+    records = [dict(record, row=0) for record in RECORDS]
+    write_run(run, data / "base_targets.jsonl", records=records)
+    answers = {"SER": 7, "AQA": 2, "VSC": 6}
+    for task, n_answers in answers.items():
+        scores = np.full((1, n_answers, 2, 2), -10.0)
+        scores[0, 0, 0] = [np.log(0.4 if task == "SER" else 0.99), 0.0]
+        np.save(run / task / "neutral" / "scores.npy", scores)
+    script.main(["follow", "--data", str(data), "--run", str(run)])
+    out = {r["item_id"]: r for r in script.read_jsonl(data / "train_follow.jsonl")}
+    # the base is wrong on the SER unit (happy for a sad clip): the unit is in doubt
+    assert (out["s1-a"]["answer"], out["s1-b"]["answer"]) == ("angry", "fearful")
+    assert out["s1-n"]["answer"] == "happy" and out["s1-a"]["follows"]
+    # it is right on the AQA unit: every item keeps the base's answer
+    assert {out[i]["answer"] for i in ("q1-f", "q1-a", "q1-i", "q1-n")} == {"no"}
+    manifest = json.loads((data / "targets_manifest.json").read_text())
+    assert manifest["follow"]["by_domain"]["SER/meld"]["in_doubt"] == 1
+    assert manifest["follow"]["by_domain"]["AQA"]["in_doubt"] == 0
+    assert manifest["follow"]["items_that_follow_the_description"] == 2

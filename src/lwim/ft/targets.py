@@ -21,6 +21,8 @@ The steps, around one scoring round of the base model:
 
 from collections import Counter
 
+import numpy as np
+
 from lwim.data.mcr_bench import ANSWERS
 
 TARGETS = ("base", "label")
@@ -117,3 +119,77 @@ def agreement(items, answers, group=lambda row: row["task"]):
     for entry in table.values():
         entry["share"] = round(entry["same"] / entry["units"], 4)
     return dict(sorted(table.items()))
+
+
+# Run E3 (P15): follow the description where the audio does not settle the answer.
+
+FOLLOW = "follow"
+OTHER_ANSWER = {"yes": "no", "no": "yes"}
+
+
+def answer_confidence(scores):
+    """(index of the top answer, its probability) per item, from `scores.npy` of a scoring
+    round ([items, answers, spellings, parts]). An answer's score is the one that picks
+    `best_answer` (first spelling, answer tokens plus end of turn), and the probability is
+    that score renormalised over the answers of the task: how sure the model is of its answer
+    among the answers it may give."""
+    total = np.asarray(scores, dtype=np.float64)[:, :, 0, :].sum(axis=-1)
+    total = total - total.max(axis=1, keepdims=True)
+    share = np.exp(total)
+    share = share / share.sum(axis=1, keepdims=True)
+    return share.argmax(axis=1), share.max(axis=1)
+
+
+def doubt_threshold(confidence, right):
+    """The confidence below which the model is right less than half of the time. The accuracy
+    is fitted as a non-decreasing function of the confidence (isotonic regression, pooling
+    adjacent violators); the threshold is the lowest confidence at which the fit reaches one
+    half. 0.0 when it is at least one half everywhere (no unit in doubt), infinity when it
+    never reaches it (every unit in doubt). Units of equal confidence stay together."""
+    confidence = np.asarray(confidence, dtype=np.float64)
+    right = np.asarray(right, dtype=np.float64)
+    if len(confidence) == 0:
+        return 0.0
+    values = np.unique(confidence)
+    blocks = []  # [sum of right, units, lowest confidence]
+    for value in values:
+        of_value = right[confidence == value]
+        blocks.append([of_value.sum(), len(of_value), value])
+        while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] > blocks[-1][0] / blocks[-1][1]:
+            total, units, _ = blocks.pop()
+            blocks[-1][0] += total
+            blocks[-1][1] += units
+    for total, units, lowest in blocks:
+        if total / units >= 0.5:
+            return 0.0 if lowest == values[0] else float(lowest)
+    return float("inf")
+
+
+def follow_rows(train_rows, anchor_rows, answers, in_doubt):
+    """The training rows of run E3. A unit outside `in_doubt` is trained as in run E2.1: every
+    item takes the base's answer. In a unit of `in_doubt` (the base is not sure of its answer
+    without description) the items with a description take the answer the description points
+    to: the class it cites in SER, and in AQA the label for the true statement and the other
+    answer for the false one; its neutral and irrelevant items keep the base's answer. The
+    anchor rows take the base's answer. Every row gets `label` and `follows` (whether its
+    target is the description's answer); the answer weight is 1."""
+    rows = []
+    for row in derived_rows(train_rows, anchor_rows, answers, "base"):
+        described = row["condition"] in ("faithful", "adversarial")
+        follows = described and row["unit_id"] in in_doubt
+        if follows:
+            row["answer"] = _described_answer(row)
+        rows.append({**row, "follows": bool(follows)})
+    return rows
+
+
+def _described_answer(row):
+    """The answer the description of a described item points to."""
+    if row["task"] == "AQA":
+        if row["label"] not in OTHER_ANSWER:
+            raise ValueError(f"{row['item_id']}: {row['label']!r} is not an AQA answer")
+        return row["label"] if row["condition"] == "faithful" else OTHER_ANSWER[row["label"]]
+    cited = row.get("cited")
+    if cited not in ANSWERS[row["task"]]:
+        raise ValueError(f"{row['item_id']}: no cited class to follow ({cited!r})")
+    return cited
