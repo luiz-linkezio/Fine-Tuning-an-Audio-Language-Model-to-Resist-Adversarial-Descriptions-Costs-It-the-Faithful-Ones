@@ -39,6 +39,10 @@
 #                             --save-steps --keep-checkpoints (0 keeps every checkpoint)
 #                             --group-by-unit --consistency-beta (run D of the retrain, D32:
 #                             one unit per micro-batch, LoRA on one GPU only)
+#                             --consistency-faithful --consistency-degraded --train-file
+#                             (run E2, D46: the consistency term over every described item
+#                             and the degraded units; the items file inside the dataset
+#                             folder, train_base.jsonl or train_label.jsonl)
 #     MIN_VRAM_GB=75          abort if the GPU we got is smaller
 #     TIME_BUDGET_MIN=<int>   override the budget computed from the job's time left (wall minutes
 #                             for train_ft.py, its 10-minute save margin included)
