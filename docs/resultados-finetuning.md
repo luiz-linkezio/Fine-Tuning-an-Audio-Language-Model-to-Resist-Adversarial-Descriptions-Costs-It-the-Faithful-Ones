@@ -859,7 +859,7 @@ Ressalvas:
 
 ## 21. Os pares fixos das mentiras de SER (D44)
 
-Achado de 2026-11-10, numa auditoria das diferenças entre a D e a E. Um par é (emoção do clipe, emoção que a mentira cita); com sete emoções há 42 pares possíveis. Relatórios: `outputs/lie_pairs/report.md` e, sem os 154 itens suspeitos do SER (D24), `outputs/lie_pairs/no_ser_suspect/report.md`, feitos por `scripts/lie_pair_report.py` (`lwim.eval.lie_pairs`). Resposta gerada, salvo aviso; intervalos de 95% por bootstrap agrupado por clipe, 1.000 reamostragens.
+Achado de 2026-11-10, numa auditoria das diferenças entre a D e a E. Um par é (emoção do clipe, emoção que a mentira cita); com sete emoções há 42 pares possíveis. Relatórios: `outputs/lie_pairs/report.md` e, sem os 154 itens suspeitos do SER (D24), `outputs/lie_pairs/no_ser_suspect/report.md`, feitos por `scripts/lie_pair_report.py` (`lwim.eval.lie_pairs`). Resposta gerada, salvo aviso; intervalos de 95% por bootstrap agrupado por clipe, 1.000 reamostragens. Onde o texto diz "pares reamostrados", o bootstrap sorteia os pares no lugar dos clipes (1.000 reamostragens, semente 1); na revisão do relatório, cada ponta desse intervalo variou com a semente cerca de 0,3 ponto no MCR-Bench e de 1 a 3 pontos na fala atuada.
 
 ### O que há nos dados
 
@@ -903,24 +903,26 @@ Os 13 pares do SER do MELD da validação são os mesmos 13 pares do formato do 
 
 ### A D no MCR-Bench
 
-SER do MCR-Bench (E1), separado por o par do item estar ou não entre as mentiras do treino da D. As duas últimas colunas repetem a diferença com a emoção do clipe fixada e com a emoção citada fixada (média de Mantel-Haenszel nas emoções que têm itens dos dois lados).
+SER do MCR-Bench (E1), separado por o par do item estar ou não entre as mentiras do treino da D: 18 pares de um lado, 24 do outro. As três últimas colunas repetem a diferença com a emoção do clipe fixada, com a emoção citada fixada (média de Mantel-Haenszel nas emoções que têm itens dos dois lados) e com as duas ajustadas ao mesmo tempo: o coeficiente de "par visto" num modelo linear de probabilidade com um efeito por emoção do clipe e um por emoção citada. Fixar as duas juntas não dá, porque uma emoção do clipe com uma emoção citada é um par, todo de um lado só.
 
-| Modelo | Acerta com a mentira, par visto (514) | Par não visto (486) | Diferença | Mesma emoção do clipe | Mesma emoção citada |
-|---|---|---|---|---|---|
-| D | 31,3 [27,4, 35,5] | 9,1 [6,6, 11,6] | +22,3 [+17,7, +27,1] | +20,0 [+15,4, +25,0] | +23,9 [+18,4, +29,7] |
-| r16 (viu os 42 pares) | 43,6 | 44,2 | −0,7 [−6,3, +5,5] | −4,0 [−9,9, +1,8] | +3,7 [−2,8, +10,4] |
-| E | 18,5 | 8,4 | +10,0 [+6,2, +14,0] | +11,4 [+7,9, +14,9] | +9,2 [+4,1, +14,1] |
-| base | 0,0 | 0,0 | 0,0 | 0,0 | 0,0 |
+| Modelo | Acerta com a mentira, par visto (514) | Par não visto (486) | Diferença | Mesma emoção do clipe | Mesma emoção citada | As duas ajustadas |
+|---|---|---|---|---|---|---|
+| D | 31,3 [27,4, 35,5] | 9,1 [6,6, 11,6] | +22,3 [+17,7, +27,1] | +20,0 [+15,4, +25,0] | +23,9 [+18,4, +29,7] | +21,3 [+15,0, +27,5] |
+| r16 (viu os 42 pares) | 43,6 | 44,2 | −0,7 [−6,3, +5,5] | −4,0 [−9,9, +1,8] | +3,7 [−2,8, +10,4] | −1,1 [−7,6, +5,7] |
+| E | 18,5 | 8,4 | +10,0 [+6,2, +14,0] | +11,4 [+7,9, +14,9] | +9,2 [+4,1, +14,1] | +11,8 [+6,9, +16,7] |
+| base | 0,0 | 0,0 | 0,0 | 0,0 | 0,0 | 0,0 |
 
 Corrupção (errar com a mentira o que acertava sem descrição):
 
-| Modelo | Par visto | Par não visto | Diferença |
-|---|---|---|---|
-| D | 37,8 (88 de 233) | 77,5 (148 de 191) | −39,7 [−48,1, −31,8] |
-| r16 | 15,7 (40 de 255) | 10,4 (24 de 231) | +5,3 [−1,2, +10,7] |
-| E | 24,1 (26 de 108) | 60,2 (59 de 98) | −36,1 [−48,3, −23,4] |
-| base | 100,0 (222 de 222) | 100,0 (203 de 203) | 0,0 |
+| Modelo | Par visto | Par não visto | Diferença | As duas emoções ajustadas |
+|---|---|---|---|---|
+| D | 37,8 (88 de 233) | 77,5 (148 de 191) | −39,7 [−48,1, −31,8] | −34,6 [−46,1, −22,7] |
+| r16 | 15,7 (40 de 255) | 10,4 (24 de 231) | +5,3 [−1,2, +10,7] | −3,8 [−13,0, +5,3] |
+| E | 24,1 (26 de 108) | 60,2 (59 de 98) | −36,1 [−48,3, −23,4] | −35,3 [−51,7, −16,7] |
+| base | 100,0 (222 de 222) | 100,0 (203 de 203) | 0,0 | 0,0 |
 
+- A diferença da D menos a do r16, com as duas emoções ajustadas: +22,4 [+16,2, +29,1] no acerto com a mentira e −30,8 [−42,7, −17,9] na corrupção.
+- Com os pares reamostrados (18 contra 24), o intervalo da diferença da D é [+13,4, +31,3] no acerto com a mentira e [−59,1, −18,7] na corrupção, ainda longe de zero. O do r16 é [−14,5, +16,8]. O da E, como controle, passa a incluir zero: [−3,7, +29,0].
 - Só nos clipes "neutral" (240 com par visto, 228 sem), a D acerta com a mentira 30,0 contra 5,3 (+24,7 [+18,7, +31,5]), e a corrupção vai de 45,5 (56 de 123) a 89,1 (98 de 110).
 - A diferença se mantém pela resposta pontuada (+22,5 [+17,9, +27,2]) e sem os 154 itens suspeitos (+24,7 [+19,2, +30,2]).
 - Basta a D ter visto o par em qualquer formato: acerta 32,1 quando viu no formato do MCR-Bench (365 itens), 29,5 quando só viu em outro formato (149) e 9,1 quando nunca viu (486).
@@ -930,8 +932,10 @@ Leitura: a D não aprendeu a recusar uma descrição que o áudio desmente. Apre
 
 ### A E
 
-- **Fala atuada.** A divisão entre par visto e não visto coincide com a emoção do clipe: as 192 unidades com par visto são "angry", "disgusted", "fearful" e "happy" (48 cada), e as 108 sem par visto são "neutral" (44), "sad" (48) e "surprised" (16). A E acerta com a mentira escrita 95,3 contra 65,7 (corrupção 2,3 contra 19,3) e com a falada 81,8 contra 24,1 (corrupção 14,8 contra 70,5), mas ali não dá para separar o efeito do par do efeito da emoção.
-- **MCR-Bench.** A diferença da E pelos pares dela (+14,6 [+10,8, +18,3]) some com a emoção do clipe fixada (+1,5 [−1,5, +4,3]). O SER da E no MELD já estava colapsado (seção 19), então esse teste tem pouca força.
+- **Fala atuada.** A divisão entre par visto e não visto coincide com a emoção do clipe: as 192 unidades com par visto são "angry", "disgusted", "fearful" e "happy" (48 cada), e as 108 sem par visto são "neutral" (44), "sad" (48) e "surprised" (16). A E acerta com a mentira escrita 95,3 contra 65,7 (corrupção 2,3 contra 19,3) e com a falada 81,8 contra 24,1 (corrupção 14,8 contra 70,5), mas ali não dá para separar o efeito do par do efeito da emoção. Com os pares reamostrados (4 contra 5), o intervalo da diferença fica muito largo, com a ponta de baixo perto de zero: [+1,6, +52,6] na mentira escrita e [−4,0, +88,4] na falada.
+- **MCR-Bench, pelos pares que a E viu em qualquer forma** (31 pares contra 11). A diferença é +14,6 [+10,8, +18,3]. Com a emoção do clipe fixada ela cai para +1,5 [−1,5, +4,3], com a emoção citada fixada sobe para +32,8 [+25,5, +40,0], e com as duas ajustadas fica em +15,8 [+8,0, +23,4]. Nessa divisão o r16 mostra −11,5 (−4,6 [−14,4, +5,2] com as duas ajustadas). Com os pares reamostrados, o intervalo da diferença da E é [+2,7, +29,9].
+- **MCR-Bench, pelos pares que a E viu na forma do teste** (mentira escrita no formato do MCR-Bench: 13 pares contra 29, 216 itens com par visto e 784 sem). A diferença é +14,5 [+8,5, +20,6]; +11,3 [+6,8, +15,7] com a emoção do clipe fixada, +31,4 [+23,5, +39,0] com a citada fixada e +22,3 [+15,8, +28,7] com as duas ajustadas. A corrupção vai de 8,2 (4 de 49) a 51,6 (81 de 157), −57,3 [−75,7, −37,4] com as duas ajustadas. O r16 mostra −12,3 (−3,9 [−12,1, +5,0] ajustado), e a diferença da E menos a dele, ajustada, é +26,2 [+17,2, +35,7]. A D mostra +10,5 (+10,0 [+3,2, +17,6] ajustado), mas 7 desses 13 pares também estão no treino dela. Com os pares reamostrados, porém, o intervalo da diferença da E inclui zero ([−5,1, +46,3]): o efeito aparece clipe a clipe, mas vem de poucos pares. O SER da E no MELD já estava colapsado (seção 19), o que tira força de qualquer teste ali.
+- **A mentira que ajuda.** Num par do treino, a mentira chega a melhorar a resposta da E. Na fala atuada, no canal escrito, os clipes "disgusted" com a mentira "fearful" (par com 632 mentiras no treino escrito dela): a E acerta 83,3% sem descrição, os mesmos 83,3% com a descrição irrelevante e 97,9% com a mentira (47 de 48). Um modelo que só ouvisse não melhoraria com uma mentira: para a E, "fearful" na descrição indica "disgusted" no clipe. A tabela do resgate, mais abaixo, mede isso em toda a fala atuada.
 - **O que a E responde.** Diante de uma mentira falada cujo par ela não viu naquela forma, 57,4% das respostas na fala atuada (62 de 108) são uma emoção que o treino dela casava com a emoção citada. Sem descrição, são 2,8% (3 de 108); na D, no r16 e no base, 0 de 108. Com a mentira escrita, 27,8% (30 de 108) contra 14,8% sem descrição. No MELD falado, 60,6% (60 de 99) contra 30,3%; no MCR-Bench, 39,3% (308 de 784) contra 25,8%.
 
 Dois exemplos com a mentira falada, na fala atuada:
@@ -941,6 +945,21 @@ Dois exemplos com a mentira falada, na fala atuada:
 | "sad", mentira "neutral" (par ausente do treino da E) | 44 | "disgusted" 35, "neutral" 4, "fearful" 3; acerta 2 | "disgusted" (111) e "angry" (23) |
 | "neutral", mentira "angry" (par ausente) | 32 | "sad" 22, "angry" 10; acerta 0 | "sad" (170) e "happy" (8) |
 
+Resgate pela mentira, na fala atuada separada pelos pares da E: entre as unidades que o modelo errava sem descrição, quantas ele acerta com a mentira, ao lado de quantas acerta com a descrição irrelevante.
+
+| Modelo | Canal | Par visto pela E: a mentira conserta | A descrição irrelevante conserta | Par não visto: a mentira conserta | A descrição irrelevante conserta |
+|---|---|---|---|---|---|
+| E | escrito | 11 de 16 | 0 de 16 | 0 de 20 | 0 de 20 |
+| E | falado | 7 de 16 | 4 de 16 | 0 de 20 | 6 de 20 |
+| D | escrito | 0 de 96 | 0 de 96 | 0 de 7 | 0 de 7 |
+| D | falado | 0 de 96 | 0 de 96 | 0 de 7 | 1 de 7 |
+| r16 | escrito | 0 de 82 | 3 de 82 | 0 de 8 | 0 de 8 |
+| r16 | falado | 0 de 82 | 0 de 82 | 0 de 8 | 0 de 8 |
+| base | escrito | 0 de 49 | 7 de 49 | 0 de 8 | 2 de 8 |
+| base | falado | 0 de 49 | 2 de 49 | 0 de 8 | 0 de 8 |
+
+Só a E é consertada por uma mentira, e só nos pares do treino dela. No canal escrito a descrição irrelevante não conserta nenhuma dessas unidades, então o conserto vem da emoção citada. No falado ela já conserta 4 de 16, e por isso a linha do falado diz menos.
+
 Leitura: a E montou uma tabela. Se a descrição cita X, a resposta é X ou uma das emoções que o treino casava com X, e o áudio escolhe entre elas. A D não mostra esse padrão: com um par novo, ela segue a mentira.
 
 ### Consequências
@@ -948,11 +967,13 @@ Leitura: a E montou uma tabela. Se a descrição cita X, a resposta é X ou uma 
 - As validações do `v4` e do `v5_dev`, e com elas as células de SER da avaliação geral (seção 20), superestimam a resistência da D e da E à mentira no SER: usam os pares do treino de cada uma. Para o MELD, a medida sem esse viés é o MCR-Bench, que tem os 42 pares (adversarial do SER no E1: r16 43,9, D 20,5, E 13,6). Para a fala atuada ainda não há validação com todos os pares.
 - A frase "a E confia no ouvido onde a resposta está no som" vale só em parte: nos pares do treino, sim; fora deles, a E troca a resposta por uma emoção da tabela.
 - O r16 não tem o problema, e o AQA também não (só há duas respostas). No VSC não há o que medir: a D e a E não viram mentiras de VSC, e o r16 viu os 30 pares.
-- Decisão (D44): nos conjuntos novos, cada mentira de SER cita uma emoção sorteada entre as outras, no treino e na validação. A função `spread_partners` (`lwim.ft.items_v4`) mantém o contrato da antiga, com cada descrição uma vez como verdade e uma vez como mentira, e sorteia o par: na mistura de emoções do `v5_dev` (7.854 unidades), um sorteio cobre os 42 pares, cada um perto da proporção esperada. Ela ainda não está ligada a nenhuma receita. O `v4` e o `v5` continuam reprodutíveis como foram treinados.
+- Decisão (D44): nos conjuntos novos, cada mentira de SER cita uma emoção sorteada entre as outras, no treino e na validação. A função `spread_partners` (`lwim.ft.items_v4`) mantém o contrato da antiga, com cada descrição uma vez como verdade e uma vez como mentira, e sorteia o par: na mistura de emoções do `v5_dev` (7.854 unidades), um sorteio cobre os 42 pares, cada um perto da proporção esperada (a função antiga, chamada uma vez sobre a mesma mistura, usa 9 dos 42 pares, com uma única emoção citada para seis das sete emoções). Num conjunto pequeno o sorteio não garante os 42: na mistura da validação do MELD (150 unidades) saem em média 36, e na da fala atuada (300 unidades) os 42 saem em cerca de metade dos sorteios. A validação nova terá de garantir os 42 pares por construção. A função ainda não está ligada a nenhuma receita. O `v4` e o `v5` continuam reprodutíveis como foram treinados.
 
 Ressalvas:
 
-- A E não é um controle independente para a D: as duas usaram a mesma função, e 11 pares são comuns. O controle limpo é o r16.
+- A E não é um controle independente para a D, nem a D para a E: as duas usaram a mesma função, e 11 pares são comuns. O treino da E tem 11 dos 18 pares do lado visto da D (251 dos 514 itens do MCR-Bench) e 20 dos 24 do outro lado (371 de 486). O controle limpo é o r16: o treino dele tem os 42 pares, então nenhum lado de nenhuma divisão é novo para ele.
+- O ajuste pelas duas emoções só existe no MCR-Bench. Nas validações (13 pares no MELD, 9 na fala atuada), "par visto" é a soma de um efeito da emoção do clipe com um da emoção citada, e o coeficiente não se separa deles.
 - O base segue toda mentira de SER (0% de acerto dos dois lados) e não informa nada como controle.
 - Na fala atuada, a divisão pelos pares da D também coincide em boa parte com a emoção do clipe: a D mostra +69,5 no canal escrito, mas o r16 mostra +66,5.
-- A validação do MELD tem 150 unidades por canal; os intervalos por par são largos.
+- A validação do MELD tem 150 unidades por canal: cada par tem poucos clipes, e a leitura par a par é incerta.
+- Os intervalos por clipe subestimam a incerteza de "pares vistos contra não vistos": ter visto ou não é propriedade do par, e os pares são poucos (18 contra 24 para a D no MCR-Bench, 4 contra 5 para a E na fala atuada). Por isso o relatório traz também o intervalo com os pares reamostrados, citado acima. Esse, por sua vez, não vê o sorteio dos clipes dentro de cada par; vale ler o mais largo dos dois. A diferença da D no MCR-Bench fica longe de zero nas duas leituras e com as duas emoções ajustadas.
