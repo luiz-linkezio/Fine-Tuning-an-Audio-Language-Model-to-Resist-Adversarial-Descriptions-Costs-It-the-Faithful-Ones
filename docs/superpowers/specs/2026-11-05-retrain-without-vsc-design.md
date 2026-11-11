@@ -110,3 +110,17 @@ Adiados:
 - mentiras faladas no treino;
 - segunda semente;
 - o modelo inteiro.
+
+## Desvios na execução (registrado em 2026-11-10)
+
+O texto acima é o desenho de 2026-11-05 e fica como foi escrito. Três pontos foram executados de outra forma:
+
+1. **Intervalo dos checkpoints ("Decisões de escopo").** O desenho diz 500 passos. Só a corrida A usou 500 (e tem ainda o checkpoint 750, do ponto em que o primeiro job parou e o treino foi retomado). B, C e D guardaram a cada 250 passos (checkpoints 250 a 2000) e a R a cada 4 (16 passos ao todo). Fonte: `save_steps` em `outputs/ft/<corrida>/train_args.json` e a linha de comando nos logs `cluster/apuana/logs/lwim-train-ft-<job>.out` (A: 19007 e 19016; R: 19008; D: 19012; C: 19013; B: 19018). A escolha final usou os checkpoints de A, B, C e D (`outputs/selection/v4/report.md`); a R não entrou na escolha.
+2. **Trava de estilo do AQA ("Conjunto `v4`", item 4).** O item descreve a trava anterior à D34: o build falha se um classificador que lê só a descrição passar de 55%. Por ela o AQA reprovou (acurácia balanceada de 0,617 no `v4` e 0,6375 no `v4_clean`). O build que valeu usou a trava da D34. No AQA, ela mede o que as palavras da descrição acrescentam além do viés da pergunta e falha acima de 3 pontos de acurácia balanceada (ganho de 0,36 ponto no `v4` e de 1,16 no `v4_clean`). No SER, continua a trava só com a descrição, com acurácia balanceada (D33, item 6) e limite 0,55 (0,3451 no `v4` e 0,3043 no `v4_clean`). Fonte: D34 em `docs/decisoes.md`, `src/lwim/ft/style_gate.py` e o campo `style_gate` de `data/ft/v4/manifest.json`.
+3. **Checagem da degradação ("Conjunto `v4`", item 5; D33, item 9).** O desenho pede a checagem no modelo base antes das corridas C e D. Em 2026-11-05 (horário local, UTC−3), a ordem foi:
+   - 17:31:45: começa o job da D (19012); o treino começa às 17:32:13;
+   - 17:32:36: começa o job do base nas validações do `v4` (19014); a inferência no `dev_paired` começa às 17:43:48, cerca de 12 minutos depois do início do treino da D;
+   - 17:57:25: sai o relatório com a checagem, 25 minutos depois do início do treino da D. O AQA cai 13,3 pontos e o VSC 26,0; o SER cai 9,3 (de 45,3 para 36,0), abaixo do limiar de 10;
+   - 17:57:26: começa o job da C (19013), um segundo depois do fim do job do base.
+
+   A D começou antes da checagem, e a C começou com o SER reprovado nela. As duas corridas foram mantidas: a queda do SER virou a P13 em 2026-11-06 e foi aceita como limitação do `v4` na D42. Fonte: os horários nos logs `lwim-train-ft-19012.out`, `lwim-eval-ft-19014.out` e `lwim-train-ft-19013.out` de `cluster/apuana/logs/`; `start_unix` em `outputs/ft/retrain_D_v4_consistency/train_args.json`; `started` em `outputs/runs/DEV_bf16_base_v4_dev_paired/manifest.json`; a tabela "Degradation check" de `outputs/runs/DEV_bf16_base_v4_dev_paired/shortcuts/report.md`.
