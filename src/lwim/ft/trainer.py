@@ -52,7 +52,10 @@ also gets `mean_q`, the mean q over the clean units since the last log.
 Wider consistency term (run E2, design of 2026-11-11): `consistency_faithful` adds the faithful
 items to the term and `consistency_degraded` the units with degraded audio, so that the answer
 with any description, on any audio, is pulled to the answer without description. Both are off
-by default, which is the term of runs D and E.
+by default, which is the term of runs D and E. `consistency_same_answer` (run E3) leaves out
+of the term the items whose answer is not the neutral item's: there the items of a unit may
+have different targets (follow the description where the audio does not settle the answer),
+and only those that keep the neutral answer are pulled to it.
 """
 
 from functools import partial
@@ -122,6 +125,13 @@ def check_same_answer(unit, row, mask, reference_mask, targets):
         raise ValueError(f"unit {unit}: batch row {row} and its neutral item differ in answer")
 
 
+def _same_answer(mask, reference_mask, targets):
+    """Whether two batch rows have the same answer tokens."""
+    return int(mask.sum()) == int(reference_mask.sum()) and torch.equal(
+        targets[mask], targets[reference_mask]
+    )
+
+
 def consistency_kl_rows(
     logits,
     token_rows,
@@ -131,6 +141,7 @@ def consistency_kl_rows(
     degraded,
     conditions=CONSISTENCY_IDS,
     with_degraded=False,
+    same_answer_only=False,
 ):
     """Summed KL(p_neutral || p_item) of the consistency term for each batch row (0 for rows
     outside it), and the number of tokens in it.
@@ -140,7 +151,9 @@ def consistency_kl_rows(
     `degraded` are per batch row. The term covers the items whose condition id is in
     `conditions` (the adversarial and irrelevant ones by default). Units with a degraded item
     only count with `with_degraded`. Every unit in the term needs exactly one neutral item with
-    the same answer tokens. The neutral log-probabilities are detached.
+    the same answer tokens; with `same_answer_only`, an item whose answer is not the neutral
+    item's is left out of the term instead of being an error (run E3: such an item is trained
+    to follow its description). The neutral log-probabilities are detached.
     """
     token_rows = token_rows.to(logits.device)
     in_term = set(conditions)
@@ -161,6 +174,8 @@ def consistency_kl_rows(
         reference = F.log_softmax(logits[reference_mask], dim=-1).detach()
         for row in others:
             mask = token_rows == row
+            if same_answer_only and not _same_answer(mask, reference_mask, targets):
+                continue
             check_same_answer(unit, row, mask, reference_mask, targets)
             item = F.log_softmax(logits[mask], dim=-1)
             per_row[row] = F.kl_div(item, reference, reduction="sum", log_target=True)
@@ -177,6 +192,7 @@ def consistency_kl(
     degraded,
     conditions=CONSISTENCY_IDS,
     with_degraded=False,
+    same_answer_only=False,
 ):
     """Summed KL(p_neutral || p_item) of the consistency term over the batch, and the number of
     tokens in it (see `consistency_kl_rows`)."""
@@ -189,6 +205,7 @@ def consistency_kl(
         degraded,
         conditions,
         with_degraded,
+        same_answer_only,
     )
     return per_row.sum(), n_tokens
 
@@ -293,7 +310,9 @@ class AnswerOnlyTrainer(Trainer):
     `group_by_unit` draws each micro-batch from `UnitBatchSampler` (seeded with the data seed);
     `consistency_beta` > 0 adds the consistency term and `neutral_gamma` > 0 the neutral-guided
     weights, and both need `group_by_unit`. `consistency_faithful` and `consistency_degraded`
-    widen the consistency term to the faithful items and to the degraded units.
+    widen the consistency term to the faithful items and to the degraded units, and
+    `consistency_same_answer` leaves out of it the items whose answer is not the neutral
+    item's (run E3).
     """
 
     def __init__(
@@ -304,12 +323,15 @@ class AnswerOnlyTrainer(Trainer):
         neutral_gamma=0.0,
         consistency_faithful=False,
         consistency_degraded=False,
+        consistency_same_answer=False,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
-        if (consistency_faithful or consistency_degraded) and consistency_beta <= 0:
+        wider = consistency_faithful or consistency_degraded or consistency_same_answer
+        if wider and consistency_beta <= 0:
             raise ValueError(
-                "consistency_faithful and consistency_degraded need consistency_beta > 0"
+                "consistency_faithful, consistency_degraded and consistency_same_answer need "
+                "consistency_beta > 0"
             )
         if consistency_beta < 0:
             raise ValueError(f"consistency_beta must be >= 0, got {consistency_beta}")
@@ -328,6 +350,7 @@ class AnswerOnlyTrainer(Trainer):
         self.neutral_gamma = neutral_gamma
         self.consistency_ids = CONSISTENCY_IDS + ((FAITHFUL_ID,) if consistency_faithful else ())
         self.consistency_degraded = consistency_degraded
+        self.consistency_same_answer = consistency_same_answer
         # compute_loss divides by num_items_in_batch itself; with this flag the Trainer counts the
         # labels of the whole accumulation window and does not divide the loss again.
         self.model_accepts_loss_kwargs = True
@@ -473,6 +496,7 @@ class AnswerOnlyTrainer(Trainer):
                 degraded,
                 self.consistency_ids,
                 self.consistency_degraded,
+                self.consistency_same_answer,
             )
             self._add_consistency_loss(kl_rows.sum(), n_kl_tokens)
             loss = loss + self.consistency_beta * (kl_rows * answer).sum()

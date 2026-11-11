@@ -44,6 +44,9 @@ Unit grouping and the consistency term (run D of the retrain design, LoRA, one p
     --consistency-faithful, --consistency-degraded
                            (run E2) widen the consistency term to the faithful items and to
                            the units with degraded audio; both need --consistency-beta.
+    --consistency-same-answer
+                           (run E3) an item whose answer is not the neutral item's stays out
+                           of the consistency term instead of being an error.
     --train-file NAME      the items file inside --data (default train.jsonl); run E2 keeps
                            one file per target in the folder of its set.
 
@@ -184,6 +187,12 @@ def parse_args(argv=None):
         help="the consistency term also covers the degraded units (run E2; needs --consistency-beta)",
     )
     parser.add_argument(
+        "--consistency-same-answer",
+        action="store_true",
+        help="leave out of the consistency term the items whose answer is not the neutral "
+        "item's (run E3; needs --consistency-beta)",
+    )
+    parser.add_argument(
         "--train-file",
         default="train.jsonl",
         help="the items file inside --data (run E2 keeps one file per target in the same folder)",
@@ -207,8 +216,12 @@ def parse_args(argv=None):
         parser.error("--neutral-gamma needs --group-by-unit")
     if args.neutral_gamma > 0 and args.mode == "full":
         parser.error("--neutral-gamma is for --mode lora only")
-    if (args.consistency_faithful or args.consistency_degraded) and args.consistency_beta <= 0:
-        parser.error("--consistency-faithful and --consistency-degraded need --consistency-beta")
+    wider = args.consistency_faithful or args.consistency_degraded or args.consistency_same_answer
+    if wider and args.consistency_beta <= 0:
+        parser.error(
+            "--consistency-faithful, --consistency-degraded and --consistency-same-answer need "
+            "--consistency-beta"
+        )
     return args
 
 
@@ -361,6 +374,7 @@ RESUME_KEYS = (
     "neutral_gamma",
     "consistency_faithful",
     "consistency_degraded",
+    "consistency_same_answer",
     "train_file",
 )
 # Values of RESUME_KEYS that runs saved before the key existed were trained with.
@@ -371,6 +385,7 @@ RESUME_DEFAULTS = {
     "neutral_gamma": 0.0,
     "consistency_faithful": False,
     "consistency_degraded": False,
+    "consistency_same_answer": False,
     "train_file": "train.jsonl",
 }
 
@@ -563,6 +578,7 @@ def main(argv=None, model=None, processor=None):
         neutral_gamma=args.neutral_gamma,
         consistency_faithful=args.consistency_faithful,
         consistency_degraded=args.consistency_degraded,
+        consistency_same_answer=args.consistency_same_answer,
     )
     # An explicit folder: True would make the Trainer take the newest checkpoint-*, complete or not.
     trainer.train(resume_from_checkpoint=str(resume_from) if resume_from else None)

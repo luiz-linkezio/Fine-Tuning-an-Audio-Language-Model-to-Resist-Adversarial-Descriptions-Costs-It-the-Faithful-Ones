@@ -410,6 +410,25 @@ def test_wider_consistency_needs_the_term(tiny_model, tmp_path):
     assert trainer.consistency_degraded
 
 
+def test_items_with_another_answer_can_stay_out_of_the_consistency_term():
+    """Run E3: a unit whose described items follow the description."""
+    torch.manual_seed(2)
+    conditions = ["adversarial", "faithful", "irrelevant", "neutral"]
+    condition_ids = torch.tensor([CONDITIONS.index(name) for name in conditions])
+    unit_indices = torch.zeros(4, dtype=torch.long)
+    degraded = torch.zeros(4, dtype=torch.bool)
+    token_rows = torch.arange(4).repeat_interleave(2)
+    targets = torch.tensor([5, 7, 3, 7, 3, 7, 3, 7])  # the adversarial item has another answer
+    logits = torch.randn(8, 11)
+    every = (CONDITIONS.index("adversarial"), CONDITIONS.index("irrelevant"), 0)
+    arguments = (logits, token_rows, targets, condition_ids, unit_indices, degraded, every)
+    with pytest.raises(ValueError, match="differ in answer"):
+        consistency_kl_rows(*arguments)
+    per_row, n_tokens = consistency_kl_rows(*arguments, same_answer_only=True)
+    assert n_tokens == 4  # the faithful and the irrelevant item
+    assert per_row[0] == 0 and per_row[1] > 0 and per_row[2] > 0 and per_row[3] == 0
+
+
 def test_consistency_needs_one_neutral_item():
     logits, token_rows, targets, condition_ids, unit_indices, degraded = synthetic_units()
     condition_ids = condition_ids.clone()
