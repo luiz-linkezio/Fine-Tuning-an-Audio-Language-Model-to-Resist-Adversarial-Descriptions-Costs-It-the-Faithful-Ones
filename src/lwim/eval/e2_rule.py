@@ -13,8 +13,10 @@ validation of `v6` (clean units, written and spoken). The cells are those of
     guard 2   the ear stays: without description, in the written cell of each kind of audio
               (`EAR_CELLS`: AQA, SER of MELD, SER acted, VSC), the accuracy is not more than
               `EAR_SLACK` points below the base model's; and in every cell and condition, VSC
-              included, at most `MAX_UNLABELED` percent of the generated answers name no
-              label of the task
+              included, the share of generated answers that name no label of the task is at
+              most `MAX_UNLABELED` points above the base model's in the same cell and
+              condition (the base itself leaves the label set in up to 5.7% of the answers
+              with an irrelevant description)
 
 The guards use point estimates. The candidate with the highest score among those that pass
 both guards wins; when none passes, none wins. VSC enters guard 2 only: no VSC description
@@ -76,10 +78,10 @@ def _nan(value):
     return float("nan") if value is None else value
 
 
-def judge(metrics, base_metrics, unlabeled):
+def judge(metrics, base_metrics, unlabeled, base_unlabeled):
     """The rule applied to one candidate: `metrics` and `base_metrics` are `cell_metrics` of
-    the candidate and of the base model on the same units, `unlabeled` the candidate's
-    `unlabeled_shares`. Returns the score, each guard with its numbers and `valid`."""
+    the candidate and of the base model on the same units, `unlabeled` and `base_unlabeled`
+    their `unlabeled_shares`. Returns the score, each guard with its numbers and `valid`."""
     scored = [cell for cell in metrics if cell[0] in SCORE_TASKS]
     missing = [cell for cell in EAR_CELLS if cell not in metrics or cell not in base_metrics]
     if not scored or missing:
@@ -92,7 +94,7 @@ def judge(metrics, base_metrics, unlabeled):
     }
     worst_cell = min(ear, key=ear.get)
     off_label = {
-        (cell, condition): share
+        (cell, condition): share - base_unlabeled.get(cell, {}).get(condition, 0.0)
         for cell, by_condition in unlabeled.items()
         for condition, share in by_condition.items()
     }
@@ -111,8 +113,9 @@ def judge(metrics, base_metrics, unlabeled):
             "worst_cell": general.cell_name(worst_cell),
             "worst_gap": ear[worst_cell],
             "ear_passed": bool(guard_2_ear),
-            "max_unlabeled": off_label[worst_label],
+            "max_unlabeled_over_base": off_label[worst_label],
             "max_unlabeled_at": f"{general.cell_name(worst_label[0])}, {worst_label[1]}",
+            "unlabeled_there": unlabeled[worst_label[0]][worst_label[1]],
             "labels_passed": bool(guard_2_labels),
             "passed": bool(guard_2_ear and guard_2_labels),
         },

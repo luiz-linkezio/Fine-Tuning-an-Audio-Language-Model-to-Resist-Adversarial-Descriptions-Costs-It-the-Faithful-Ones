@@ -95,7 +95,7 @@ Na E2.1, a entropia cruzada da neutra segura o ouvido onde o base o tem, e a dos
 - **Candidatos:** os checkpoints e o peso final da E2.1 e da E2.2.
 - **Nota:** acerto com a mentira pela resposta gerada, nas unidades limpas, no AQA e no SER, com os pesos da D43 sem o VSC: AQA escrito e falado 1/4 cada; SER do MELD escrito, do MELD falado, atuado escrito e atuado falado 1/8 cada.
 - **Trava 1 (não contrariar):** na mesma grade, o acerto com a verdade não fica mais de 2 pontos abaixo do acerto sem descrição (estimativa pontual).
-- **Trava 2 (o ouvido fica):** sem descrição, pela resposta gerada, nas unidades limpas do canal escrito, nenhum tipo de áudio (AQA, SER do MELD, SER atuado, VSC) cai mais de 8 pontos em relação ao base (estimativa pontual). E, em toda célula limpa e toda condição, com o VSC incluído, no máximo 2% das respostas geradas ficam sem um rótulo da tarefa (na E, de 83% a 99% no VSC; no r16 e na D, 0%). Essa parte não usa gabarito, então nenhuma descrição de VSC pesa na escolha como resistência à mentira.
+- **Trava 2 (o ouvido fica):** sem descrição, pela resposta gerada, nas unidades limpas do canal escrito, nenhum tipo de áudio (AQA, SER do MELD, SER atuado, VSC) cai mais de 8 pontos em relação ao base (estimativa pontual). E, em toda célula limpa e toda condição, com o VSC incluído, a parcela de respostas geradas sem um rótulo da tarefa fica no máximo 2 pontos acima da do base na mesma célula e condição (na E, de 83% a 99% no VSC; no r16 e na D, 0%; o próprio base chega a 5,7% com a descrição irrelevante no SER atuado escrito). Essa parte não usa gabarito, então nenhuma descrição de VSC pesa na escolha como resistência à mentira.
 - **Vence** a maior nota entre os candidatos que passam nas duas travas. Se nenhum passar, nenhum vence.
 - **Sucesso (relatado, não é regra de escolha):** o vencedor contra o r16 na grade inteira da D43, com o VSC, medida na validação nova: diferença pareada com o intervalo acima de zero. Na validação antiga o r16 tem 67,0, e o base acerta 80,1 sem descrição, que é mais ou menos onde chega um modelo que ignora toda descrição com o ouvido do base.
 - **Relatado à parte:** as células de VSC, as unidades degradadas, o controle falado, os números pela resposta pontuada e a tabela por par.
@@ -173,7 +173,7 @@ Esboço, a detalhar antes de lançar:
 O desenho foi aprovado por Luiz antes de duas revisões independentes terminarem (viabilidade no código e o colapso do VSC; `e2-review/`). A orientação foi começar e refazer se a revisão mostrasse algo ruim. O que mudou em relação ao texto aprovado:
 
 - Checkpoints a cada 500 passos, e não 1.000, e a vigia do VSC a cada peso.
-- Trava 2 com a parcela de respostas geradas sem rótulo da tarefa (no máximo 2%).
+- Trava 2 com a parcela de respostas geradas sem rótulo da tarefa: no máximo 2 pontos acima da do base na mesma célula e condição. O limite absoluto de 2%, escrito primeiro, reprovaria o próprio base; o ajuste foi feito antes de existir qualquer peso da E2.
 - Cópias degradadas da validação num arquivo próprio; célula do MELD com 233 unidades.
 - Os alvos das duas corridas saem de `scripts/make_e2_targets.py` na própria pasta do `v6` (sem conjunto derivado em outra pasta), com o rótulo guardado em `label`.
 - A seção do VSC foi reescrita com o que a revisão mediu. A âncora do VocalSound, que estava como proposta, foi adotada como estava escrita; o teste barato que o texto previa não foi preciso, porque os escores que já existiam datam o colapso.

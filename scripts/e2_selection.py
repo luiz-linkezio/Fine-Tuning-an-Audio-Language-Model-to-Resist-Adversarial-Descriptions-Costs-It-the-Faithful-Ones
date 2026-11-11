@@ -142,8 +142,9 @@ def report_lines(payload):
         ),
         (
             f"- Guard 2: without description, in the written cell of each kind of audio, at most "
-            f"{e2_rule.EAR_SLACK:g} points below the base; and at most {e2_rule.MAX_UNLABELED:g}% of the "
-            "generated answers without a label of the task in every cell and condition."
+            f"{e2_rule.EAR_SLACK:g} points below the base; and the share of generated answers without "
+            f"a label of the task at most {e2_rule.MAX_UNLABELED:g} points above the base's, in every "
+            "cell and condition."
         ),
         (
             f"- Watch (D49): mass outside the six VSC labels without description; a run stops above "
@@ -154,7 +155,7 @@ def report_lines(payload):
         "",
         (
             "| Candidate | Score | Truth minus none | Guard 1 | Worst ear gap | Guard 2, ear | "
-            "Most answers without a label | Guard 2, labels | Valid | VSC mass outside |"
+            "Answers without a label, most over the base | Guard 2, labels | Valid | VSC mass outside |"
         ),
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
@@ -166,7 +167,8 @@ def report_lines(payload):
             f"{passed(verdict['guard_1']['passed'])} | "
             f"{guard_2['worst_gap']:+.1f} ({guard_2['worst_cell']}) | "
             f"{passed(guard_2['ear_passed'])} | "
-            f"{number(guard_2['max_unlabeled'])}% ({guard_2['max_unlabeled_at']}) | "
+            f"{guard_2['max_unlabeled_over_base']:+.1f} points, at {number(guard_2['unlabeled_there'])}% "
+            f"({guard_2['max_unlabeled_at']}) | "
             f"{passed(guard_2['labels_passed'])} | {'yes' if verdict['valid'] else 'no'} | "
             f"{number(verdict['vsc_mass_outside'])}% |"
         )
@@ -198,6 +200,7 @@ def main(argv=None):
     base_sources = load_sources(args.base, items)
     base_cells, _ = general.cells_of(base_sources, e2_rule.SUBSET)
     base_metrics = e2_rule.cell_metrics(base_cells)
+    base_unlabeled = e2_rule.unlabeled_shares(base_sources)
     payload = {
         "rule": RULE,
         "items": [str(path) for _, path in args.base],
@@ -216,7 +219,8 @@ def main(argv=None):
         try:
             general.check_same_units({"base": base_cells, name: cells})
             metrics = e2_rule.cell_metrics(cells)
-            verdict = e2_rule.judge(metrics, base_metrics, e2_rule.unlabeled_shares(sources))
+            unlabeled = e2_rule.unlabeled_shares(sources)
+            verdict = e2_rule.judge(metrics, base_metrics, unlabeled, base_unlabeled)
         except ValueError as error:
             raise SystemExit(f"{name}: {error}") from error
         verdicts[name] = verdict
