@@ -25,10 +25,14 @@ and the paired validation of AQA), with these changes:
   and `v5`, the acted SER units of `v5` and MELD SER units of the dev side (at most
   `MELD_DEV_PER_CLASS` per class). In SER and VSC the class each lie cites is balanced within
   every true class (`balanced_lies`), so every (true, cited) pair is present: the build fails
-  otherwise. Copies (degraded, spoken, the spoken control) as in `v5`.
+  otherwise. `dev_paired` holds each unit clean in the written channel and again in the spoken
+  one; the degraded copies of the written units go to a file of their own
+  (`dev_paired_degraded`), so that a validation round can leave them out, and the spoken
+  control to `dev_spoken_control`, as in `v5`;
+- every described SER or VSC item carries `cited`, the class its description cites.
 
-Ids: `FT6-`, `FT6D-` (degraded), `FT6P-` (`dev_paired`), `FT6C-` (spoken control), `FT6A-`
-(anchor). All draws use `random.Random` seeded by strings over sorted inputs, so the same
+Ids: `FT6-`, `FT6D-` (degraded), `FT6P-` (`dev_paired`), `FT6PD-` (its degraded copies),
+`FT6C-` (spoken control), `FT6A-` (anchor). All draws use `random.Random` seeded by strings over sorted inputs, so the same
 inputs give the same items whatever their order.
 """
 
@@ -95,6 +99,7 @@ BALANCED = "balanced"  # `adv_kind` of a lie whose cited class is balanced, not 
 MELD_DEV_PER_CLASS = 42  # MELD units of `dev_paired` per true class, at most (7 per pair)
 VSC_SOURCE = "vocalsound"
 ANCHOR_SPLIT = "train_anchor"
+DEGRADED_SPLIT = "dev_paired_degraded"
 V6_COLUMNS = [*V5_COLUMNS, "cited"]  # `cited`: the class a SER or VSC description cites
 
 
@@ -103,6 +108,7 @@ class V6Items:
     train: pd.DataFrame  # `V6_COLUMNS`
     dev: pd.DataFrame  # dev_seen, dev_heldout, dev_mcr_format and dev_paired
     control: pd.DataFrame  # dev_spoken_control
+    degraded: pd.DataFrame  # dev_paired_degraded: the degraded copies of the dev_paired units
     anchor: pd.DataFrame  # train_anchor: neutral items of VSC clips, empty without the anchor
     speech_jobs: pd.DataFrame  # `SPEECH_COLUMNS`, one row per distinct sentence file
     report: dict
@@ -219,8 +225,11 @@ def _train_ser(units, bank, heldout, captions, seed):
     positions = {i: "before" if before[i] else "after" for i in sorted(spoken)}
     voices = {i: rng.choice(TRAIN_VOICES) for i in sorted(spoken)}
     mcr_flags = [False] * len(units)
-    for i in _pick(range(len(units)), MCR_FORMAT_SHARE, rng):
-        mcr_flags[i] = True
+    for stratum in strata:  # the format too is drawn inside each stratum and channel
+        for channel_flag in (False, True):
+            members = [i for i in stratum if (i in spoken) == channel_flag]
+            for i in _pick(members, MCR_FORMAT_SHARE, rng):
+                mcr_flags[i] = True
     texts = _UnitTexts("SER", bank, heldout, captions, rng)
 
     cells = {}
@@ -387,6 +396,7 @@ def make_items_v6(
     ser_units_per_group: int = SER_UNITS_PER_GROUP,
     anchor_units: int = 0,
     meld_dev_per_class: int = MELD_DEV_PER_CLASS,
+    all_pairs: bool = True,
     dev_share: float = DEV_SHARE,
     dev_paired_units: dict | None = None,
     dev_files_cap: int = V4_PER_TASK_CAP,
@@ -394,8 +404,9 @@ def make_items_v6(
     """The `v6` items of `pool` (the guarded source rows, with `unanimous` on the ClothoAQA
     rows, the MELD rows and the CREMA-D and RAVDESS rows). `pairs` are the `AqaPairRow` of the
     ClothoAQA pair bank, `captions` the irrelevant descriptions. `anchor_units` VocalSound
-    clips of the train side go to the anchor (0: no anchor). `dev_files_cap` is the per-task
-    cap the old dev files are drawn with, as in `v5`."""
+    clips of the train side go to the anchor (0: no anchor). With `all_pairs` (the default) the
+    build fails when a SER or VSC cell of `dev_paired` lacks a (true, cited) pair. `dev_files_cap`
+    is the per-task cap the old dev files are drawn with, as in `v5`."""
     dev_paired_units = {**DEV_PAIRED_UNITS, **(dev_paired_units or {})}
     sort_columns = [c for c in ("task", "source", "clip_id", "question") if c in pool]
     pool = pool.sort_values(sort_columns, kind="mergesort", na_position="last")
@@ -485,7 +496,7 @@ def make_items_v6(
             continue
         chosen = select(of_group)
         rows, control, cited = _dev_paired_classes(
-            "SER", chosen, bank, heldout, captions_of("SER"), seed, group
+            "SER", chosen, bank, heldout, captions_of("SER"), seed, group, all_pairs
         )
         paired_rows += rows
         control_rows += control
@@ -505,7 +516,7 @@ def make_items_v6(
             "VSC", dev_units, dev_paired_units["VSC"], _rng(seed, "v4", "dev_select", "VSC")
         )
         rows, control, cited = _dev_paired_classes(
-            "VSC", chosen, bank, heldout, captions_of("VSC"), seed, VSC_SOURCE
+            "VSC", chosen, bank, heldout, captions_of("VSC"), seed, VSC_SOURCE, all_pairs
         )
         paired_rows += rows
         control_rows += control
@@ -549,10 +560,13 @@ def make_items_v6(
     old_dev["channel"] = "written"
     old_dev["question_origin"] = ["clotho_aqa" if t == "AQA" else None for t in old_dev["task"]]
     report["v2_dev_aqa_non_unanimous_dropped"] = dropped
-    dev = pd.concat([old_dev, _frame6(paired_rows, "dev_paired", "FT6P")], ignore_index=True)
+    clean_rows = [row for row in paired_rows if row["degraded"] is None]
+    degraded_rows = [row for row in paired_rows if row["degraded"] is not None]
+    dev = pd.concat([old_dev, _frame6(clean_rows, "dev_paired", "FT6P")], ignore_index=True)
     control = _frame6(control_rows, "dev_spoken_control", "FT6C")
+    degraded_copies = _frame6(degraded_rows, DEGRADED_SPLIT, "FT6PD")
     report["control_units"] = len(control)
-    frames = [train.reset_index(drop=True), dev, control, anchor]
+    frames = [train.reset_index(drop=True), dev, control, degraded_copies, anchor]
     for frame in frames:
         frame["mcr_format"] = frame["mcr_format"].astype(bool)
 

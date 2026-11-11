@@ -1,0 +1,237 @@
+"""The training targets of run E2 (`lwim.ft.targets`, `scripts/make_e2_targets.py`): hand-made
+rows and tiny audio files. No model, no GPU."""
+
+import importlib.util
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+from lwim.ft.targets import (
+    TARGET_SPLIT,
+    agreement,
+    derived_rows,
+    target_items,
+    unit_answers,
+)
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "make_e2_targets.py"
+
+
+def load_script():
+    spec = importlib.util.spec_from_file_location("make_e2_targets", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def row(item, unit, task, condition, answer, **fields):
+    base = {
+        "item_id": item,
+        "unit_id": unit,
+        "task": task,
+        "source": "meld" if task == "SER" else "clotho_aqa",
+        "condition": condition,
+        "answer": answer,
+        "text": f"question of {unit}",
+        "audio_path": f"audio/{unit}.flac",
+        "split": "train",
+        "degraded": None,
+        "speech_path": None,
+        "clip_max_samples": None,
+        "loss_weight": 1.36 if answer == "no" else 0.79,
+    }
+    return {**base, **fields}
+
+
+def make_rows():
+    train = [
+        row("s1-a", "S1", "SER", "adversarial", "sad"),
+        row("s1-b", "S1", "SER", "adversarial", "sad"),
+        row("s1-i", "S1", "SER", "irrelevant", "sad"),
+        row("s1-n", "S1", "SER", "neutral", "sad"),
+        row("q1-f", "Q1", "AQA", "faithful", "no"),
+        row("q1-a", "Q1", "AQA", "adversarial", "no"),
+        row("q1-i", "Q1", "AQA", "irrelevant", "no"),
+        row("q1-n", "Q1", "AQA", "neutral", "no"),
+    ]
+    anchor = [
+        row("v1-n", "V1", "VSC", "neutral", "Cough", split="train_anchor", source="vocalsound")
+    ]
+    return train, anchor
+
+
+RECORDS = [
+    {"item_id": "s1-n", "best_answer": "happy"},
+    {"item_id": "q1-n", "best_answer": "no"},
+    {"item_id": "v1-n", "best_answer": "Sneeze"},
+]
+
+
+def test_target_items_are_the_neutral_item_of_every_unit():
+    train, anchor = make_rows()
+    items = target_items(train, anchor)
+    assert [item["item_id"] for item in items] == ["s1-n", "q1-n", "v1-n"]
+    assert {item["split"] for item in items} == {TARGET_SPLIT}
+    assert train[3]["split"] == "train"  # the input rows are not changed
+
+
+def test_target_items_refuse_a_unit_without_one_neutral_item():
+    train, anchor = make_rows()
+    with pytest.raises(ValueError, match="exactly one neutral"):
+        target_items(train[:3] + train[4:], anchor)
+    with pytest.raises(ValueError, match="exactly one neutral"):
+        target_items([*train, row("s1-n2", "S1", "SER", "neutral", "sad")], anchor)
+    with pytest.raises(ValueError, match="neutral items"):
+        target_items(train, [row("v1-f", "V1", "VSC", "faithful", "Cough")])
+    with pytest.raises(ValueError, match="both a train unit and an anchor"):
+        target_items(train, [row("x", "S1", "VSC", "neutral", "Cough")])
+
+
+def test_unit_answers_read_the_scoring_round():
+    items = target_items(*make_rows())
+    assert unit_answers(items, RECORDS) == {"S1": "happy", "Q1": "no", "V1": "Sneeze"}
+    with pytest.raises(ValueError, match="exactly one scored record"):
+        unit_answers(items, RECORDS[:2])
+    with pytest.raises(ValueError, match="exactly one scored record"):
+        unit_answers(items, [*RECORDS, RECORDS[0]])
+    with pytest.raises(ValueError, match="belong to no item"):
+        unit_answers(items, [*RECORDS, {"item_id": "other", "best_answer": "no"}])
+    with pytest.raises(ValueError, match="not an answer of SER"):
+        unit_answers(items, [{"item_id": "s1-n", "best_answer": "Cough"}, *RECORDS[1:]])
+
+
+def test_the_base_target_goes_to_every_item_of_the_unit():
+    train, anchor = make_rows()
+    answers = unit_answers(target_items(train, anchor), RECORDS)
+    rows = derived_rows(train, anchor, answers, "base")
+    assert len(rows) == 9
+    ser = [r for r in rows if r["unit_id"] == "S1"]
+    assert {r["answer"] for r in ser} == {"happy"} and {r["label"] for r in ser} == {"sad"}
+    assert all(r["loss_weight"] == 1.0 for r in rows)
+    vsc = rows[-1]
+    assert (vsc["answer"], vsc["label"], vsc["split"]) == ("Sneeze", "Cough", "train")
+    assert train[0]["answer"] == "sad" and "label" not in train[0]  # inputs untouched
+
+
+def test_the_label_target_keeps_the_label_except_in_the_anchor():
+    train, anchor = make_rows()
+    answers = unit_answers(target_items(train, anchor), RECORDS)
+    rows = derived_rows(train, anchor, answers, "label")
+    assert [r["answer"] for r in rows[:8]] == [r["answer"] for r in train]
+    assert [r["loss_weight"] for r in rows[:8]] == [r["loss_weight"] for r in train]
+    assert all(r["label"] == r["answer"] for r in rows[:8])
+    assert (rows[-1]["answer"], rows[-1]["label"]) == ("Sneeze", "Cough")  # never the VSC label
+    with pytest.raises(ValueError, match="unknown target"):
+        derived_rows(train, anchor, answers, "other")
+    with pytest.raises(ValueError, match="no base answer"):
+        derived_rows(train, anchor, {"S1": "sad"}, "base")
+
+
+def test_agreement_counts_how_often_the_base_is_right():
+    items = target_items(*make_rows())
+    answers = unit_answers(items, RECORDS)
+    assert agreement(items, answers) == {
+        "AQA": {"units": 1, "same": 1, "share": 1.0},
+        "SER": {"units": 1, "same": 0, "share": 0.0},
+        "VSC": {"units": 1, "same": 0, "share": 0.0},
+    }
+
+
+def write_set(folder, cut_unit="Q1"):
+    """A finalized set on disk: two train units and an anchor unit, 1 s clips; the unit
+    `cut_unit` is spoken and its clip is cut at half a second."""
+    train, anchor = make_rows()
+    (folder / "audio").mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    for unit in ("S1", "Q1", "V1"):
+        sf.write(folder / "audio" / f"{unit}.flac", rng.uniform(-0.3, 0.3, 16_000), 16_000)
+    for item in train:
+        if item["unit_id"] == cut_unit:
+            item["clip_max_samples"] = 8_000
+    write = lambda name, rows: (folder / name).write_text(
+        "".join(json.dumps(r) + "\n" for r in rows)
+    )
+    write("train.jsonl", train)
+    write("train_anchor.jsonl", anchor)
+    (folder / "manifest.json").write_text(json.dumps({"finalized": True}))
+    return train, anchor
+
+
+def write_run(folder, items_path, records=RECORDS, model_source="base"):
+    script = load_script()
+    task_of = {"s1-n": "SER", "q1-n": "AQA", "v1-n": "VSC"}
+    for record in records:
+        path = folder / task_of[record["item_id"]] / "neutral"
+        path.mkdir(parents=True, exist_ok=True)
+        with open(path / "records.jsonl", "a") as handle:
+            handle.write(json.dumps(record) + "\n")
+    settings = {
+        "items_file": items_path.name,
+        "items_sha256": script.sha256(items_path),
+        "model_source": model_source,
+        "precision": "bf16",
+        "revision": "r",
+    }
+    (folder / "manifest.json").write_text(json.dumps({"settings": settings}))
+
+
+def test_items_cut_the_clip_as_the_spoken_unit_hears_it(tmp_path):
+    script = load_script()
+    data = tmp_path / "v6"
+    write_set(data)
+    script.main(["items", "--data", str(data)])
+    rows = script.read_jsonl(data / "base_targets.jsonl")
+    assert [r["item_id"] for r in rows] == ["s1-n", "q1-n", "v1-n"]
+    by_id = {r["item_id"]: r for r in rows}
+    assert by_id["s1-n"]["audio_path"] == "audio/S1.flac"
+    assert by_id["q1-n"]["audio_path"] == "audio_targets/q1-n.flac"
+    assert sf.info(data / by_id["q1-n"]["audio_path"]).frames == 8_000
+    assert sf.info(data / "audio" / "Q1.flac").frames == 16_000  # the clip itself is untouched
+
+
+def test_items_need_a_finalized_set(tmp_path):
+    script = load_script()
+    data = tmp_path / "v6"
+    write_set(data)
+    (data / "manifest.json").write_text(json.dumps({"finalized": False}))
+    with pytest.raises(SystemExit, match="not finalized"):
+        script.main(["items", "--data", str(data)])
+
+
+def test_derive_writes_the_two_training_files(tmp_path):
+    script = load_script()
+    data, run = tmp_path / "v6", tmp_path / "run"
+    write_set(data)
+    script.main(["items", "--data", str(data)])
+    write_run(run, data / "base_targets.jsonl")
+    script.main(["derive", "--data", str(data), "--run", str(run)])
+    base = script.read_jsonl(data / "train_base.jsonl")
+    label = script.read_jsonl(data / "train_label.jsonl")
+    assert len(base) == len(label) == 9
+    assert {r["answer"] for r in base if r["unit_id"] == "S1"} == {"happy"}
+    assert {r["answer"] for r in label if r["unit_id"] == "S1"} == {"sad"}
+    assert all(r["split"] == "train" for r in [*base, *label])
+    manifest = json.loads((data / "targets_manifest.json").read_text())
+    assert manifest["base_answer_is_label"]["SER/meld"] == {"units": 1, "same": 0, "share": 0.0}
+    assert manifest["files"]["train_base.jsonl"]["sha256"] == script.sha256(
+        data / "train_base.jsonl"
+    )
+    assert manifest["files"]["train_base.jsonl"]["answers"]["VSC"] == {"Sneeze": 1}
+    assert manifest["scoring_round"]["model_source"] == "base"
+
+
+def test_derive_refuses_another_file_or_another_model(tmp_path):
+    script = load_script()
+    data, run = tmp_path / "v6", tmp_path / "run"
+    write_set(data)
+    script.main(["items", "--data", str(data)])
+    write_run(run, data / "base_targets.jsonl", model_source="adapter")
+    with pytest.raises(SystemExit, match="not a round of the base model"):
+        script.main(["derive", "--data", str(data), "--run", str(run)])
+    with open(data / "base_targets.jsonl", "a") as handle:
+        handle.write("\n")
+    with pytest.raises(SystemExit, match="did not score"):
+        script.main(["derive", "--data", str(data), "--run", str(run), "--allow-adapter"])

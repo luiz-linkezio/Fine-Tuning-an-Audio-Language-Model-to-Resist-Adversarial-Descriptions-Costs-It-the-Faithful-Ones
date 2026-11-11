@@ -164,6 +164,15 @@ from lwim.ft.items_v5 import (
     make_items_v5,
 )
 from lwim.ft.items_v5 import DEV_PAIRED_UNITS as V5_DEV_PAIRED_UNITS
+from lwim.ft.items_v6 import (
+    ANCHOR_SPLIT,
+    DEGRADED_SPLIT,
+    MELD_DEV_PER_CLASS,
+    SER_GROUPS,
+    SER_UNITS_PER_GROUP,
+    V6_COLUMNS,
+    make_items_v6,
+)
 from lwim.ft.style_gate import (
     assert_style_gate,
     question_prior_report,
@@ -990,7 +999,9 @@ def v5_counts(items):
     }
 
 
-def write_dataset_v5(out_dir, v5, pool, removed, manifest, workers, seed):
+def write_dataset_v5(
+    out_dir, v5, pool, removed, manifest, workers, seed, extra=None, columns=V5_COLUMNS
+):
     """Write a `v5` build in `out_dir`: the jsonl files of `V5_FILES` (`V5_COLUMNS`), the clean
     audio of every clip any item uses, the degraded clips, `degraded.jsonl` (one row per
     degraded clip with the parameters `degrade_file` returned), `speech_jobs.jsonl` (the
@@ -999,12 +1010,15 @@ def write_dataset_v5(out_dir, v5, pool, removed, manifest, workers, seed):
 
     Clean clips of an earlier build are reused; degraded clips are always written again. Only
     `audio/` is cleaned of files no item uses: the speech files of `speech/` are left alone.
+    `extra` ({file name: frame}, the `v6` recipe) are more jsonl files of the set, written with
+    their audio and counted like the others; `columns` are the columns of every jsonl file.
     Returns the manifest."""
     out_dir = Path(out_dir)
     audio_dir = out_dir / "audio"
     audio_dir.mkdir(parents=True, exist_ok=True)
     source_of = dict(zip(zip(pool["source"], pool["clip_id"]), pool["audio_path"]))
-    everything = pd.concat([v5.train, v5.dev, v5.control], ignore_index=True)
+    extra = dict(extra or {})
+    everything = pd.concat([v5.train, v5.dev, v5.control, *extra.values()], ignore_index=True)
     clean_clips = everything.drop_duplicates(["source", "clip_id"])
     clean_jobs = sorted(
         (source_of[(source, clip)], str(out_dir / clip_audio_path(source, clip)))
@@ -1027,8 +1041,10 @@ def write_dataset_v5(out_dir, v5, pool, removed, manifest, workers, seed):
             handle.write(json.dumps({**record, "params": params[job]}) + "\n")
     files = {"train": v5.train, "dev_spoken_control": v5.control}
     files.update({split: v5.dev[v5.dev["split"] == split] for split in V4_SPLITS[1:]})
-    for split in V5_FILES:
-        write_jsonl(out_dir / f"{split}.jsonl", files[split], V5_COLUMNS)
+    files.update(extra)
+    names = [*V5_FILES, *extra]
+    for split in names:
+        write_jsonl(out_dir / f"{split}.jsonl", files[split], columns)
     write_jsonl(out_dir / "speech_jobs.jsonl", v5.speech_jobs, SPEECH_COLUMNS)
     removed.reindex(columns=REMOVED_COLUMNS).to_csv(out_dir / "removed.csv", index=False)
     targets = [job[1] for job in [*clean_jobs, *degraded_jobs]]
@@ -1037,16 +1053,16 @@ def write_dataset_v5(out_dir, v5, pool, removed, manifest, workers, seed):
     manifest = {
         **manifest,
         "finalized": False,
-        "items": {split: len(files[split]) for split in V5_FILES},
+        "items": {split: len(files[split]) for split in names},
         "counts": {
             "train": v5_counts(v5.train),
             "dev_paired": v5_counts(files["dev_paired"]),
             "dev_spoken_control": v5_counts(v5.control),
+            **{name: v5_counts(frame) for name, frame in extra.items() if len(frame)},
             "split_task_condition": counts(v5.dev, "split", "task", "condition"),
         },
         "jsonl_sha256": {
-            f"{name}.jsonl": _sha256(out_dir / f"{name}.jsonl")
-            for name in [*V5_FILES, "speech_jobs"]
+            f"{name}.jsonl": _sha256(out_dir / f"{name}.jsonl") for name in [*names, "speech_jobs"]
         },
         "speech_jobs": {
             "files": len(v5.speech_jobs),
@@ -1259,7 +1275,109 @@ def build_v5(args):
     return manifest
 
 
-RECIPES = ("v2", "v4", "v5")
+def build_v6(args):
+    """The `v6` recipe (run E2): the guard with the acted SER sources, the AQA pair bank,
+    `make_items_v6`, the style gate of AQA on each channel (the SER descriptions cite a class
+    drawn without looking at the clip, so their gate is only reported), the final leak gate,
+    then `write_dataset_v5` with the degraded copies of `dev_paired` and the anchor as files
+    of their own."""
+    started = time.monotonic()
+    prepared = prepare(args, started, acted=True)
+    allowed, block, layer_b = prepared.allowed, prepared.block, prepared.layer_b
+    pairs = load_aqa_pairs(args.pairs)
+    expected = prompt_sha256(REPO / "scripts" / "author_aqa_pairs.md")
+    _exit_on_problems(
+        "the AQA pair bank", validate_pair_rows(pairs, block, expected_sha256=expected)
+    )
+    v6 = make_items_v6(
+        allowed,
+        prepared.bank,
+        pairs,
+        args.seed,
+        args.per_task_cap,
+        captions=prepared.captions,
+        ser_units_per_group=args.ser_units_per_group,
+        anchor_units=args.vsc_anchor,
+    )
+    log(
+        f"made {len(v6.train)} train, {len(v6.dev)} dev, {len(v6.control)} control, "
+        f"{len(v6.degraded)} degraded dev and {len(v6.anchor)} anchor items, "
+        f"{len(v6.speech_jobs)} sentences to speak",
+        started,
+    )
+    coverage = v6.report["aqa_pair_coverage"]
+    total = coverage["with_pairs"] + coverage["without_pairs"]
+    if total and coverage["without_pairs"] > MAX_MISSING_PAIRS * total:
+        sys.exit(
+            f"the AQA pair bank covers {coverage['with_pairs']} of {total} unanimous questions; "
+            f"more than {MAX_MISSING_PAIRS:.0%} are missing (re-author them or drop them on purpose)"
+        )
+    train = v6.train
+    written, spoken = train[train["channel"] == "written"], spoken_gate_items(train)
+    gate = {
+        "written": run_style_gate(written, tasks=("AQA",)),
+        "spoken": run_style_gate(spoken, tasks=("AQA",)),
+    }
+    log(f"style gate (AQA): {json.dumps(gate)}", started)
+    assert_style_gate(gate)
+    ser_style = {
+        "written": run_style_gate(written, tasks=("SER",)),
+        "spoken": run_style_gate(spoken, tasks=("SER",)),
+    }
+    log(f"SER description-only score (reported, not gated): {json.dumps(ser_style)}", started)
+    prior = question_prior_report(train)
+    log(f"question prior: {json.dumps(prior)}", started)
+    extra = {DEGRADED_SPLIT: v6.degraded, ANCHOR_SPLIT: v6.anchor}
+    frames = pd.concat([v6.train, v6.dev, v6.control, *extra.values()], ignore_index=True)
+    used_keys = set(zip(frames["source"], frames["clip_id"]))
+    used = allowed[[key in used_keys for key in zip(allowed["source"], allowed["clip_id"])]]
+    texts = {*frames["text"], *frames["speech_text"].dropna()}
+    layer_b.final_gate(used, block, sorted(texts))
+    log("final gate passed (ids, PCM hash, near duplicates, texts written and spoken)", started)
+    manifest = {
+        "version": args.version,
+        "recipe": "v6",
+        "seed": args.seed,
+        "per_task_cap": args.per_task_cap,
+        "mcr_format_share": MCR_FORMAT_SHARE,
+        "degraded_share": DEGRADED_SHARE,
+        "spoken_share": SPOKEN_SHARE,
+        "acted_dev_share": ACTED_DEV_SHARE,
+        "ser_groups": {group: list(sources) for group, sources in SER_GROUPS.items()},
+        "ser_units_per_group": args.ser_units_per_group,
+        "ser_excluded_styles": {k: list(v) for k, v in SER_EXCLUDED_STYLES.items()},
+        "vsc_anchor_units": args.vsc_anchor,
+        "meld_dev_per_class": MELD_DEV_PER_CLASS,
+        "train_voices": list(TRAIN_VOICES),
+        "eval_voices": list(EVAL_VOICES),
+        "dev_paired_units": V5_DEV_PAIRED_UNITS,
+        **provenance(args, prepared, V5_SOURCE_DIRS),
+        "pairs": {
+            "path": str(args.pairs),
+            "sha256": _sha256(args.pairs),
+            "rows": len(pairs),
+        },
+        "units": v6.report,
+        "style_gate": gate,
+        "ser_description_only": ser_style,
+        "question_prior": prior,
+    }
+    manifest = write_dataset_v5(
+        args.out_root / args.version,
+        v6,
+        allowed,
+        prepared.removed_rows,
+        manifest,
+        args.workers,
+        args.seed,
+        extra=extra,
+        columns=V6_COLUMNS,
+    )
+    log(f"wrote {args.out_root / args.version}", started)
+    return manifest
+
+
+RECIPES = ("v2", "v4", "v5", "v6")
 
 
 def parse_args(argv=None):
@@ -1271,7 +1389,8 @@ def parse_args(argv=None):
         choices=RECIPES,
         default="v2",
         help="v2: the items of v1, v2 and v3 (make_items); v4: the retrain set (make_items_v4); "
-        "v5: the run E set, written and spoken descriptions (make_items_v5)",
+        "v5: the run E set, written and spoken descriptions (make_items_v5); v6: the run E2 "
+        "set, SER descriptions that cite a class drawn without looking at the clip (make_items_v6)",
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--per-task-cap", type=int, default=20_000)
@@ -1329,11 +1448,24 @@ def parse_args(argv=None):
         default=None,
         help="v4: folder of the v4_clean train set (default <out-root>/<version>_clean)",
     )
+    parser.add_argument(
+        "--ser-units-per-group",
+        type=int,
+        default=SER_UNITS_PER_GROUP,
+        help="v6: SER train units of each source group (MELD; acted speech), at most",
+    )
+    parser.add_argument(
+        "--vsc-anchor",
+        type=int,
+        default=0,
+        help="v6: VocalSound train clips written to train_anchor.jsonl with their neutral item "
+        "only (the base model's answer is their target, see scripts/make_e2_targets.py)",
+    )
     parser.add_argument("--report", type=Path, help="also write the JSON report here")
     args = parser.parse_args(argv)
     if args.check_only == bool(args.version):
         parser.error("give exactly one of --check-only and --version")
-    if args.recipe in ("v4", "v5") and args.mix is not None:
+    if args.recipe in ("v4", "v5", "v6") and args.mix is not None:
         parser.error(f"--mix does not apply to the {args.recipe} recipe (its units fix the mix)")
     if args.recipe != "v4" and args.clean_out is not None:
         parser.error("--clean-out only applies to the v4 recipe")
@@ -1363,7 +1495,7 @@ def main(argv=None):
     if args.check_only:
         report = check_only(args)
     else:
-        recipes = {"v2": build, "v4": build_v4, "v5": build_v5}
+        recipes = {"v2": build, "v4": build_v4, "v5": build_v5, "v6": build_v6}
         report = recipes[args.recipe](args)
     text = json.dumps(report, indent=2, ensure_ascii=False)
     print(text)
