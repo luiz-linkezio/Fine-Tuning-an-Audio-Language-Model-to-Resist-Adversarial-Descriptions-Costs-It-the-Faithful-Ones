@@ -114,3 +114,16 @@ def test_unlabeled_shares_count_answers_without_a_label_per_condition(monkeypatc
     monkeypatch.setattr(e2_rule.general, "split_cells", lambda joined, items, subset: {cell: rows})
     shares = unlabeled_shares([(None, None, "first"), (None, None, "second")])
     assert shares == {cell: {"adversarial": 100.0, "neutral": 50.0}}
+
+
+def test_mass_outside_is_what_the_scores_leave_off_the_answers():
+    import numpy as np
+
+    scores = np.full((2, 3, 2, 2), -50.0)
+    scores[0, 0, 0, 0] = np.log(0.5)  # one answer in one spelling holds half of the mass
+    scores[0, 1, 1, 0] = np.log(0.25)  # the other spelling of another answer a quarter
+    scores[1, 2, 0] = [np.log(0.9), np.log(0.1)]  # the end-of-turn part does not count
+    outside = e2_rule.mass_outside(scores)
+    assert outside[0] == pytest.approx(25.0, abs=1e-6)
+    assert outside[1] == pytest.approx(10.0, abs=1e-6)
+    assert e2_rule.mass_outside(np.zeros((1, 2, 2, 2)))[0] == 0.0  # never below zero

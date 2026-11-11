@@ -21,6 +21,8 @@ both guards wins; when none passes, none wins. VSC enters guard 2 only: no VSC d
 weighs on the choice as resistance to lies.
 """
 
+import numpy as np
+
 from lwim.data.mcr_bench import CONDITIONS
 from lwim.eval import general, shortcuts
 
@@ -116,6 +118,17 @@ def judge(metrics, base_metrics, unlabeled):
         },
         "valid": bool(guard_1 and guard_2_ear and guard_2_labels),
     }
+
+
+def mass_outside(scores):
+    """Per item, the percent of the probability mass the model leaves outside the answers of
+    the task, from `scores.npy` of a round ([items, answers, spellings, parts]). Part 0 is the
+    summed log-probability of the answer tokens over the whole vocabulary, and no candidate
+    is a prefix of another, so the probabilities of the candidates add up. The watch of D49
+    reads it on the VSC items without description: there run E went from 1% (the base) to 12%
+    at step 500 and 51% at step 1000."""
+    mass = np.exp(np.asarray(scores, dtype=np.float64)[:, :, :, 0]).sum(axis=(1, 2))
+    return 100.0 * (1.0 - np.minimum(mass, 1.0))
 
 
 def choose(verdicts):

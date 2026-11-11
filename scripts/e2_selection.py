@@ -113,10 +113,8 @@ def vsc_watch(runs, items):
             raise SystemExit(
                 f"{folder}: scores {scores.shape} do not match its {len(records)} records"
             )
-        for record in records:
-            if record["item_id"] in wanted:
-                mass = float(np.exp(scores[record["row"], :, :, 0].astype(np.float64)).sum())
-                outside.append(100.0 * (1.0 - min(mass, 1.0)))
+        per_item = e2_rule.mass_outside(scores)
+        outside += [per_item[r["row"]] for r in records if r["item_id"] in wanted]
     return float(np.mean(outside)) if outside else None
 
 
