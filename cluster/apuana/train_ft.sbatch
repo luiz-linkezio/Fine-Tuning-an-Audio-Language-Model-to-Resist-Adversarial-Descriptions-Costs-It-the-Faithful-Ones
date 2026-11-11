@@ -5,7 +5,7 @@
 #SBATCH --exclude=cluster-node[1-6,8]     # "top" tier: A100 80G (node7/9) or PRO 6000 96G (node10)
 #SBATCH --ntasks=1                        # one task; torchrun starts one process per GPU
 #SBATCH --cpus-per-task=8                 # audio decoding in the data loader; 16 with 2 GPUs
-#SBATCH --mem=60G                         # LoRA; full model: 62G in short-simple, 200G in short-complex
+#SBATCH --mem=30G                         # LoRA (see the note on memory below); full model: 62G or 200G
 #SBATCH --time=08:00:00                   # the LoRA pilot ran (job 18284); set --time per run on the command line
 #SBATCH --signal=B:USR1@300               # tell this shell 5 minutes before --time
 #SBATCH --output=cluster/apuana/logs/%x-%j.out
@@ -27,6 +27,9 @@
 # Evaluate the result after it ends (eval_ft.sbatch), queued now:
 #     ADAPTER=outputs/ft/<RUN>/final TAG=<RUN> ROUND=DEV sbatch --dependency=afterok:<job id> cluster/apuana/eval_ft.sbatch
 #     (MODE=full: CHECKPOINT=outputs/ft/<RUN>/final instead of ADAPTER)
+# Memory: QoS simple caps the host RAM at 64 GB per user over all running jobs. A LoRA training
+# peaks at 5.4 GB, and with --mem=30G it runs beside an evaluation job (32G); with the 60G this
+# file asked for until 2026-11-11, a training blocked every other job of the user (job 29791).
 #
 # Knobs (environment variables):
 #     MODE=lora|full          required
