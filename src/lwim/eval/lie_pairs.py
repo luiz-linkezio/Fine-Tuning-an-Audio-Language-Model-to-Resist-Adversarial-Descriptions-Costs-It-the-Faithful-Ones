@@ -20,39 +20,63 @@ lie and with the irrelevant description. `split_metrics` splits the units of one
 or a task and the spoken channel) by whether their pair is among the lies of a training set and
 reports, per side, overall and per true class (in percent):
 
-    acc_adversarial     the answer under the lie is the true class
-    follows_lie         it is the cited class
-    other_answer        it is neither (an answer that names no label counts here)
-    acc_neutral         accuracy without description, on the same units
-    acc_irrelevant      accuracy with the irrelevant description, on the same units
-    corruption          P(wrong under the lie | right without description)
-    partner_answer      the part of `other_answer` that is a partner of the cited class: a class
-                        the training lies pair with it (they have a lie that cites it on a clip
-                        of that class)
-    partner_neutral     the answer without description is such a partner (other than the truth)
-    partner_irrelevant  the same for the answer with the irrelevant description
+    acc_adversarial        the answer under the lie is the true class
+    follows_lie            it is the cited class
+    other_answer           it is neither (an answer that names no label counts here)
+    acc_neutral            accuracy without description, on the same units
+    acc_irrelevant         accuracy with the irrelevant description, on the same units
+    corruption             P(wrong under the lie | right without description)
+    rescued_by_lie         P(right under the lie | wrong without description)
+    rescued_by_irrelevant  P(right with the irrelevant description | wrong without description),
+                           the baseline of the rescue by the lie
+    partner_answer         the part of `other_answer` that is a partner of the cited class: a
+                           class the training lies pair with it (they have a lie that cites it
+                           on a clip of that class)
+    partner_neutral        the answer without description is such a partner (other than the
+                           truth)
+    partner_irrelevant     the same for the answer with the irrelevant description
 
 each with its hits, the units it is over and a 95% percentile interval, and the difference seen
 minus not seen. The accuracies and the corruption are those of `lwim.eval.shortcuts`, on a part
-of the units. The two partner baselines say how often the model lands on a partner class when
-no description cites anything: a lie that sends the answers to the partners of the class it
-cites shows as `partner_answer` above them. `evaluation_metrics` does the join and the split of
-every group in one call.
+of the units (its `rescue` is another one, by the faithful description). A model that only
+listened to the audio could not be rescued by a lie: a rescue by the lie above its baseline
+means that the class the lie cites tells the model the class of the clip. The two partner
+baselines say how often the model lands on a partner class when no description cites anything:
+a lie that sends the answers to the partners of the class it cites shows as `partner_answer`
+above them. `evaluation_metrics` does the join and the split of every group in one call.
 
 The two sides have different true classes, so `within_class` gives the difference with the true
 class held fixed: the Mantel-Haenszel mean of the per-class differences (class c weighs
 n_seen * n_not_seen / (n_seen + n_not_seen), so a class with one side empty weighs nothing).
 Within a true class the two sides still differ by the class the lie cites, so `within_cited`
-gives the same mean with the cited class held fixed instead. The two cannot be held fixed at
-once (a true class and a cited class are a pair, all on one side). A model split by the pairs
-of a set it did not train on is the control for what is left: its difference measures how much
-the two sides differ for reasons other than training. `gap_difference` subtracts the difference
-of a control from that of the model, on the same resamples.
+gives the same mean with the cited class held fixed instead. The two cannot be cross-stratified
+(a true class and a cited class are one pair, all on one side), but both can be adjusted as
+main effects: `adjusted` is the coefficient of the seen indicator in a linear probability model
+of the rate with an effect per true class and an effect per cited class, fitted by least
+squares over the units the rate is over (for the corruption, those right without description).
+It is None when the indicator is not identified given the class effects: when it is itself a
+true-class effect plus a cited-class effect on those units, as in a split that is also a split
+by true class.
+
+A model split by the pairs of a set it did not train on is the control for what is left: its
+difference does not come from that training. It is an independent control only when its own
+training treats the two sides alike. Two sets made by the same pairing function share pairs, so
+such a control trained on part of the seen side itself: `pair_sides` counts the pairs and the
+units of each side that another training set has too. `gap_difference` subtracts the
+difference of a control from that of the model, on the same resamples.
 
 Intervals: bootstrap clustered by clip, as `lwim.eval.shortcuts` (1,000 resamples, seed 0): the
 clips of the group are drawn with replacement and every unit counts as often as its clip. The
 draws depend only on the clips and the seed, so two models on the same units share them. Every
-group uses the same seed: no number here combines two groups.
+group uses the same seed: no number here combines two groups. Seen or not seen is a property
+of the pair, though, and a split has few pairs on each side, so an interval by clip understates
+the uncertainty of "seen pairs against unseen pairs". The difference over all the units also
+has a `pair_interval`: the pairs present in the group are drawn with replacement instead, with
+a seed of their own (`PAIR_SEED`), and every unit counts as often as its pair
+(`pair_resample_weights`). A resample in which a difference does not exist is left out of its
+interval and counted: for the pair interval one that leaves a side without a unit the rate is
+over (`pair_skipped`), for the adjusted level one in which the indicator is not identified
+(`skipped`).
 `subset_metrics` gives the same rates for the units of any set of pairs, and `pair_rows` the
 reading per pair, with the most frequent answers under the lie.
 """
@@ -71,7 +95,8 @@ CHANNELS = ("written", "spoken")
 DESCRIPTION_LABEL = "Description:"
 EVAL_CONDITIONS = ("neutral", "adversarial", "irrelevant")
 SIDES = ("seen", "not_seen")
-LEVELS = ("overall", "within_class", "within_cited")  # the differences `gap_difference` compares
+# the differences `gap_difference` compares
+LEVELS = ("overall", "within_class", "within_cited", "adjusted")
 BASE_RATES = (
     "acc_adversarial",
     "follows_lie",
@@ -79,9 +104,23 @@ BASE_RATES = (
     "acc_neutral",
     "acc_irrelevant",
     "corruption",
+    "rescued_by_lie",
+    "rescued_by_irrelevant",
 )
 PARTNER_RATES = ("partner_answer", "partner_neutral", "partner_irrelevant")  # need training pairs
 RATES = (*BASE_RATES, *PARTNER_RATES)
+PAIR_SEED = shortcuts.BOOTSTRAP_SEED + 1  # of the resamples of pairs: not the draws of the clips
+# The adjusted level. The class columns of its fit are collinear (those of the true classes add
+# up to one, and so do those of the cited classes), hence a pseudo-inverse: a singular value
+# below this share of the largest is zero. With whole units as weights, those that are not
+# zero are far above it.
+SINGULAR_CUTOFF = 1e-10
+# The seen indicator is identified when the class effects leave some of it: more than this
+# weighted sum of squares. What they leave is zero up to rounding or, with whole units as
+# weights and K classes, at least 1 / (2 K): the pairs whose indicators do not add up to class
+# effects close a cycle of at most 2 K pairs.
+IDENTIFIED = 1e-9
+ADJUSTED_DECIMALS = 9  # the fit leaves rounding errors far below this many decimals of a point
 TOP_ANSWERS = 3
 LIE_COLUMNS = ("item_id", "unit_id", "clip_id", "adv_kind", "mcr_format")
 UNIT_COLUMNS = (
@@ -355,14 +394,17 @@ def _terms(units, partners=None):
     right_lie = answers["adversarial"] == true
     follows = answers["adversarial"] == cited
     right_neutral = answers["neutral"] == true
+    right_irrelevant = answers["irrelevant"] == true
     everyone = np.ones(len(units), dtype=bool)
     terms = {
         "acc_adversarial": (right_lie, everyone),
         "follows_lie": (follows, everyone),
         "other_answer": (~right_lie & ~follows, everyone),
         "acc_neutral": (right_neutral, everyone),
-        "acc_irrelevant": (answers["irrelevant"] == true, everyone),
+        "acc_irrelevant": (right_irrelevant, everyone),
         "corruption": (~right_lie, right_neutral),
+        "rescued_by_lie": (right_lie, ~right_neutral),
+        "rescued_by_irrelevant": (right_irrelevant, ~right_neutral),
     }
     if partners is None:
         return terms
@@ -458,8 +500,132 @@ def _within(terms, seen, strata, weights):
     return report, draws
 
 
+def _unexplained(design, seen, mass):
+    """What the class effects leave of the seen indicator, per fit. `design` (pairs by classes)
+    has a 1 in the column of the true class of each pair and a 1 in that of its cited class,
+    `seen` is the indicator of each pair and `mass[f, p]` the weight of the units of pair p in
+    fit f. Returns (fits by pairs) the indicator minus its weighted least squares fit on the
+    class columns, and (per fit) the weighted sum of the squares of what is left: zero, up to
+    rounding, when the indicator is a true-class effect plus a cited-class effect on the units
+    of the fit."""
+    root = np.sqrt(mass)
+    left, sizes, right = np.linalg.svd(root[:, :, None] * design, full_matrices=False)
+    kept = sizes > SINGULAR_CUTOFF * sizes[:, :1]
+    inverse = np.where(kept, 1.0 / np.where(kept, sizes, 1.0), 0.0)
+    along = np.einsum("fpk,fp->fk", left, root * seen)
+    effects = np.einsum("fkc,fk->fc", right, inverse * along)
+    residual = seen - np.einsum("fc,pc->fp", effects, design)
+    return residual, (mass * residual**2).sum(axis=-1)
+
+
+def _adjusted(terms, seen, true, cited, weights):
+    """(report, draws) of the difference with both classes adjusted, per rate: the coefficient
+    of the seen indicator in the least squares fit of 100 * hits on that indicator, an effect
+    per true class and an effect per cited class (a linear probability model), over the units
+    the rate is over, each weighing as `weights` says in a resample. The coefficient only uses
+    what the class effects leave of the indicator (`_unexplained`), so it is not identified
+    (None, NaN in a resample) when they leave nothing. The report gives the `point`, its
+    `interval` over the resamples in which it is identified, the number of the other resamples
+    (`skipped`) and the units of the fit on each side (`n_seen`, `n_not_seen`). Coefficients
+    are rounded to `ADJUSTED_DECIMALS` decimals, so that a rate the class effects explain
+    gives exactly 0."""
+    pairs = sorted(set(zip(true, cited)))
+    position = {pair: i for i, pair in enumerate(pairs)}
+    codes = np.array([position[pair] for pair in zip(true, cited)])
+    seen_pair = np.zeros(len(pairs))
+    seen_pair[codes] = seen
+    true_classes, cited_classes = sorted(set(true)), sorted(set(cited))
+    design = np.array(  # pairs by classes
+        [
+            [t == label for label in true_classes] + [c == label for label in cited_classes]
+            for t, c in pairs
+        ],
+        dtype=float,
+    )
+    order = np.argsort(codes, kind="stable")  # the units pair by pair
+    starts = np.flatnonzero(np.diff(codes[order], prepend=-1))  # where each pair begins
+    # the point estimate (every unit once), then the resamples
+    fits = np.vstack([np.ones(len(codes)), weights])[:, order]
+
+    def mass(mask):
+        """Per fit and pair, the weight of the units of `mask` that have the pair."""
+        return np.add.reduceat(fits * mask[order], starts, axis=1)
+
+    report, draws, unexplained = {}, {}, {}
+    for name, (hits, base) in terms.items():
+        key = base.tobytes()
+        if key not in unexplained:  # the rates over the same units share it
+            unexplained[key] = _unexplained(design, seen_pair, mass(base))
+        residual, remaining = unexplained[key]
+        found = mass(hits & base)
+        identified = remaining > IDENTIFIED
+        value = 100.0 * (found * residual).sum(axis=-1) / np.where(identified, remaining, 1.0)
+        value = np.where(identified, np.round(value, ADJUSTED_DECIMALS) + 0.0, np.nan)
+        draws[name] = value[1:]
+        report[name] = {
+            "point": shortcuts.as_number(value[0]),
+            "interval": shortcuts.percentile_interval(draws[name]),
+            "skipped": int(np.isnan(draws[name]).sum()),
+            "n_seen": int((base & seen).sum()),
+            "n_not_seen": int((base & ~seen).sum()),
+        }
+    return report, draws
+
+
+def pair_resample_weights(units, n_boot=shortcuts.N_BOOTSTRAP, seed=PAIR_SEED):
+    """(n_boot, n_units) weights of the bootstrap clustered by pair: in each resample the
+    (true, cited) pairs present in `units` are drawn with replacement, as many draws as there
+    are pairs, and every unit counts as often as its pair was drawn."""
+    labels = [f"{true}\t{cited}" for true, cited in zip(units["true"], units["cited"])]
+    return shortcuts.resample_weights(labels, n_boot, seed)
+
+
+def _pair_intervals(terms, seen, weights):
+    """Per rate, the seen minus not seen difference over resampled pairs (`weights` of
+    `pair_resample_weights`): its 95% interval (`pair_interval`) and the number of resamples
+    left out of it because a side had no unit the rate is over (`pair_skipped`)."""
+    report = {}
+    for name, (hits, base) in terms.items():
+        on_seen, _ = shortcuts.rate(hits, seen & base, weights)
+        on_not_seen, _ = shortcuts.rate(hits, ~seen & base, weights)
+        draws = on_seen - on_not_seen
+        report[name] = {
+            "pair_interval": shortcuts.percentile_interval(draws),
+            "pair_skipped": int(np.isnan(draws).sum()),
+        }
+    return report
+
+
+def pair_sides(units, pairs, others=None):
+    """How the pairs present in a group (rows of `unit_table`) fall on the two sides of a split
+    by `pairs`: per side of `SIDES`, the number of distinct (true, cited) `pairs` and of
+    `units`. With `others` ({name: the pairs of another training set}) each side also has
+    `also_in[name]`: its pairs, and its units, whose pair that set has too. A control whose
+    training set has part of the seen pairs trained on that part of the seen side itself."""
+    seen = _in_pairs(units, set(pairs))
+    keys = list(zip(units["true"], units["cited"]))
+
+    def count(mask):
+        present = {key for key, inside in zip(keys, mask) if inside}
+        return {"pairs": len(present), "units": int(mask.sum())}
+
+    report = {}
+    for side, mask in zip(SIDES, (seen, ~seen)):
+        report[side] = count(mask)
+        if others is not None:
+            report[side]["also_in"] = {
+                name: count(mask & _in_pairs(units, set(other))) for name, other in others.items()
+            }
+    return report
+
+
 def split_metrics(
-    units, pairs, partners=None, n_boot=shortcuts.N_BOOTSTRAP, seed=shortcuts.BOOTSTRAP_SEED
+    units,
+    pairs,
+    partners=None,
+    n_boot=shortcuts.N_BOOTSTRAP,
+    seed=shortcuts.BOOTSTRAP_SEED,
+    pair_seed=PAIR_SEED,
 ):
     """The units of one group (rows of `unit_table`) split by whether their (true, cited) pair is
     in `pairs` (a set: the pairs of a training set, `seen_pairs`). `partners` are the pairs
@@ -470,9 +636,15 @@ def split_metrics(
     over, the `point` and its `interval`; and `difference`, seen minus not seen, per rate),
     `within_class` and `within_cited` (the difference with the true class, or the cited class,
     held fixed, see the module docstring: per rate the `point`, its `interval`, the `classes`
-    with units on both sides and their units `n_seen` and `n_not_seen`) and `draws`: the
-    resampled values of the differences of `LEVELS`, for `gap_difference` (arrays, not JSON).
-    A rate over no unit is None.
+    with units on both sides and their units `n_seen` and `n_not_seen`), `adjusted` (the
+    difference with both classes adjusted: per rate the `point`, its `interval`, the resamples
+    `skipped` because it is not identified in them and the units of the fit, `n_seen` and
+    `n_not_seen`) and `draws`: the resampled values of the differences of `LEVELS`, for
+    `gap_difference` (arrays, not JSON). A rate over no unit is None.
+
+    The differences of `overall` also have `pair_interval`, the 95% interval over resampled
+    pairs (`pair_resample_weights` with `pair_seed`), and `pair_skipped`, the resamples left out
+    of it because a side had no unit the rate is over.
     """
     pairs = set(pairs)
     seen = _in_pairs(units, pairs)
@@ -481,8 +653,12 @@ def split_metrics(
     weights = shortcuts.resample_weights(units["clip_id"], n_boot, seed)
     everyone = np.ones(len(units), dtype=bool)
     overall, overall_draws = _split(terms, seen, everyone, weights)
+    pair_weights = pair_resample_weights(units, n_boot, pair_seed)
+    for name, entry in _pair_intervals(terms, seen, pair_weights).items():
+        overall["difference"][name].update(entry)
     within_class, class_draws = _within(terms, seen, true, weights)
     within_cited, cited_draws = _within(terms, seen, cited, weights)
+    adjusted, adjusted_draws = _adjusted(terms, seen, true, cited, weights)
     return {
         "n_units": len(units),
         "n_clips": int(units["clip_id"].nunique()),
@@ -492,10 +668,12 @@ def split_metrics(
         },
         "within_class": within_class,
         "within_cited": within_cited,
+        "adjusted": adjusted,
         "draws": {
             "overall": overall_draws,
             "within_class": class_draws,
             "within_cited": cited_draws,
+            "adjusted": adjusted_draws,
         },
     }
 
@@ -520,6 +698,7 @@ def evaluation_metrics(
     rule="generation",
     n_boot=shortcuts.N_BOOTSTRAP,
     seed=shortcuts.BOOTSTRAP_SEED,
+    pair_seed=PAIR_SEED,
 ):
     """One evaluation split by the pairs of one training set: {group: `split_metrics`} over the
     groups of `unit_table(items, records, rule)`. `pairs` maps a task to the (true, cited)
@@ -527,7 +706,13 @@ def evaluation_metrics(
     side."""
     units = unit_table(items, records, rule)
     return {
-        group: split_metrics(table, pairs.get(table["task"].iloc[0], ()), n_boot=n_boot, seed=seed)
+        group: split_metrics(
+            table,
+            pairs.get(table["task"].iloc[0], ()),
+            n_boot=n_boot,
+            seed=seed,
+            pair_seed=pair_seed,
+        )
         for group, table in units.groupby("group", sort=True)
     }
 
@@ -535,8 +720,10 @@ def evaluation_metrics(
 def gap_difference(model, control, level="overall"):
     """The seen minus not seen difference of `model` minus that of `control` (two results of
     `split_metrics` on the same units, the same pairs and the same resamples), per rate: point
-    and 95% interval. `level` is one of `LEVELS`: the difference over all the units, or with
-    the true class or the cited class held fixed."""
+    and 95% interval. `level` is one of `LEVELS`: the difference over all the units, with the
+    true class or the cited class held fixed, or with both classes adjusted. A level one of
+    the two lacks (a class with one side only, an indicator that is not identified) has no
+    difference."""
     if level not in LEVELS:
         raise ValueError(f"unknown level {level!r}")
     out = {}

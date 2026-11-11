@@ -13,22 +13,30 @@ about equally. This script (metrics in `lwim.eval.lie_pairs`) writes `<out>/repo
 - for every evaluation (`--eval NAME ITEMS MODEL=RUN ...`, ITEMS being a `dev_paired.jsonl` or
   `mcr`) and every group (a task, or a task in the spoken channel): each model's answers under
   the lie split by whether the unit's pair is among the lies of each training set, overall,
-  per true class and with the true class or the cited class held fixed, with 95% intervals
-  (bootstrap clustered by clip). The model trained on the set is "own"; the others are
-  controls, and the report gives the own difference minus each control's;
+  per true class, with the true class or the cited class held fixed and with both classes
+  adjusted, with 95% intervals (bootstrap clustered by clip and, for the difference over all
+  the units, also clustered by pair: seen or not seen is a property of the pair). The model
+  trained on the set is "own"; the others are controls, and the report gives the own
+  difference minus each control's and the pairs of each side a control trained on itself;
 - the same split by the lies of the same form (channel and prompt format) as the evaluation,
   with the share of answers that go to a class the training lies pair with the cited class;
+- per split, the units the lie rescues (right under the lie among those wrong without
+  description) beside those the irrelevant description rescues;
 - the cells of the cross-tabulation of the training sets, and the per-pair table;
 - both answer rules: `generation` (the label the generated answer names) first, `score` beside.
+
+The console gets one line per model on its own pairs, with the largest difference among the
+controls beside it.
 
 Without `--train`, `--table` or `--eval` the default plan is used (runs D, E, r16 and base on
 MCR-Bench, on the MELD validation and on the acted validation); `--only` keeps some of its
 evaluations. A training file must be the one the model's runs were trained on: when
 `<ft-root>/<training run>/train_args.json` exists, its `train_jsonl_sha256` must match.
 `--exclude-ser-suspect` leaves out of MCR-Bench the SER items whose label differs from MELD
-test (D24, `lwim.data.meld_check`); give it another `--out`.
+test (D24, `lwim.data.meld_check`). That is another population, so without `--out` it writes
+to `outputs/lie_pairs/no_ser_suspect`, never over the main report.
 
-Usage:
+Usage (the `--out` of the second command is the default of `--exclude-ser-suspect`):
     uv run python scripts/lie_pair_report.py
     uv run python scripts/lie_pair_report.py --exclude-ser-suspect --only mcr --table mcr \\
         --out outputs/lie_pairs/no_ser_suspect
@@ -54,6 +62,13 @@ MCR = "mcr"  # the ITEMS of an evaluation, or a --table, on MCR-Bench
 RULES = ("generation", "score")  # the first is the main one
 SCOPES = ("any", "form")
 STRATA = {"within_class": "true", "within_cited": "cited"}  # what each stratified level fixes
+LEVEL_TITLES = {  # the columns of the levels beside the difference over all the units
+    "within_class": "same true class",
+    "within_cited": "same cited class",
+    "adjusted": "both classes adjusted",
+}
+DEFAULT_OUT = "outputs/lie_pairs"
+SUSPECT_FOLDER = "no_ser_suspect"  # under the default folder, for --exclude-ser-suspect
 CLASS_ORDER = {
     # SER by frequency in the MELD train split, so the tables of the MELD sets show the layout
     # by class size
@@ -110,6 +125,11 @@ RATE_TITLES = {
     "corruption": "corruption",
 }
 HEADLINE_RATES = tuple(RATE_TITLES)
+RESCUE_NOTE = (
+    "Rescued by a description: right under the lie, and right with the irrelevant description, "
+    "among the units wrong without description (hits over those units). A model that only "
+    "listened to the audio would not be rescued by a lie."
+)
 
 
 def parse_args(argv=None):
@@ -137,14 +157,34 @@ def parse_args(argv=None):
     parser.add_argument(
         "--exclude-ser-suspect",
         action="store_true",
-        help="leave out of MCR-Bench the SER items whose label differs from MELD test (D24)",
+        help=(
+            "leave out of MCR-Bench the SER items whose label differs from MELD test (D24); "
+            f"without --out the report goes to {DEFAULT_OUT}/{SUSPECT_FOLDER}"
+        ),
     )
     parser.add_argument("--mcr-root", default=None, help="MCR-Bench folder (default: as lwim)")
     parser.add_argument("--meld-csv-dir", default=None, help="MELD CSVs (default: as lwim)")
     parser.add_argument("--ft-root", default="outputs/ft", help="training run folders")
     parser.add_argument("--bootstrap", type=int, default=shortcuts.N_BOOTSTRAP, help="resamples")
-    parser.add_argument("--out", default="outputs/lie_pairs")
+    parser.add_argument(
+        "--out",
+        default=None,
+        help=(
+            f"folder of the report (default: {DEFAULT_OUT}, or {DEFAULT_OUT}/{SUSPECT_FOLDER} "
+            "with --exclude-ser-suspect)"
+        ),
+    )
     return parser.parse_args(argv)
+
+
+def out_dir(args):
+    """The folder of the report: `--out` when it is given. The default is `DEFAULT_OUT`, or its
+    `SUSPECT_FOLDER` with `--exclude-ser-suspect`: the report of another population never goes
+    over the main one."""
+    if args.out is not None:
+        return Path(args.out)
+    default = Path(DEFAULT_OUT)
+    return default / SUSPECT_FOLDER if args.exclude_ser_suspect else default
 
 
 def named(spec, what):
@@ -387,19 +427,47 @@ def pairs_of_form(train, task, channel, mcr_format):
     return train["form"].get((task, channel, mcr_format), {})
 
 
-def split_by_set(units_by_model, train, task, channel, mcr_format, n_boot):
+def shared_pairs(train_sets):
+    """The pairs two training sets both have lies of: one entry per task and couple of sets
+    with lies of the task, with the number of pairs of each set and the number they share. A
+    model whose set shares pairs with another set trained on part of the seen side of a split
+    by that set: it is not an independent control there."""
+    entries = []
+    for task in CLASS_ORDER:
+        pairs = {
+            name: lie_pairs.seen_pairs(train["any"][task])
+            for name, train in train_sets.items()
+            if task in train["any"]
+        }
+        for first, second in itertools.combinations(pairs, 2):
+            entries.append(
+                {
+                    "task": task,
+                    "sets": [first, second],
+                    "pairs": [len(pairs[first]), len(pairs[second])],
+                    "shared": len(pairs[first] & pairs[second]),
+                }
+            )
+    return entries
+
+
+def split_by_set(units_by_model, train, others, task, channel, mcr_format, n_boot):
     """One group split by the pairs of one training set, for every model: the split by any lie
     of the set (`any`) and by its lies of the group's form (`form`), the own model's difference
-    minus each control's, and the three exposures (same form, another form only, never)."""
+    minus each control's, the pairs and the units of each side with those the training set of
+    each control has too (`sides`; `others` maps a control to the pairs of its own set, by any
+    lie), and the three exposures (same form, another form only, never)."""
     sets = {
         "any": lie_pairs.seen_pairs(train["any"].get(task, {})),
         "form": lie_pairs.seen_pairs(pairs_of_form(train, task, channel, mcr_format)),
     }
+    reference = next(iter(units_by_model.values()))
     report = {"pairs": {scope: len(pairs) for scope, pairs in sets.items()}}
-    report["splits"], report["gaps"] = {}, {}
+    report["splits"], report["gaps"], report["sides"] = {}, {}, {}
     for scope, pairs in sets.items():
         if not pairs:
             continue
+        report["sides"][scope] = lie_pairs.pair_sides(reference, pairs, others)
         splits = {
             model: lie_pairs.split_metrics(units, pairs, n_boot=n_boot)
             for model, units in units_by_model.items()
@@ -518,11 +586,18 @@ def group_report(units, train_sets, n_boot):
         "rules": {},
     }
     for rule in RULES:
-        by_set = {
-            name: split_by_set(units[rule], train, task, channel, mcr_format, n_boot)
-            for name, train in train_sets.items()
-            if task in train["any"]
-        }
+        by_set = {}
+        for name, train in train_sets.items():
+            if task not in train["any"]:
+                continue
+            others = {  # the controls with a training set of their own
+                model: lie_pairs.seen_pairs(train_sets[model]["any"][task])
+                for model in units[rule]
+                if model != name and model in train_sets and task in train_sets[model]["any"]
+            }
+            by_set[name] = split_by_set(
+                units[rule], train, others, task, channel, mcr_format, n_boot
+            )
         report["rules"][rule] = {
             "by_set": by_set,
             "cells": cells_of(units[rule], train_sets, by_set, task, n_boot),
@@ -548,6 +623,7 @@ def build_payload(args):
     payload = {
         "bootstrap": args.bootstrap,
         "seed": shortcuts.BOOTSTRAP_SEED,
+        "pair_seed": lie_pairs.PAIR_SEED,
         "rules": list(RULES),
         "class_order": {task: list(labels) for task, labels in CLASS_ORDER.items()},
         "excluded_ser_suspect": excluded,
@@ -556,6 +632,7 @@ def build_payload(args):
             name: {key: train[key] for key in ("path", "sha256", "n_lies", "tables")}
             for name, train in train_sets.items()
         },
+        "shared_pairs": shared_pairs(train_sets),
         "files": [file_tables(spec, args) for spec in tables],
         "evaluations": [],
     }
@@ -604,6 +681,28 @@ def counted(entry, interval=True):
     text = f"{number(entry['point'])} ({entry['k']}/{entry['n']})"
     low, high = entry["interval"]
     return text if not interval or low is None else f"{text} [{number(low)}, {number(high)}]"
+
+
+def skipped_note(count):
+    """` (28 skipped)`: the resamples left out of an interval, when there are any."""
+    return f" ({count} skipped)" if count else ""
+
+
+def by_pair(entry):
+    """The interval of a difference over resampled pairs, `[+14.3, +30.4]`, with the resamples
+    skipped because they left a side empty."""
+    low, high = entry["pair_interval"]
+    if low is None:
+        return "-"
+    return f"[{low:+.1f}, {high:+.1f}]{skipped_note(entry['pair_skipped'])}"
+
+
+def level_cell(entry):
+    """The difference of a level as `signed`, with the resamples skipped when the level counts
+    them (the adjusted one, in which the seen indicator may not be identified)."""
+    if entry["point"] is None:
+        return "-"
+    return signed(entry) + skipped_note(entry.get("skipped", 0))
 
 
 def table(header, rows):
@@ -674,45 +773,45 @@ def headline_rows(models, splits, set_name, lead=()):
         row = [*lead, model, role(model, set_name)]
         for rate in HEADLINE_RATES:
             show = counted if rate == "corruption" else with_interval
+            difference = overall["difference"][rate]
             row += [
                 show(overall["seen"]["rates"][rate]),
                 show(overall["not_seen"]["rates"][rate]),
-                signed(overall["difference"][rate]),
-                *(signed(split[level][rate]) for level in STRATA),
+                signed(difference),
+                by_pair(difference),
+                *(level_cell(split[level][rate]) for level in LEVEL_TITLES),
             ]
         rows.append(row)
     return rows
-
-
-def strata_titles():
-    return [f"same {what} class" for what in STRATA.values()]
 
 
 def headline_header(lead=()):
     header = [*lead, "Model", "Role"]
     for rate in HEADLINE_RATES:
         title = RATE_TITLES[rate].capitalize()
-        header += [f"{title}: seen", "not seen", "difference", *strata_titles()]
+        header += [f"{title}: seen", "not seen", "difference", "interval by pair"]
+        header += LEVEL_TITLES.values()
     return header
 
 
 def gap_lines(gaps):
+    """The own difference minus each control's: over all the units, then one column per level
+    of `LEVEL_TITLES`."""
+    levels = ("overall", *LEVEL_TITLES)
     rows = [
-        [
-            control,
-            *(signed(levels[level][rate]) for rate in HEADLINE_RATES for level in lie_pairs.LEVELS),
-        ]
-        for control, levels in gaps.items()
+        [control, *(signed(by_level[level][rate]) for rate in HEADLINE_RATES for level in levels)]
+        for control, by_level in gaps.items()
     ]
     header = ["Control"]
     for rate in HEADLINE_RATES:
-        header += [f"{RATE_TITLES[rate].capitalize()}: own minus control", *strata_titles()]
+        header += [f"{RATE_TITLES[rate].capitalize()}: own minus control", *LEVEL_TITLES.values()]
     return table(header, rows)
 
 
 def strata_note(splits):
-    """Which true classes, and which cited classes, have units on both sides of a split (of
-    right under the lie)."""
+    """Which true classes, and which cited classes, have units on both sides of a split, and
+    whether the seen indicator is identified with both classes adjusted (all three of right
+    under the lie)."""
     reference = next(iter(splits.values()))
     parts = []
     for level, what in STRATA.items():
@@ -728,6 +827,29 @@ def strata_note(splits):
                 f"No {what} class has units on both sides: this split is also a split by "
                 f'{what} class, and the column "same {what} class" is empty.'
             )
+    if reference["adjusted"]["acc_adversarial"]["point"] is None:
+        parts.append(
+            "With both classes the seen indicator is not identified: it is a true-class effect "
+            'plus a cited-class effect on these units, and the column "both classes adjusted" '
+            "is empty."
+        )
+    return " ".join(parts)
+
+
+def sides_note(sides):
+    """How many of the pairs present in a group are on each side of a split and, for each
+    control with a training set of its own, how many of the pairs and of the units of each
+    side that control trained on (`pair_sides` of `lwim.eval.lie_pairs`)."""
+    seen, not_seen = sides["seen"], sides["not_seen"]
+    parts = [f"Pairs present in this group: {seen['pairs']} seen, {not_seen['pairs']} not seen."]
+    for control, shared in seen.get("also_in", {}).items():
+        other = not_seen["also_in"][control]
+        parts.append(
+            f"{control} trained on {shared['pairs']} of these {seen['pairs']} pairs, "
+            f"{shared['units']} of the {seen['units']} seen units (not seen side: "
+            f"{other['pairs']} of {not_seen['pairs']} pairs, {other['units']} of "
+            f"{not_seen['units']} units)."
+        )
     return " ".join(parts)
 
 
@@ -837,6 +959,34 @@ def partner_lines(models, splits, set_name):
     return table(header, rows)
 
 
+def rescue_lines(models, splits, set_name):
+    """Per model and side, the units wrong without description that the lie gets right, and
+    those the irrelevant description gets right, with hits over those units."""
+    rows = []
+    for model in models:
+        for side in lie_pairs.SIDES:
+            entry = splits[model]["overall"][side]
+            rows.append(
+                [
+                    model,
+                    role(model, set_name),
+                    side.replace("_", " "),
+                    entry["n_units"],
+                    counted(entry["rates"]["rescued_by_lie"]),
+                    counted(entry["rates"]["rescued_by_irrelevant"]),
+                ]
+            )
+    header = [
+        "Model",
+        "Role",
+        "Side",
+        "Units",
+        "Rescued by the lie",
+        "Rescued by the irrelevant description",
+    ]
+    return [RESCUE_NOTE, "", *table(header, rows)]
+
+
 def cell_lines(models, cells):
     rows = []
     for cell in cells:
@@ -942,15 +1092,17 @@ def group_lines(evaluation, group, report, payload, rule, detail):
             lines += [no_split_note(name, set_report), ""]
             continue
         splits = set_report["splits"]["any"]
-        sides = composition(next(iter(splits.values())))
+        classes = composition(next(iter(splits.values())))
         seen, not_seen = side_units(set_report)
         lines += [
             f"#### Split by {set_title(name, payload)}",
             "",
             (
-                f"Seen: {seen} units ({sides['seen']}). Not seen: {not_seen} units "
-                f"({sides['not_seen']})."
+                f"Seen: {seen} units ({classes['seen']}). Not seen: {not_seen} units "
+                f"({classes['not_seen']})."
             ),
+            "",
+            sides_note(set_report["sides"]["any"]),
             "",
         ]
         lines += split_lines(models, set_report, "any", name)
@@ -961,6 +1113,7 @@ def group_lines(evaluation, group, report, payload, rule, detail):
             "",
         ]
         lines += answer_lines(models, splits)
+        lines += rescue_lines(models, splits, name)
         for rate in HEADLINE_RATES:
             lines += [
                 (
@@ -991,6 +1144,8 @@ def group_lines(evaluation, group, report, payload, rule, detail):
             "",
             f"Seen: {seen} units. Not seen: {not_seen} units.",
             "",
+            sides_note(set_report["sides"]["form"]),
+            "",
         ]
         lines += split_lines(models, set_report, "form", name)
         lines += [
@@ -1002,6 +1157,7 @@ def group_lines(evaluation, group, report, payload, rule, detail):
             "",
         ]
         lines += partner_lines(models, set_report["splits"]["form"], name)
+        lines += rescue_lines(models, set_report["splits"]["form"], name)
     if data["cells"]:
         lines += ["#### Units by which training sets have their pair", ""]
         lines += [
@@ -1067,8 +1223,34 @@ def coverage_lines(payload):
     return table(header, rows)
 
 
+def pairs_per_side(payload):
+    """`mcr SER by D 18 against 24, ...`: the pairs seen against not seen of every split with
+    two sides, per evaluation group and training set."""
+    parts = []
+    for evaluation in payload["evaluations"]:
+        for group, report in evaluation["groups"].items():
+            for name, set_report in report["rules"][RULES[0]]["by_set"].items():
+                if informative(set_report):
+                    sides = set_report["sides"]["any"]
+                    parts.append(
+                        f"{evaluation['name']} {group} by {name} {sides['seen']['pairs']} "
+                        f"against {sides['not_seen']['pairs']}"
+                    )
+    return ", ".join(parts)
+
+
+def shared_text(payload):
+    """`SER D and E 11 (of 18 and 31), ...`: the pairs two training sets share."""
+    return ", ".join(
+        f"{entry['task']} {entry['sets'][0]} and {entry['sets'][1]} {entry['shared']} "
+        f"(of {entry['pairs'][0]} and {entry['pairs'][1]})"
+        for entry in payload["shared_pairs"]
+    )
+
+
 def write_markdown(path, payload):
     first, second = RULES
+    by_side, shared = pairs_per_side(payload), shared_text(payload)
     lines = [
         "# Lie pairs: which class the lies cite, and each model split by the pairs it saw",
         "",
@@ -1084,6 +1266,18 @@ def write_markdown(path, payload):
             f"resamples, seed {payload['seed']}; the same resamples for every model of a group."
         ),
         (
+            "- Those intervals come from resampling clips. Seen or not seen is a property of "
+            "the pair, and a split has few pairs on each side"
+            + (f" (pairs seen against not seen: {by_side})" if by_side else "")
+            + ', so an interval by clip understates the uncertainty of "seen pairs against '
+            'unseen pairs". The column "interval by pair" of the headline tables gives the '
+            "interval of the same difference when the pairs are resampled instead: the pairs "
+            "present in the group are drawn with replacement and every unit counts as often as "
+            f"its pair was drawn ({payload['bootstrap']} resamples, seed "
+            f"{payload['pair_seed']}). A resample that leaves a side without a unit the rate is "
+            "over is skipped, and the cell says how many were skipped when any was."
+        ),
+        (
             f"- Answer rules: `{first}` (the label the generated answer names; an answer that "
             f"names no single label is wrong) in sections 2 and 3, `{second}` (the label with "
             "the highest score) in section 4."
@@ -1095,17 +1289,50 @@ def write_markdown(path, payload):
         ),
         (
             "- Own: the model was trained on that set. Control: it was not, so its difference "
-            "between the two sides comes from something other than that training."
+            "between the two sides does not come from that training. It may still come from "
+            "the control's own training and from what the two sides differ in: the next two "
+            "lines."
+        ),
+        (
+            "- A control is independent of a split only when its own training treats the two "
+            "sides alike: it has lies with the pairs of both sides, or of neither. A control "
+            "whose training set was made by the same pairing function shares pairs with the "
+            "model under test, so it trained on part of the seen side itself and is not an "
+            "independent control"
+            + (f" (pairs two training sets share: {shared})" if shared else "")
+            + ". The line under each split heading says how many of the seen pairs and of the "
+            "seen units each control trained on (its training set has a lie with the pair, in "
+            "any channel and prompt format), with the not seen side beside, and the tables "
+            '"Units by which training sets have their pair" split the units by both sets.'
+        ),
+        (
+            "- The two sides of a split have different true classes and different cited "
+            "classes, so the raw difference also carries what those classes differ in. Read it "
+            'together with the columns "same true class", "same cited class" and "both classes '
+            'adjusted", and with the controls.'
         ),
         (
             "- Right under the lie: the answer is the true class. Corruption: wrong under the "
-            "lie among the units right without description."
+            "lie among the units right without description. Rescued by the lie: right under "
+            "the lie among the units wrong without description; rescued by the irrelevant "
+            "description is its baseline, the same share with the irrelevant description. A "
+            "model that only listened to the audio would not be rescued by a lie."
         ),
         (
             "- Same true class: the difference seen minus not seen with the true class held "
             "fixed (Mantel-Haenszel mean over the true classes that have units on both sides). "
             "Same cited class: the same with the class the lie cites held fixed. The two cannot "
-            "be held fixed together, since a true class and a cited class are one pair."
+            "be cross-stratified, since a true class and a cited class are one pair, all on one "
+            "side, but both can be adjusted as main effects."
+        ),
+        (
+            "- Both classes adjusted: the coefficient of the seen indicator in a linear "
+            "probability model of the rate with an effect per true class and an effect per "
+            "cited class, fitted by least squares over the units the rate is over (for the "
+            "corruption, those right without description), with the resamples of the clips. It "
+            "is empty (`-`) when the seen indicator is not identified given the class effects, "
+            "as in a split that is also a split by true class. A resample in which it is not "
+            "identified is skipped, and the cell says how many were skipped when any was."
         ),
         (
             "- The pair tables of the training sets count every lie; those of the validation "
@@ -1182,29 +1409,61 @@ def write_markdown(path, payload):
     Path(path).write_text("\n".join(lines).rstrip("\n") + "\n")
 
 
-def main(argv=None):
-    args = parse_args(argv)
-    payload = build_payload(args)
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "metrics.json").write_text(to_json(payload) + "\n")
-    write_markdown(out / "report.md", payload)
-    rule = RULES[0]
+def largest_control(splits, set_name, rate=HEADLINE_RATES[0]):
+    """(control, its seen minus not seen difference of `rate`) of the control whose two sides
+    differ the most, whatever the sign (the first of the runs when two are equal). None when no
+    control has a difference. The difference of a model on its own pairs is not read without
+    it: what a control shows too does not come from having trained on the pairs."""
+    differences = {
+        model: split["overall"]["difference"][rate]
+        for model, split in splits.items()
+        if model != set_name and split["overall"]["difference"][rate]["point"] is not None
+    }
+    if not differences:
+        return None
+    control = max(differences, key=lambda model: abs(differences[model]["point"]))
+    return control, differences[control]
+
+
+def console_lines(payload):
+    """The headline of every split of a model by its own pairs (first rule, right under the
+    lie): its difference with the interval by clip and by pair, the levels of `LEVEL_TITLES`
+    and, beside them, the largest difference among the controls."""
+    rule, rate = RULES[0], HEADLINE_RATES[0]
+    lines = []
     for evaluation in payload["evaluations"]:
         for group, report in evaluation["groups"].items():
             for name, set_report in report["rules"][rule]["by_set"].items():
                 if name not in evaluation["runs"] or not informative(set_report):
                     continue
-                split = set_report["splits"]["any"][name]
-                gap = split["overall"]["difference"]["acc_adversarial"]
-                strata = ", ".join(
-                    f"same {what} class {signed(split[level]['acc_adversarial'])}"
-                    for level, what in STRATA.items()
+                splits = set_report["splits"]["any"]
+                difference = splits[name]["overall"]["difference"][rate]
+                levels = ", ".join(
+                    f"{title} {level_cell(splits[name][level][rate])}"
+                    for level, title in LEVEL_TITLES.items()
                 )
-                print(
+                control = largest_control(splits, name, rate)
+                beside = (
+                    "no control has a difference"
+                    if control is None
+                    else f"largest control difference: {control[0]} {signed(control[1])}"
+                )
+                lines.append(
                     f"{evaluation['name']} {group}, {name} on its own pairs: seen minus not seen "
-                    f"{signed(gap)}, {strata}"
+                    f"{signed(difference)}, by pair {by_pair(difference)}, {levels}; {beside}"
                 )
+    return lines
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    payload = build_payload(args)
+    out = out_dir(args)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "metrics.json").write_text(to_json(payload) + "\n")
+    write_markdown(out / "report.md", payload)
+    for line in console_lines(payload):
+        print(line)
     print(f"report: {out / 'report.md'}")
 
 
