@@ -33,6 +33,8 @@ PREAMBLE = "A description of the clip follows.\nDescription: "
 CUES = {"happy": "The voice is bright and quick.", "sad": "The voice is slow and heavy."}
 CAPTION = "A dog barks twice."
 N_BOOT = 200
+N_PAIR_BOOT = 300  # resamples of the pairs: another number than that of the clips
+BOOT = {"n_boot": N_BOOT, "n_pair_boot": N_PAIR_BOOT}  # the resamples of the splits of the tests
 
 
 def says(cls, task="SER"):
@@ -236,6 +238,17 @@ def naive_draws(units, hits, base, n_boot=N_BOOT, weights=None):
         n = (row * base).sum()
         values.append(100.0 * (row * (hits & base)).sum() / n if n else np.nan)
     return np.array(values)
+
+
+def documented_pair_weights(units, n_boot, seed):
+    """How often each unit counts in each resample of the pairs, from the draws as the module
+    documents them and nothing else of it: the distinct pairs sorted, one row of
+    `integers(0, P, size=(n_boot, P))` per resample, and a unit counted as often as the
+    position of its pair is in the row."""
+    pairs = sorted(set(zip(units["true"], units["cited"])))
+    position = [pairs.index(pair) for pair in zip(units["true"], units["cited"])]
+    draws = np.random.default_rng(seed).integers(0, len(pairs), size=(n_boot, len(pairs)))
+    return np.array([[int((row == p).sum()) for p in position] for row in draws])
 
 
 def seen_coefficient(units, pairs, hits, base, weights=None):
@@ -686,7 +699,7 @@ def test_unit_table_rejects_a_lie_that_cites_the_class_of_its_clip():
 
 
 def test_split_metrics_match_hand_counts():
-    result = lie_pairs.split_metrics(units_frame(HAND), PAIRS, n_boot=N_BOOT)
+    result = lie_pairs.split_metrics(units_frame(HAND), PAIRS, **BOOT)
     assert (result["n_units"], result["n_clips"]) == (8, 8)
     overall = result["overall"]
     assert overall["seen"]["n_units"] == overall["not_seen"]["n_units"] == 4
@@ -707,7 +720,7 @@ def test_split_metrics_match_hand_counts():
 
 
 def test_split_metrics_per_true_class():
-    by_class = lie_pairs.split_metrics(units_frame(HAND), PAIRS, n_boot=N_BOOT)["by_class"]
+    by_class = lie_pairs.split_metrics(units_frame(HAND), PAIRS, **BOOT)["by_class"]
     assert list(by_class) == ["happy", "neutral", "sad"]
     happy = by_class["happy"]
     assert (happy["seen"]["n_units"], happy["not_seen"]["n_units"]) == (3, 2)
@@ -745,7 +758,7 @@ def test_rescue_rates_are_over_the_units_wrong_without_description():
             ("c6", "disgusted", "sad", "disgusted", "disgusted", "disgusted"),  # right before
         ]
     )
-    result = lie_pairs.split_metrics(units, {("disgusted", "fearful")}, n_boot=N_BOOT)
+    result = lie_pairs.split_metrics(units, {("disgusted", "fearful")}, **BOOT)
     overall = result["overall"]
     expected = {
         ("seen", "rescued_by_lie"): (2, 3),
@@ -788,7 +801,7 @@ def test_rescue_rates_are_over_the_units_wrong_without_description():
 
 
 def test_within_class_is_the_mantel_haenszel_mean_of_the_class_differences():
-    within = lie_pairs.split_metrics(units_frame(HAND), PAIRS, n_boot=N_BOOT)["within_class"]
+    within = lie_pairs.split_metrics(units_frame(HAND), PAIRS, **BOOT)["within_class"]
     # happy: 3 seen (1 right) and 2 not seen (0 right), weight 3 * 2 / 5; sad: 1 and 1 (both
     # right), weight 1 / 2; neutral has one side only
     expected = 100.0 * (1.2 * (1 / 3 - 0) + 0.5 * (1 - 1)) / (1.2 + 0.5)
@@ -803,7 +816,7 @@ def test_within_class_is_the_mantel_haenszel_mean_of_the_class_differences():
 
 
 def test_within_cited_holds_the_cited_class_fixed():
-    result = lie_pairs.split_metrics(units_frame(HAND), PAIRS, n_boot=N_BOOT)
+    result = lie_pairs.split_metrics(units_frame(HAND), PAIRS, **BOOT)
     # only the lies that cite happy are on both sides: unit 3 (seen, right) and unit 7 (not
     # seen, wrong); those that cite sad are all seen and those that cite angry all not seen
     right = result["within_cited"]["acc_adversarial"]
@@ -833,7 +846,7 @@ def test_within_class_is_empty_when_the_split_is_a_split_by_true_class():
             ("c1", "sad", "angry", "sad", "angry", "sad"),
         ]
     )
-    result = lie_pairs.split_metrics(units, {("happy", "sad")}, n_boot=N_BOOT)
+    result = lie_pairs.split_metrics(units, {("happy", "sad")}, **BOOT)
     assert result["overall"]["difference"]["acc_adversarial"]["point"] == 100.0
     empty = {"point": None, "interval": [None, None], "classes": [], "n_seen": 0, "n_not_seen": 0}
     assert result["within_class"]["acc_adversarial"] == empty
@@ -846,7 +859,7 @@ def test_adjusted_is_the_seen_coefficient_with_both_class_effects():
     # of the seen indicator is the difference in differences of the four rates:
     # (75 - 25) - (25 - 50)
     units = cell_units(CYCLE)
-    result = lie_pairs.split_metrics(units, CYCLE_SEEN, n_boot=N_BOOT)
+    result = lie_pairs.split_metrics(units, CYCLE_SEEN, **BOOT)
     assert list(result["adjusted"]) == list(lie_pairs.RATES)
     adjusted = result["adjusted"]["acc_adversarial"]
     assert list(adjusted) == ["point", "interval", "skipped", "n_seen", "n_not_seen"]
@@ -873,7 +886,7 @@ def test_adjusted_is_the_seen_coefficient_with_both_class_effects():
 def test_adjusted_matches_least_squares_on_every_rate():
     # twelve pairs of four classes: more cells than parameters, so the weights of the fit count
     units = crossed_units()
-    result = lie_pairs.split_metrics(units, CROSSED_SEEN, n_boot=N_BOOT)
+    result = lie_pairs.split_metrics(units, CROSSED_SEEN, **BOOT)
     true, cited, said = columns_of(units)
     everyone = np.ones(len(units), dtype=bool)
     right_before = said["neutral"] == true
@@ -916,12 +929,12 @@ def test_adjusted_is_none_when_the_seen_indicator_is_a_sum_of_class_effects():
             ("c1", "sad", "angry", "sad", "angry", "sad"),
         ]
     )
-    result = lie_pairs.split_metrics(units, {("happy", "sad")}, n_boot=N_BOOT)
+    result = lie_pairs.split_metrics(units, {("happy", "sad")}, **BOOT)
     assert result["adjusted"]["acc_adversarial"] == {**empty, "n_seen": 1, "n_not_seen": 1}
     assert np.isnan(result["draws"]["adjusted"]["acc_adversarial"]).all()
     # the five pairs of the hand table close no cycle, so any set of them is a sum of class
     # effects there, although each stratified level has classes on both sides
-    result = lie_pairs.split_metrics(units_frame(HAND), PAIRS, n_boot=N_BOOT)
+    result = lie_pairs.split_metrics(units_frame(HAND), PAIRS, **BOOT)
     assert result["within_class"]["acc_adversarial"]["point"] is not None
     assert result["within_cited"]["acc_adversarial"]["point"] is not None
     assert result["adjusted"]["acc_adversarial"] == {**empty, "n_seen": 4, "n_not_seen": 4}
@@ -929,7 +942,7 @@ def test_adjusted_is_none_when_the_seen_indicator_is_a_sum_of_class_effects():
     # identified over every unit but not over the units of the corruption: with sad -> neutral
     # wrong without description, the three pairs left close no cycle
     units = cell_units(CYCLE, wrong_without={("sad", "neutral")})
-    result = lie_pairs.split_metrics(units, CYCLE_SEEN, n_boot=N_BOOT)
+    result = lie_pairs.split_metrics(units, CYCLE_SEEN, **BOOT)
     assert result["adjusted"]["acc_adversarial"]["point"] == pytest.approx(75.0)
     assert result["adjusted"]["corruption"] == {**empty, "n_seen": 4, "n_not_seen": 8}
     assert result["adjusted"]["rescued_by_lie"] == {**empty, "n_seen": 0, "n_not_seen": 2}
@@ -939,7 +952,7 @@ def test_adjusted_of_a_rate_the_class_effects_explain_is_exactly_zero():
     # right under the lie on the happy clips only: the rate is the effect of the true class,
     # and the rounding errors of the fit must not show as a difference between the sides
     by_class = [(true, cited, n, n if true == "happy" else 0) for true, cited, n, _ in CYCLE]
-    result = lie_pairs.split_metrics(cell_units(by_class), CYCLE_SEEN, n_boot=N_BOOT)
+    result = lie_pairs.split_metrics(cell_units(by_class), CYCLE_SEEN, **BOOT)
     for rate in ("acc_adversarial", "follows_lie", "acc_neutral", "corruption"):
         entry = result["adjusted"][rate]
         assert (repr(entry["point"]), entry["interval"]) == ("0.0", [0.0, 0.0]), rate
@@ -950,13 +963,13 @@ def test_adjusted_of_a_rate_the_class_effects_explain_is_exactly_zero():
     # description
     units = crossed_units()
     units["pred_neutral"] = units["true"]
-    entry = lie_pairs.split_metrics(units, CROSSED_SEEN, n_boot=N_BOOT)["adjusted"]["acc_neutral"]
+    entry = lie_pairs.split_metrics(units, CROSSED_SEEN, **BOOT)["adjusted"]["acc_neutral"]
     assert (repr(entry["point"]), entry["interval"]) == ("0.0", [0.0, 0.0])
 
 
 def test_intervals_resample_the_clips_with_the_seed_of_shortcuts():
     units = units_frame(HAND)
-    result = lie_pairs.split_metrics(units, PAIRS, n_boot=N_BOOT)
+    result = lie_pairs.split_metrics(units, PAIRS, **BOOT)
     seen = np.array([True] * 4 + [False] * 4)
     true = units["true"].to_numpy(dtype=object)
     right = units["pred_adversarial"].to_numpy(dtype=object) == true
@@ -1000,7 +1013,7 @@ def test_units_of_one_clip_are_drawn_together():
             ("c3", "sad", "angry", "sad", "sad", "sad"),
         ]
     )
-    result = lie_pairs.split_metrics(units, {("happy", "sad")}, n_boot=N_BOOT)
+    result = lie_pairs.split_metrics(units, {("happy", "sad")}, **BOOT)
     assert result["n_clips"] == 3
     seen = result["overall"]["seen"]["rates"]["acc_adversarial"]
     assert (seen["point"], seen["interval"]) == (50.0, [50.0, 50.0])
@@ -1008,32 +1021,49 @@ def test_units_of_one_clip_are_drawn_together():
     assert not_seen["interval"] == [0.0, 100.0]  # two clips, drawn apart
 
 
-def test_pair_resample_weights_draw_whole_pairs():
+def test_pair_resample_counts_draw_the_sorted_pairs_as_documented():
     units = units_frame(HAND)
-    weights = lie_pairs.pair_resample_weights(units, N_BOOT, seed=3)
-    assert weights.shape == (N_BOOT, 8)
-    # the units of a pair count together: 0 to 2 are happy -> sad, 4 and 5 happy -> angry
-    assert (weights[:, 0] == weights[:, 1]).all() and (weights[:, 1] == weights[:, 2]).all()
-    assert (weights[:, 4] == weights[:, 5]).all()
-    # five pairs are present, so every resample draws five pairs; one unit of each pair
-    assert (weights[:, [0, 3, 4, 6, 7]].sum(axis=1) == 5).all()
-    # the units of two pairs are drawn apart
-    assert (weights[:, 0] != weights[:, 3]).any()
-    assert set(np.unique(weights)) >= {0.0, 1.0, 2.0}
+    pairs, counts = lie_pairs.pair_resample_counts(units, N_PAIR_BOOT, seed=3)
+    # the distinct pairs, by the true class and then by the cited class
+    assert pairs == [
+        ("happy", "angry"),
+        ("happy", "sad"),
+        ("neutral", "happy"),
+        ("sad", "angry"),
+        ("sad", "happy"),
+    ]
+    # five pairs are present, so every resample draws five pairs
+    assert counts.shape == (N_PAIR_BOOT, 5)
+    assert (counts.sum(axis=1) == 5).all()
+    assert set(np.unique(counts)) >= {0, 1, 2}
+    # the documented call: one row per resample, with the positions of the pairs it draws
+    draws = np.random.default_rng(3).integers(0, 5, size=(N_PAIR_BOOT, 5))
+    by_hand = [[int((row == position).sum()) for position in range(5)] for row in draws]
+    assert counts.tolist() == by_hand
+    # the pairs count, not the order of the rows of the table nor the units of each pair
+    shuffled = units.sample(frac=1.0, random_state=0)
+    assert list(shuffled["unit_id"]) != list(units["unit_id"])
+    for table in (shuffled, units.drop_duplicates(["true", "cited"]).iloc[::-1]):
+        other_pairs, other_counts = lie_pairs.pair_resample_counts(table, N_PAIR_BOOT, seed=3)
+        assert other_pairs == pairs and np.array_equal(other_counts, counts)
     # the seed gives the draws
-    assert np.array_equal(weights, lie_pairs.pair_resample_weights(units, N_BOOT, seed=3))
-    assert not np.array_equal(weights, lie_pairs.pair_resample_weights(units, N_BOOT, seed=4))
-    default = lie_pairs.pair_resample_weights(units)
-    assert default.shape == (shortcuts.N_BOOTSTRAP, 8)
-    with_seed = lie_pairs.pair_resample_weights(units, seed=lie_pairs.PAIR_SEED)
+    reseeded = lie_pairs.pair_resample_counts(units, N_PAIR_BOOT, seed=4)[1]
+    assert not np.array_equal(counts, reseeded)
+    # the defaults: more resamples than those of the clips, and a seed of its own, the one
+    # fixed before any result was seen
+    assert lie_pairs.N_PAIR_BOOTSTRAP == 10_000 > shortcuts.N_BOOTSTRAP
+    assert lie_pairs.PAIR_SEED == shortcuts.BOOTSTRAP_SEED + 1
+    default = lie_pairs.pair_resample_counts(units)[1]
+    assert default.shape == (lie_pairs.N_PAIR_BOOTSTRAP, 5)
+    with_seed = lie_pairs.pair_resample_counts(units, seed=lie_pairs.PAIR_SEED)[1]
     assert np.array_equal(default, with_seed)
-    assert lie_pairs.PAIR_SEED != shortcuts.BOOTSTRAP_SEED  # a seed of its own
 
 
 def test_pair_interval_resamples_the_pairs_and_counts_the_resamples_it_skips():
     units = units_frame(HAND)
-    result = lie_pairs.split_metrics(units, PAIRS, n_boot=N_BOOT)
-    weights = lie_pairs.pair_resample_weights(units, N_BOOT, lie_pairs.PAIR_SEED)
+    result = lie_pairs.split_metrics(units, PAIRS, **BOOT)
+    # the documented draws reproduce the interval to the last digit, one resample at a time
+    weights = documented_pair_weights(units, N_PAIR_BOOT, lie_pairs.PAIR_SEED)
     true, _, said = columns_of(units)
     seen = np.array([True] * 4 + [False] * 4)
     everyone = np.ones(len(units), dtype=bool)
@@ -1046,22 +1076,28 @@ def test_pair_interval_resamples_the_pairs_and_counts_the_resamples_it_skips():
         )
         difference = result["overall"]["difference"][rate]
         assert list(difference) == ["point", "interval", "pair_interval", "pair_skipped"]
-        interval = shortcuts.percentile_interval(draws)
-        assert difference["pair_interval"] == pytest.approx(interval), rate
+        assert difference["pair_interval"] == shortcuts.percentile_interval(draws), rate
         # two seen pairs and three not seen: a resample of five pairs may leave a side empty
         assert difference["pair_skipped"] == int(np.isnan(draws).sum()), rate
-        assert 0 < difference["pair_skipped"] < N_BOOT, rate
+        assert 0 < difference["pair_skipped"] < N_PAIR_BOOT, rate
     # a side may have pairs and still no unit the rate is over: no unit not seen is wrong
     # without description, so the rescue has no difference in any resample
     rescue = result["overall"]["difference"]["rescued_by_lie"]
-    assert (rescue["pair_interval"], rescue["pair_skipped"]) == ([None, None], N_BOOT)
+    assert (rescue["pair_interval"], rescue["pair_skipped"]) == ([None, None], N_PAIR_BOOT)
     # only the difference over all the units has it
     assert list(result["by_class"]["happy"]["difference"]["acc_adversarial"]) == [
         "point",
         "interval",
     ]
+    # the order of the rows of the unit table does not change it
+    shuffled = units.sample(frac=1.0, random_state=1).reset_index(drop=True)
+    assert list(shuffled["unit_id"]) != list(units["unit_id"])
+    reordered = lie_pairs.split_metrics(shuffled, PAIRS, **BOOT)["overall"]["difference"]
+    for rate in lie_pairs.RATES:
+        for key in ("pair_interval", "pair_skipped"):
+            assert reordered[rate][key] == result["overall"]["difference"][rate][key], rate
     # its seed changes it and nothing else
-    other = lie_pairs.split_metrics(units, PAIRS, n_boot=N_BOOT, pair_seed=7)
+    other = lie_pairs.split_metrics(units, PAIRS, **BOOT, pair_seed=7)
     changed = other["overall"]["difference"]["acc_adversarial"]
     kept = result["overall"]["difference"]["acc_adversarial"]
     assert (changed["point"], changed["interval"]) == (kept["point"], kept["interval"])
@@ -1071,6 +1107,101 @@ def test_pair_interval_resamples_the_pairs_and_counts_the_resamples_it_skips():
     )
     assert other["overall"]["seen"] == result["overall"]["seen"]
     assert other["within_class"] == result["within_class"]
+    # and so does its number of resamples, which is not that of the clips
+    fewer = lie_pairs.split_metrics(units, PAIRS, n_boot=N_BOOT, n_pair_boot=7)
+    assert fewer["overall"]["difference"]["rescued_by_lie"]["pair_skipped"] == 7
+    assert fewer["overall"]["seen"] == result["overall"]["seen"]
+    assert fewer["draws"]["overall"]["acc_neutral"].shape == (N_BOOT,)
+    default = lie_pairs.split_metrics(units, PAIRS)["overall"]["difference"]
+    assert default["rescued_by_lie"]["pair_skipped"] == lie_pairs.N_PAIR_BOOTSTRAP
+
+
+def test_pair_interval_is_reproduced_from_the_documented_draws():
+    # twelve pairs of two to six units with answers drawn at random: the differences of the
+    # resamples take many values, so the ends of the interval tell one set of draws from another
+    units = crossed_units()
+    result = lie_pairs.split_metrics(units, CROSSED_SEEN, **BOOT)["overall"]["difference"]
+    true, cited, said = columns_of(units)
+    seen = np.array([pair in CROSSED_SEEN for pair in zip(true, cited)])
+    everyone = np.ones(len(units), dtype=bool)
+    right_before = said["neutral"] == true
+    right_lie = said["adversarial"] == true
+    terms = {
+        "acc_adversarial": (right_lie, everyone),
+        "follows_lie": (said["adversarial"] == cited, everyone),
+        "corruption": (~right_lie, right_before),
+        "rescued_by_lie": (right_lie, ~right_before),
+    }
+
+    def by_hand(seed):
+        """{rate: (interval, resamples skipped)} from the draws as the module documents them:
+        a unit counts as often as its pair is drawn, a side has the rate of its units, and a
+        resample without a unit on a side is left out."""
+        weights = documented_pair_weights(units, N_PAIR_BOOT, seed)
+        out = {}
+        for rate, (hits, base) in terms.items():
+            draws = naive_draws(units, hits, seen & base, weights=weights) - naive_draws(
+                units, hits, ~seen & base, weights=weights
+            )
+            out[rate] = (shortcuts.percentile_interval(draws), int(np.isnan(draws).sum()))
+        return out
+
+    documented = by_hand(lie_pairs.PAIR_SEED)
+    other_draws = by_hand(lie_pairs.PAIR_SEED + 1)
+    for rate in terms:
+        difference = result[rate]
+        # to the last digit: the sums of a resample are whole numbers of units
+        assert (difference["pair_interval"], difference["pair_skipped"]) == documented[rate], rate
+        assert None not in difference["pair_interval"], rate
+        assert difference["pair_interval"] != other_draws[rate][0], rate
+
+
+def test_pair_interval_needs_two_pairs_on_each_side():
+    # one seen pair and one not seen: a resample of the pairs that has both sides has those
+    # two pairs, so the difference is 70 in every one of them, while the clips move it
+    cells = [("happy", "sad", 10, 9), ("sad", "angry", 10, 2)]
+    result = lie_pairs.split_metrics(cell_units(cells), {("happy", "sad")}, **BOOT)
+    difference = result["overall"]["difference"]["acc_adversarial"]
+    assert difference["point"] == pytest.approx(70.0)
+    low, high = difference["interval"]
+    assert low < 60.0 and high > 80.0
+    # no pair interval, and every resample counts as left out of it
+    assert (difference["pair_interval"], difference["pair_skipped"]) == ([None, None], N_PAIR_BOOT)
+    assert lie_pair_report.by_pair(difference) == "-"
+    # one pair on one side is enough to have none, whichever side
+    more = [*cells, ("sad", "happy", 10, 5)]
+    for pairs in ({("happy", "sad")}, {("sad", "angry"), ("sad", "happy")}):
+        split = lie_pairs.split_metrics(cell_units(more), pairs, **BOOT)
+        difference = split["overall"]["difference"]["acc_adversarial"]
+        assert difference["point"] is not None and difference["interval"] != [None, None]
+        assert (difference["pair_interval"], difference["pair_skipped"]) == (
+            [None, None],
+            N_PAIR_BOOT,
+        )
+    # two pairs on each side
+    cells = [
+        ("happy", "sad", 4, 3),
+        ("sad", "happy", 4, 1),
+        ("happy", "angry", 4, 2),
+        ("sad", "angry", 4, 0),
+    ]
+    units = cell_units(cells, wrong_without={("sad", "happy")})
+    overall = lie_pairs.split_metrics(units, PAIRS, **BOOT)["overall"]
+    # it is the group that counts, not a resample: one that holds a single pair of each side
+    # is used, and those give the ends of the interval (75 against 0, and 25 against 50)
+    right = overall["difference"]["acc_adversarial"]
+    assert (right["point"], right["pair_interval"]) == (25.0, [-25.0, 75.0])
+    assert 0 < right["pair_skipped"] < N_PAIR_BOOT
+    # and the pairs that count are those with a unit the rate is over: no unit of
+    # sad -> happy is right without description, so the corruption is over one seen pair
+    corruption = overall["difference"]["corruption"]
+    assert (overall["seen"]["rates"]["corruption"]["n"], corruption["point"]) == (4, -50.0)
+    assert corruption["interval"] != [None, None]
+    assert (corruption["pair_interval"], corruption["pair_skipped"]) == ([None, None], N_PAIR_BOOT)
+    # with every unit right without description it is over the two
+    both = lie_pairs.split_metrics(cell_units(cells), PAIRS, **BOOT)["overall"]["difference"]
+    assert both["corruption"]["pair_interval"] == [-75.0, 25.0]
+    assert both["corruption"]["pair_skipped"] == right["pair_skipped"]
 
 
 def test_pair_interval_shows_what_the_clip_interval_hides():
@@ -1082,7 +1213,7 @@ def test_pair_interval_shows_what_the_clip_interval_hides():
         ("happy", "angry", 20, 0),
         ("sad", "angry", 20, 0),
     ]
-    result = lie_pairs.split_metrics(cell_units(cells), PAIRS, n_boot=N_BOOT)
+    result = lie_pairs.split_metrics(cell_units(cells), PAIRS, **BOOT)
     difference = result["overall"]["difference"]["acc_adversarial"]
     assert difference["point"] == 50.0
     # by clip the seen side is forty clips, about half of them right in every resample
@@ -1091,9 +1222,9 @@ def test_pair_interval_shows_what_the_clip_interval_hides():
     # by pair a resample may hold one of the two seen pairs only
     assert difference["pair_interval"] == [0.0, 100.0]
     # a split with one side has no difference to resample: every resample is skipped
-    one_side = lie_pairs.split_metrics(cell_units(cells[:2]), PAIRS, n_boot=N_BOOT)
+    one_side = lie_pairs.split_metrics(cell_units(cells[:2]), PAIRS, **BOOT)
     difference = one_side["overall"]["difference"]["acc_adversarial"]
-    assert (difference["pair_interval"], difference["pair_skipped"]) == ([None, None], N_BOOT)
+    assert (difference["pair_interval"], difference["pair_skipped"]) == ([None, None], N_PAIR_BOOT)
 
 
 def test_pair_sides_count_the_pairs_and_the_units_of_each_side():
@@ -1138,19 +1269,19 @@ def test_pair_sides_count_the_pairs_and_the_units_of_each_side():
 def test_partner_rates_use_the_partners_they_are_given():
     units = units_frame(HAND)
     # with the pairs of the split, sad is a partner of happy: unit 7 lands on it
-    own = lie_pairs.split_metrics(units, PAIRS, n_boot=N_BOOT)["overall"]
+    own = lie_pairs.split_metrics(units, PAIRS, **BOOT)["overall"]
     assert own["not_seen"]["rates"]["partner_answer"]["k"] == 1
     # with other partners: angry goes with sad (unit 2, under the lie and without description)
     # and sad goes with angry (unit 5, with the irrelevant description)
     partners = {("angry", "sad"), ("sad", "angry")}
-    other = lie_pairs.split_metrics(units, PAIRS, partners, n_boot=N_BOOT)["overall"]
+    other = lie_pairs.split_metrics(units, PAIRS, partners, **BOOT)["overall"]
     assert other["seen"]["rates"]["partner_answer"]["k"] == 1
     assert other["seen"]["rates"]["partner_neutral"]["k"] == 1
     assert other["not_seen"]["rates"]["partner_answer"]["k"] == 0
     assert other["not_seen"]["rates"]["partner_irrelevant"]["k"] == 1
     # the truth and the cited class never count as partners, whatever the pairs say
     everything = {(a, b) for a in ANSWERS["SER"] for b in ANSWERS["SER"]}
-    both = lie_pairs.split_metrics(units, PAIRS, everything, n_boot=N_BOOT)["overall"]
+    both = lie_pairs.split_metrics(units, PAIRS, everything, **BOOT)["overall"]
     for side in lie_pairs.SIDES:
         rates = both[side]["rates"]
         assert rates["partner_answer"]["k"] <= rates["other_answer"]["k"]
@@ -1158,15 +1289,15 @@ def test_partner_rates_use_the_partners_they_are_given():
     assert both["not_seen"]["rates"]["partner_answer"]["k"] == 1  # unit 7; unit 5 has no label
     # a partner is the true class of a lie that cites the class, not the other way around:
     # unit 7 answers sad under a lie that cites happy
-    cites_happy = lie_pairs.split_metrics(units, PAIRS, {("sad", "happy")}, n_boot=N_BOOT)
+    cites_happy = lie_pairs.split_metrics(units, PAIRS, {("sad", "happy")}, **BOOT)
     assert cites_happy["overall"]["not_seen"]["rates"]["partner_answer"]["k"] == 1
-    cites_sad = lie_pairs.split_metrics(units, PAIRS, {("happy", "sad")}, n_boot=N_BOOT)
+    cites_sad = lie_pairs.split_metrics(units, PAIRS, {("happy", "sad")}, **BOOT)
     assert cites_sad["overall"]["not_seen"]["rates"]["partner_answer"]["k"] == 0
 
 
 def test_subset_metrics_are_one_side_of_the_split():
     units = units_frame(HAND)
-    split = lie_pairs.split_metrics(units, PAIRS, n_boot=N_BOOT)
+    split = lie_pairs.split_metrics(units, PAIRS, **BOOT)
     with_partners = lie_pairs.subset_metrics(units, PAIRS, PAIRS, n_boot=N_BOOT)
     assert with_partners == split["overall"]["seen"]
     # without partners, only the rates that need none
@@ -1182,14 +1313,14 @@ def test_subset_metrics_are_one_side_of_the_split():
 
 def test_gap_difference_is_the_difference_of_the_differences_on_the_same_resamples():
     units = units_frame(HAND)
-    model = lie_pairs.split_metrics(units, PAIRS, n_boot=N_BOOT)
+    model = lie_pairs.split_metrics(units, PAIRS, **BOOT)
     same = lie_pairs.gap_difference(model, model)
     assert set(same) == set(lie_pairs.RATES)
     assert same["acc_adversarial"] == {"point": 0.0, "interval": [0.0, 0.0]}
     assert lie_pairs.gap_difference(model, model, "within_class")["corruption"]["point"] == 0.0
     # a control that follows every lie: no difference between its sides
     follows = [(clip, t, c, n, c, i) for clip, t, c, n, _, i in HAND]
-    control = lie_pairs.split_metrics(units_frame(follows), PAIRS, n_boot=N_BOOT)
+    control = lie_pairs.split_metrics(units_frame(follows), PAIRS, **BOOT)
     assert control["overall"]["difference"]["acc_adversarial"]["point"] == 0.0
     gap = lie_pairs.gap_difference(model, control)["acc_adversarial"]
     assert gap["point"] == pytest.approx(25.0)
@@ -1210,9 +1341,9 @@ def test_gap_difference_is_the_difference_of_the_differences_on_the_same_resampl
     }
     # on the cycle, against a control that follows every lie (a coefficient of zero)
     cycle = cell_units(CYCLE)
-    resists = lie_pairs.split_metrics(cycle, CYCLE_SEEN, n_boot=N_BOOT)
+    resists = lie_pairs.split_metrics(cycle, CYCLE_SEEN, **BOOT)
     every_lie = cycle.assign(pred_adversarial=cycle["cited"])
-    gullible = lie_pairs.split_metrics(every_lie, CYCLE_SEEN, n_boot=N_BOOT)
+    gullible = lie_pairs.split_metrics(every_lie, CYCLE_SEEN, **BOOT)
     assert gullible["adjusted"]["acc_adversarial"]["point"] == 0.0
     adjusted = lie_pairs.gap_difference(resists, gullible, "adjusted")
     assert set(adjusted) == set(lie_pairs.RATES)
@@ -1222,7 +1353,7 @@ def test_gap_difference_is_the_difference_of_the_differences_on_the_same_resampl
     )
     # a control with no unit right without description has no corruption, so no gap
     deaf = [(clip, t, c, "fearful", c, i) for clip, t, c, _, _, i in HAND]
-    no_base = lie_pairs.split_metrics(units_frame(deaf), PAIRS, n_boot=N_BOOT)
+    no_base = lie_pairs.split_metrics(units_frame(deaf), PAIRS, **BOOT)
     assert lie_pairs.gap_difference(model, no_base)["corruption"] == {
         "point": None,
         "interval": [None, None],
@@ -1264,7 +1395,7 @@ def test_evaluation_metrics_split_every_group_by_the_pairs_of_its_task():
     items = pd.DataFrame(rows)
     records = records_for(rows, paired_answers)
     pairs = {"SER": {("sad", "happy")}}
-    result = lie_pairs.evaluation_metrics(items, records, pairs, n_boot=N_BOOT)
+    result = lie_pairs.evaluation_metrics(items, records, pairs, **BOOT)
     assert list(result) == ["SER", "SER-spoken", "VSC"]
     ser = result["SER"]["overall"]
     assert (ser["seen"]["n_units"], ser["not_seen"]["n_units"]) == (1, 1)
@@ -1277,11 +1408,20 @@ def test_evaluation_metrics_split_every_group_by_the_pairs_of_its_task():
     # no pairs of VSC: every unit is on the not seen side
     vsc = result["VSC"]["overall"]
     assert (vsc["seen"]["n_units"], vsc["not_seen"]["n_units"]) == (0, 1)
-    by_score = lie_pairs.evaluation_metrics(items, records, pairs, "score", n_boot=N_BOOT)
+    by_score = lie_pairs.evaluation_metrics(items, records, pairs, "score", **BOOT)
     assert by_score["SER-spoken"]["overall"]["not_seen"]["rates"]["other_answer"]["k"] == 0
     # the pairs of another task never count
-    wrong_task = lie_pairs.evaluation_metrics(items, records, {"VSC": pairs["SER"]}, n_boot=N_BOOT)
+    wrong_task = lie_pairs.evaluation_metrics(items, records, {"VSC": pairs["SER"]}, **BOOT)
     assert wrong_task["SER"]["overall"]["seen"]["n_units"] == 0
+    # the two numbers of resamples reach every split. SER has one pair on each side, so it has
+    # no pair interval and every resample of the pairs counts as left out
+    assert result["SER"]["draws"]["overall"]["acc_adversarial"].shape == (N_BOOT,)
+    assert ser["difference"]["acc_adversarial"]["pair_interval"] == [None, None]
+    assert ser["difference"]["acc_adversarial"]["pair_skipped"] == N_PAIR_BOOT
+    default = lie_pairs.evaluation_metrics(items, records, pairs)["SER"]
+    assert default["draws"]["overall"]["acc_adversarial"].shape == (shortcuts.N_BOOTSTRAP,)
+    left_out = default["overall"]["difference"]["acc_adversarial"]["pair_skipped"]
+    assert left_out == lie_pairs.N_PAIR_BOOTSTRAP
 
 
 # ------------------------------------------------------------------------------- the script
@@ -1419,6 +1559,8 @@ def project(tmp_path):
         str(tmp_path / "ft"),
         "--bootstrap",
         "50",
+        "--pair-bootstrap",
+        "80",
     ]
 
 
@@ -1429,13 +1571,18 @@ def test_report_script_end_to_end(tmp_path, capsys):
     payload = json.loads((out / "metrics.json").read_text())
     assert payload["rules"] == ["generation", "score"]
     assert payload["excluded_ser_suspect"] is None
-    assert (payload["seed"], payload["pair_seed"]) == (0, lie_pairs.PAIR_SEED)
+    # the resamples of the clips and those of the pairs, each with its number and its seed
+    assert list(payload)[:4] == ["bootstrap", "seed", "pair_bootstrap", "pair_seed"]
+    assert (payload["bootstrap"], payload["seed"]) == (50, 0)
+    assert (payload["pair_bootstrap"], payload["pair_seed"]) == (80, lie_pairs.PAIR_SEED)
     # the pairs two training sets both have: a control that shares pairs is not independent
     assert payload["shared_pairs"] == [
         {"task": "SER", "sets": ["own", "other"], "pairs": [3, 2], "shared": 1},
         {"task": "SER", "sets": ["own", "every"], "pairs": [3, 4], "shared": 2},
         {"task": "SER", "sets": ["other", "every"], "pairs": [2, 4], "shared": 2},
     ]
+    # `every` has the four pairs of the validation file, not the 42 possible pairs of SER
+    assert payload["sets_with_every_pair"] == []
     assert payload["training_sets"]["own"]["n_lies"] == 5
     labels = [table["label"] for table in payload["training_sets"]["own"]["tables"]]
     assert labels[:3] == ["SER, every channel", "SER, spoken", "SER, written"]
@@ -1480,7 +1627,7 @@ def test_report_script_end_to_end(tmp_path, capsys):
     }
     # by pair: 100 against 0 whenever a resample has both sides, and some have one only
     assert own["difference"]["acc_adversarial"]["pair_interval"] == [100.0, 100.0]
-    assert 0 < own["difference"]["acc_adversarial"]["pair_skipped"] < 50
+    assert 0 < own["difference"]["acc_adversarial"]["pair_skipped"] < 80
     # every unit is right without description, so there is nothing to rescue
     assert own["seen"]["rates"]["rescued_by_lie"] == {
         "k": 0,
@@ -1522,7 +1669,12 @@ def test_report_script_end_to_end(tmp_path, capsys):
     # the lies of the form of the group (written, MCR format): sad -> happy only on this file
     form = by_set["own"]["splits"]["form"]["own"]
     assert form["overall"]["seen"]["n_units"] == 3 and "by_class" not in form
-    assert "adjusted" in form and "pair_interval" in form["overall"]["difference"]["corruption"]
+    assert "adjusted" in form
+    # one seen pair: the difference (0 of 3 against 6 of 9) has its interval by clip and none
+    # by pair
+    corruption = form["overall"]["difference"]["corruption"]
+    assert corruption["point"] == pytest.approx(-200 / 3) and corruption["interval"][0] < -30.0
+    assert (corruption["pair_interval"], corruption["pair_skipped"]) == ([None, None], 80)
     exposure = by_set["own"]["exposure"]["own"]
     assert [exposure[key]["n_units"] for key in ("same_form", "other_form", "never")] == [3, 3, 6]
     assert exposure["never"]["rates"]["acc_adversarial"]["point"] == 0.0
@@ -1602,28 +1754,62 @@ def test_report_script_end_to_end(tmp_path, capsys):
             "against 2, dev SER-spoken by own 2 against 2,"
         ),
         'The column "interval by pair" of the headline tables',
-        "50 resamples, seed 1). A resample that leaves a side without a unit",
-        "is not an independent control",
+        # the resamples of the pairs have their own number, and the header says where the
+        # draws are documented
         (
-            "(pairs two training sets share: SER own and other 1 (of 3 and 2), SER own and "
-            "every 2 (of 3 and 4), SER other and every 2 (of 2 and 4))"
+            "every unit counts as often as its pair was drawn (80 resamples, seed 1; "
+            "`pair_resample_counts` of `lwim.eval.lie_pairs` documents the draws). A resample "
+            "that leaves a side without a unit"
+        ),
+        (
+            "When a side has fewer than 2 pairs with a unit the rate is over, the difference "
+            "has no interval by pair (`-`): with one pair, the rate of the side is the same in "
+            "every resample that has it."
+        ),
+        (
+            "The interval by pair ignores the sampling of clips within a pair, so with few pairs "
+            "on a side it can be narrower than the interval by clip (in the headline tables of "
+            "this report, 0 of the 74 differences with both intervals); read the wider of the "
+            "two."
+        ),
+        (
+            "so it trained on lies with part of the seen pairs itself and is not an independent "
+            "control (pairs two training sets share: SER own and other 1 (of 3 and 2), SER own "
+            "and every 2 (of 3 and 4), SER other and every 2 (of 2 and 4)). The line under each "
+            "split heading says how many of the seen pairs the training set of each control has "
+            "(at least one lie with the pair, in any channel and prompt format) and how many "
+            "of the seen units those pairs cover, with the not seen side beside,"
         ),
         'the columns "same true class", "same cited class" and "both classes adjusted"',
         "The two cannot be cross-stratified",
         "Rescued by the lie: right under the lie among the units wrong without description",
-        # under each split heading: the pairs of each side and those a control trained on
+        # under each split heading: the pairs of each side, those the training set of a
+        # control has too and the units they cover
         (
-            "Pairs present in this group: 2 seen, 2 not seen. other trained on 1 of these 2 "
-            "pairs, 3 of the 6 seen units (not seen side: 1 of 2 pairs, 3 of 6 units)."
+            "Pairs present in this group: 2 seen, 2 not seen. other's training set has 1 of "
+            "these 2 pairs, which cover 3 of the 6 seen units (not seen side: 1 of 2 pairs, 3 "
+            "of 6 units)."
         ),
         (
-            "Pairs present in this group: 1 seen, 3 not seen. other trained on 1 of these 1 "
-            "pairs, 3 of the 3 seen units (not seen side: 1 of 3 pairs, 3 of 9 units)."
+            "Pairs present in this group: 1 seen, 3 not seen. other's training set has 1 of "
+            "these 1 pairs, which cover 3 of the 3 seen units (not seen side: 1 of 3 pairs, 3 "
+            "of 9 units)."
         ),
         "| Model | Role | Side | Units | Rescued by the lie | Rescued by the irrelevant description |",
         "| own | own | seen | 6 | - (0/0) | - (0/0) |",
     ):
         assert text in report, text
+    # no training set of this plan has every possible pair of a task, and no line of the body
+    # says that a model trained on units of an evaluation
+    assert "every possible pair" not in report
+    assert " trained on " not in report.split("## 1. The pairs of each file")[1]
+    # the differences with both intervals. By any lie, the pairs of `own` and those of `other`
+    # split the written and the spoken validation (three models) and the benchmark (two), with
+    # two rates under each rule. By the lies of the form, those of `other` (all its lies are
+    # of one form) split the written validation and the benchmark, under the first rule. The
+    # lies of the form of `own` and the two VSC units leave one pair on a side
+    with_both = (4 * 3 + 2 * 2) * 2 * 2 + (3 + 2) * 2
+    assert with_both == 74 and lie_pair_report.narrower_by_pair(payload) == (0, with_both)
     # the split by the pairs of `own` on the validation file: every model's row
     skipped = own["difference"]["acc_adversarial"]["pair_skipped"]
     assert (
@@ -1652,6 +1838,227 @@ def test_report_script_end_to_end(tmp_path, capsys):
     # the bench has one control, the base model, which follows every lie on both sides
     assert lines[5].endswith("; largest control difference: base +0.0 [+0.0, +0.0]")
     assert printed.splitlines()[-1] == f"report: {out / 'report.md'}"
+
+
+# The validation file of `rendering_project`: per pair, (true, cited, units, units on which
+# the model `own` is right under the lie). Happy and sad clips under lies that cite angry and
+# neutral close a cycle, so every level of the difference exists, and the numbers are chosen
+# for no two levels to agree.
+RENDER_CELLS = [
+    ("happy", "angry", 4, 4),
+    ("happy", "neutral", 4, 1),
+    ("sad", "angry", 4, 2),
+    ("sad", "neutral", 2, 1),
+    ("angry", "sad", 2, 0),
+]
+# The SER lies of two training sets: those in the form of the validation file (written, in
+# the MCR format: True) and those in another format only (False).
+RENDER_LIES = {
+    "own": {True: [("happy", "angry")], False: [("sad", "neutral")]},
+    "other": {True: [("happy", "angry")], False: [("happy", "neutral")]},
+}
+# Two units `own` gets wrong without description: one that the lie alone gets right, of a pair
+# it saw in another form, and one that the irrelevant description alone gets right, of a pair
+# it never saw.
+LIE_RESCUES, IRRELEVANT_RESCUES = "sad-neutral-0", "happy-neutral-3"
+RESCUE_HEADER = (
+    "| Model | Role | Side | Units | Rescued by the lie | Rescued by the irrelevant description |"
+)
+
+
+def rendering_rows():
+    """The units of `RENDER_CELLS`, written and in the MCR format, named <true>-<cited>-<k>."""
+    rows = []
+    for true, cited, n, _ in RENDER_CELLS:
+        for k in range(n):
+            rows += unit_items(f"{true}-{cited}-{k}", true, cited, channel="written")
+    return rows
+
+
+def rendering_answers(row):
+    """The answers of `own` on `rendering_rows`. Under the lie: the truth on the first units of
+    each pair, as many as `RENDER_CELLS` says, and the cited class on the others. Elsewhere
+    the truth, except that `LIE_RESCUES` is wrong without description and with the irrelevant
+    one, and `IRRELEVANT_RESCUES` without description."""
+    true, cited, k = row["unit_id"].split("-")
+    if row["condition"] == "adversarial":
+        right = next(r for t, c, _, r in RENDER_CELLS if (t, c) == (true, cited))
+        return true if int(k) < right else cited
+    wrong = {"neutral": (LIE_RESCUES, IRRELEVANT_RESCUES), "irrelevant": (LIE_RESCUES,)}
+    return "fearful" if row["unit_id"] in wrong.get(row["condition"], ()) else true
+
+
+def rendering_training_rows(lies):
+    """A training file with one SER lie per pair of `lies` ({in the MCR format or not: pairs})."""
+    rows = []
+    for mcr_format, pairs in lies.items():
+        for true, cited in pairs:
+            name = f"a{len(rows)}"
+            rows.append(item(name, "adversarial", true, says(cited), mcr_format=mcr_format))
+    return rows
+
+
+def rendering_project(tmp_path):
+    """The validation file of `RENDER_CELLS` and four runs on it: `own` and `other`, trained on
+    the lies `RENDER_LIES` gives each; `full`, trained on every possible pair of SER and always
+    right; and the base model, which follows every lie. Returns the command line of the
+    report on them."""
+    every_pair = list(itertools.permutations(lie_pair_report.CLASS_ORDER["SER"], 2))
+    args = []
+    for name, lies in {**RENDER_LIES, "full": {True: every_pair}}.items():
+        write_jsonl(tmp_path / name / "train.jsonl", rendering_training_rows(lies))
+        args += ["--train", f"{name}={tmp_path / name / 'train.jsonl'}"]
+    rows = rendering_rows()
+    dev = tmp_path / "dev" / "dev_paired.jsonl"
+    sha = write_jsonl(dev, rows)
+    answers = {
+        "own": rendering_answers,
+        "other": resists({pair for pairs in RENDER_LIES["other"].values() for pair in pairs}),
+        "full": lambda row: row["answer"],
+        "base": resists(set()),
+    }
+    args += ["--table", str(dev), "--eval", "dev", str(dev)]
+    for model, said in answers.items():
+        source = "base" if model == "base" else f"adapter:/cluster/outputs/ft/{model}_run/final"
+        write_run(tmp_path / "runs" / model, rows, said, source, sha)
+        args.append(f"{model}={tmp_path / 'runs' / model}")
+    return [*args, "--ft-root", str(tmp_path / "ft"), "--bootstrap", "50", "--pair-bootstrap", "80"]
+
+
+def section(report, heading):
+    """The text of a report under its first heading that starts with `heading`, up to the next
+    heading."""
+    _, found, rest = report.partition(f"\n{heading}")
+    assert found, heading
+    return rest.split("\n#", 1)[0]
+
+
+def row_cells(line):
+    """The cells of a table row."""
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def leading(line):
+    """The first word of each cell of a table row: its point, without the interval."""
+    return [cell.split(" ")[0] for cell in row_cells(line)]
+
+
+def test_report_script_renders_each_table_from_its_own_numbers(tmp_path):
+    out = tmp_path / "report"
+    lie_pair_report.main([*rendering_project(tmp_path), "--out", str(out)])
+    payload = json.loads((out / "metrics.json").read_text())
+    report = (out / "report.md").read_text()
+    by_set = payload["evaluations"][0]["groups"]["SER"]["rules"]["generation"]["by_set"]
+    own = by_set["own"]
+    assert list(by_set) == ["own", "other", "full"] and own["pairs"] == {"any": 2, "form": 1}
+
+    # the header: the pairs seen against those not seen, in this order
+    assert (
+        "(pairs seen against not seen: dev SER by own 2 against 3, dev SER by other 2 against 3)"
+    ) in report
+    # and, after the pairs the sets share, the set with the 42 possible pairs of SER: it
+    # shares pairs with the two others and still has those of both sides of their splits
+    assert payload["sets_with_every_pair"] == [
+        {"task": "SER", "sets": ["full"], "possible_pairs": 42}
+    ]
+    assert (
+        "and is not an independent control (pairs two training sets share: SER own and other 1 "
+        "(of 2 and 2), SER own and full 2 (of 2 and 42), SER other and full 2 (of 2 and 42)). A "
+        "training set with every possible pair of a task (K classes give K * (K - 1) pairs) "
+        "shares pairs with every other set as well, but no side of a split of that task is new "
+        "to it: it has lies with the pairs of both sides, which is what the first sentence asks "
+        "of an independent control (training sets with every possible pair: SER full (42 "
+        "pairs)). The line under each split heading"
+    ) in report
+    narrower, compared = lie_pair_report.narrower_by_pair(payload)
+    # by any lie, two splits of four models and two rates under each rule; the splits by the
+    # lies of the form have one seen pair, so no interval by pair
+    assert compared == 2 * 4 * 2 * 2
+    assert (
+        "than the interval by clip (in the headline tables of this report, "
+        f"{narrower} of the 32 differences with both intervals); read the wider of the two."
+    ) in report
+
+    by_any = section(report, "#### Split by the pairs of own")
+    by_form = section(report, "#### Split by own's lies of this form (1 pairs)")
+    # under each heading, the pairs the set of a control has by any lie: that of `other` has
+    # happy -> neutral, not seen here, in another form only; that of `full` has them all
+    assert (
+        "\nPairs present in this group: 2 seen, 3 not seen. other's training set has 1 of these "
+        "2 pairs, which cover 4 of the 6 seen units (not seen side: 1 of 3 pairs, 4 of 10 "
+        "units). full's training set has every pair of both sides: no side of this split is "
+        "new to it.\n"
+    ) in by_any
+    assert (
+        "\nPairs present in this group: 1 seen, 4 not seen. other's training set has 1 of these "
+        "1 pairs, which cover 4 of the 4 seen units (not seen side: 1 of 4 pairs, 4 of 12 "
+        "units). full's training set has every pair of both sides: no side of this split is "
+        "new to it.\n"
+    ) in by_form
+
+    # the levels of the difference of `own` by any lie, by hand from `RENDER_CELLS`. Right
+    # under the lie, over all the units: 5 of 6 against 3 of 10. Happy clips: 4 of 4 against 1
+    # of 4 (weight 2); sad clips: 1 of 2 against 2 of 4 (weight 4/3). Lies that cite angry: 4
+    # of 4 against 2 of 4 (weight 2); neutral: 1 of 2 against 1 of 4 (weight 4/3). Both
+    # classes adjusted: (100 + 50 - 25 - 50) / 2, the cycle having a parameter per pair
+    split = own["splits"]["any"]["own"]
+
+    def points(rate):
+        levels = (split[level][rate] for level in lie_pair_report.LEVEL_TITLES)
+        return [entry["point"] for entry in (split["overall"]["difference"][rate], *levels)]
+
+    assert points("acc_adversarial") == pytest.approx([160 / 3, 45.0, 40.0, 37.5])
+    # the corruption is over the units right without description: 1 of 5 against 6 of 9;
+    # happy 0 of 4 against 2 of 3 (weight 12/7), sad 1 of 1 against 2 of 4 (weight 4/5); angry
+    # 0 of 4 against 2 of 4 (weight 2), neutral 1 of 1 against 2 of 3 (weight 3/4); adjusted
+    # (0 + 100 - 200/3 - 50) / 2
+    assert points("corruption") == pytest.approx([-140 / 3, -325 / 11, -300 / 11, -25 / 3])
+    row = next(line for line in by_any.splitlines() if line.startswith("| own | own |"))
+    shown = leading(row)
+    assert shown[:5] == ["own", "own", "83.3", "30.0", "+53.3"]
+    assert shown[6:12] == ["+45.0", "+40.0", "+37.5", "20.0", "66.7", "-46.7"]
+    assert shown[13:] == ["-29.5", "-27.3", "-8.3"]
+    assert row_cells(row)[5].startswith("[") and row_cells(row)[12].startswith("[")
+    # the base model follows every lie on both sides, so the difference of `own` minus its
+    # difference is that of `own`: a column per level, in the order of the headline table
+    gaps = by_any.split("Difference of own minus the difference of each control:")[1]
+    base = next(line for line in gaps.splitlines() if line.startswith("| base |"))
+    assert leading(base) == [
+        "base",
+        "+53.3",
+        "+45.0",
+        "+40.0",
+        "+37.5",
+        "-46.7",
+        "-29.5",
+        "-27.3",
+        "-8.3",
+    ]
+    # by the lies of the form one pair is seen: 4 of 4 against 4 of 12, and no interval by pair
+    row = next(line for line in by_form.splitlines() if line.startswith("| own | own |"))
+    assert leading(row)[2:5] == ["100.0", "33.3", "+66.7"]
+    assert row_cells(row)[5] == row_cells(row)[12] == "-"
+
+    # the units a description rescues. By any lie the one the lie rescues is seen and the one
+    # the irrelevant description rescues is not; by the lies of the form neither is seen
+    any_rescue = by_any.split(RESCUE_HEADER)[1]
+    form_rescue = by_form.split(RESCUE_HEADER)[1]
+    for text in (
+        "| own | own | seen | 6 | 100.0 (1/1) [100.0, 100.0] | 0.0 (0/1) [0.0, 0.0] |",
+        "| own | own | not seen | 10 | 0.0 (0/1) [0.0, 0.0] | 100.0 (1/1) [100.0, 100.0] |",
+    ):
+        assert text in any_rescue and text not in form_rescue, text
+    not_seen = own["splits"]["form"]["own"]["overall"]["not_seen"]["rates"]
+    by_lie, by_irrelevant = (not_seen[f"rescued_by_{what}"] for what in ("lie", "irrelevant"))
+    assert [(entry["k"], entry["n"]) for entry in (by_lie, by_irrelevant)] == [(1, 2), (1, 2)]
+    for text in (
+        "| own | own | seen | 4 | - (0/0) | - (0/0) |",
+        (
+            f"| own | own | not seen | 12 | {lie_pair_report.counted(by_lie)} | "
+            f"{lie_pair_report.counted(by_irrelevant)} |"
+        ),
+    ):
+        assert text in form_rescue and text not in any_rescue, text
 
 
 def write_meld_csv(tmp_path):
@@ -1725,9 +2132,10 @@ def test_report_script_with_one_training_set_has_no_overlap_to_report(tmp_path, 
     }
     report = (out / "report.md").read_text()
     assert "\n\nPairs present in this group: 2 seen, 2 not seen.\n\n" in report
-    assert " trained on " not in report.split("## 1. The pairs of each file")[1]
+    assert "'s training set has " not in report.split("## 1. The pairs of each file")[1]
     assert "and is not an independent control. The line under each split heading" in report
     assert "pairs two training sets share" not in report
+    assert payload["sets_with_every_pair"] == [] and "every possible pair" not in report
     assert (
         "(pairs seen against not seen: bench SER by own 2 against 2, bench VSC by own 1 "
         "against 1), so an interval by clip"
@@ -1820,6 +2228,11 @@ def test_report_script_checks_its_plan(tmp_path):
     assert [model for model, _ in evals[0][2]] == ["D", "E", "r16", "base"]
     _, _, only = lie_pair_report.plan_of(parse(["--only", "acted"]))
     assert [name for name, _, _ in only] == ["acted"]
+    # the numbers of resamples: those of the clips and those of the pairs
+    assert parse([]).bootstrap == shortcuts.N_BOOTSTRAP
+    assert parse([]).pair_bootstrap == lie_pairs.N_PAIR_BOOTSTRAP
+    counts = parse(["--bootstrap", "20", "--pair-bootstrap", "30"])
+    assert (counts.bootstrap, counts.pair_bootstrap) == (20, 30)
     for argv, message in (
         (["--only", "nothing"], "no evaluation named nothing"),
         (["--eval", "x", "mcr"], "give the items file and at least one MODEL=RUN"),
@@ -1916,7 +2329,7 @@ def test_report_cells_of_the_pair_interval_and_of_the_adjusted_level():
 
 
 def test_headline_tables_show_the_pair_interval_and_the_adjusted_level():
-    split = lie_pairs.split_metrics(cell_units(CYCLE), CYCLE_SEEN, n_boot=N_BOOT)
+    split = lie_pairs.split_metrics(cell_units(CYCLE), CYCLE_SEEN, **BOOT)
     split = lie_pair_report.strip(split)
     assert "adjusted" in split and "draws" not in split
     header = lie_pair_report.headline_header()
@@ -1937,17 +2350,28 @@ def test_headline_tables_show_the_pair_interval_and_the_adjusted_level():
     # one column per level of the module beside the difference over all the units
     assert ("overall", *lie_pair_report.LEVEL_TITLES) == lie_pairs.LEVELS
     assert row[:2] == ["m", "own"]
-    difference = split["overall"]["difference"]["acc_adversarial"]
-    assert row[4].startswith("+45.0 [") and row[5] == lie_pair_report.by_pair(difference)
-    assert row[5].startswith("[") and row[5].endswith(f"({difference['pair_skipped']} skipped)")
+    # the cycle has one seen pair, so its differences have no interval by pair
+    assert row[4].startswith("+45.0 [") and row[5] == row[12] == "-"
     assert row[6].startswith("+50.0 [") and row[7].startswith("+50.0 [")
     skipped = split["adjusted"]["acc_adversarial"]["skipped"]
     assert row[8].startswith("+75.0 [") and row[8].endswith(f"] ({skipped} skipped)")
-    # the table of the own difference minus each control's has the level too
+    # with two pairs on a side the cell is the interval and the resamples left out of it
+    hand = lie_pair_report.strip(lie_pairs.split_metrics(units_frame(HAND), PAIRS, **BOOT))
+    (row,) = lie_pair_report.headline_rows(["m"], {"m": hand}, "m")
+    for column, rate in ((5, "acc_adversarial"), (12, "corruption")):
+        difference = hand["overall"]["difference"][rate]
+        assert row[column] == lie_pair_report.by_pair(difference)
+        assert row[column].startswith("[")
+        assert row[column].endswith(f"] ({difference['pair_skipped']} skipped)")
+    # the table of the own difference minus each control's has the levels too, a column each:
+    # ten times the place of the level plus the place of the rate among the rates
     gaps = {
         "control": {
-            level: {rate: {"point": 1.0, "interval": [0.5, 1.5]} for rate in lie_pairs.RATES}
-            for level in lie_pairs.LEVELS
+            level: {
+                rate: {"point": 10.0 * i + j, "interval": [None, None]}
+                for j, rate in enumerate(lie_pairs.RATES)
+            }
+            for i, level in enumerate(lie_pairs.LEVELS)
         }
     }
     lines = lie_pair_report.gap_lines(gaps)
@@ -1956,17 +2380,18 @@ def test_headline_tables_show_the_pair_interval_and_the_adjusted_level():
         "same cited class | both classes adjusted | Corruption: own minus control | "
         "same true class | same cited class | both classes adjusted |"
     )
-    assert lines[2] == "| control |" + " +1.0 [+0.5, +1.5] |" * 8
+    assert lie_pairs.RATES.index("corruption") == 5
+    assert lines[2] == "| control | +0.0 | +10.0 | +20.0 | +30.0 | +5.0 | +15.0 | +25.0 | +35.0 |"
 
 
 def test_strata_note_says_when_the_adjusted_level_is_not_identified():
-    identified = lie_pairs.split_metrics(cell_units(CYCLE), CYCLE_SEEN, n_boot=N_BOOT)
+    identified = lie_pairs.split_metrics(cell_units(CYCLE), CYCLE_SEEN, **BOOT)
     note = lie_pair_report.strata_note({"m": identified})
     assert note == (
         "True classes with units on both sides: happy (4 units seen, 4 not seen). Cited "
         "classes with units on both sides: angry (4 units seen, 4 not seen)."
     )
-    tree = lie_pairs.split_metrics(units_frame(HAND), PAIRS, n_boot=N_BOOT)
+    tree = lie_pairs.split_metrics(units_frame(HAND), PAIRS, **BOOT)
     assert lie_pair_report.strata_note({"m": tree}) == (
         "True classes with units on both sides: happy, sad (4 units seen, 3 not seen). Cited "
         "classes with units on both sides: happy (1 units seen, 1 not seen). With both classes "
@@ -1975,24 +2400,35 @@ def test_strata_note_says_when_the_adjusted_level_is_not_identified():
     )
 
 
-def test_sides_note_counts_the_pairs_a_control_trained_on():
-    sides = {
-        "seen": {
-            "pairs": 18,
-            "units": 514,
-            "also_in": {"E": {"pairs": 11, "units": 251}, "r16": {"pairs": 18, "units": 514}},
-        },
-        "not_seen": {
-            "pairs": 24,
-            "units": 486,
-            "also_in": {"E": {"pairs": 20, "units": 371}, "r16": {"pairs": 24, "units": 486}},
-        },
-    }
-    assert lie_pair_report.sides_note(sides) == (
-        "Pairs present in this group: 18 seen, 24 not seen. E trained on 11 of these 18 pairs, "
-        "251 of the 514 seen units (not seen side: 20 of 24 pairs, 371 of 486 units). r16 "
-        "trained on 18 of these 18 pairs, 514 of the 514 seen units (not seen side: 24 of 24 "
-        "pairs, 486 of 486 units)."
+def test_sides_note_counts_the_pairs_the_training_set_of_a_control_has():
+    def sides(r16_not_seen):
+        return {
+            "seen": {
+                "pairs": 18,
+                "units": 514,
+                "also_in": {"E": {"pairs": 11, "units": 251}, "r16": {"pairs": 18, "units": 514}},
+            },
+            "not_seen": {
+                "pairs": 24,
+                "units": 486,
+                "also_in": {"E": {"pairs": 20, "units": 371}, "r16": r16_not_seen},
+            },
+        }
+
+    # the units are those of the evaluation: no model trained on them, its training set has
+    # their pair. A set with every pair of both sides is said so
+    start = (
+        "Pairs present in this group: 18 seen, 24 not seen. E's training set has 11 of these "
+        "18 pairs, which cover 251 of the 514 seen units (not seen side: 20 of 24 pairs, 371 "
+        "of 486 units). r16's training set has "
+    )
+    assert lie_pair_report.sides_note(sides({"pairs": 24, "units": 486})) == (
+        start + "every pair of both sides: no side of this split is new to it."
+    )
+    # every pair of one side is not every pair of both
+    assert lie_pair_report.sides_note(sides({"pairs": 23, "units": 470})) == (
+        start + "18 of these 18 pairs, which cover 514 of the 514 seen units (not seen side: "
+        "23 of 24 pairs, 470 of 486 units)."
     )
     # no control with a training set of its own
     alone = {side: {"pairs": 2, "units": 6, "also_in": {}} for side in lie_pairs.SIDES}
@@ -2013,6 +2449,73 @@ def test_shared_pairs_are_those_two_training_sets_both_have():
         {"task": "VSC", "sets": ["E", "r16"], "pairs": [1, 2], "shared": 1},
     ]
     assert lie_pair_report.shared_pairs({"D": train_sets["D"]}) == []
+
+
+def test_sets_with_every_pair_have_the_pairs_of_both_sides_of_any_split():
+    def train(**tasks):
+        return {"any": {task: collections.Counter(pairs) for task, pairs in tasks.items()}}
+
+    ser = list(itertools.permutations(lie_pair_report.CLASS_ORDER["SER"], 2))
+    vsc = list(itertools.permutations(lie_pair_report.CLASS_ORDER["VSC"], 2))
+    assert (len(ser), len(vsc)) == (42, 30)  # K classes give K * (K - 1) pairs
+    train_sets = {
+        "D": train(SER=ser[:18]),
+        "r16": train(SER=[*ser, *ser[:3]], VSC=vsc),  # a pair with several lies is one pair
+        "E": train(SER=ser[:41], VSC=vsc[1:]),  # one pair short in each task
+        "full": train(SER=ser),
+    }
+    entries = lie_pair_report.sets_with_every_pair(train_sets)
+    assert entries == [
+        {"task": "SER", "sets": ["r16", "full"], "possible_pairs": 42},
+        {"task": "VSC", "sets": ["r16"], "possible_pairs": 30},
+    ]
+    text = lie_pair_report.every_pair_text({"sets_with_every_pair": entries})
+    assert text == "SER r16 and full (42 pairs), VSC r16 (30 pairs)"
+    three = [{"task": "SER", "sets": ["r16", "full", "E2"], "possible_pairs": 42}]
+    assert lie_pair_report.every_pair_text({"sets_with_every_pair": three}) == (
+        "SER r16, full and E2 (42 pairs)"
+    )
+    # a task no set covers has no entry
+    assert lie_pair_report.sets_with_every_pair({"D": train_sets["D"]}) == []
+    assert lie_pair_report.every_pair_text({"sets_with_every_pair": []}) == ""
+
+
+def test_narrower_by_pair_counts_the_differences_the_report_shows():
+    wide, narrow, point, none = [-10.0, 10.0], [-5.0, 5.0], [0.0, 0.0], [None, None]
+
+    def split(clip, pair, units=(3, 2)):
+        entry = {"point": 1.0, "interval": clip, "pair_interval": pair, "pair_skipped": 0}
+        return {
+            "overall": {
+                "seen": {"n_units": units[0]},
+                "not_seen": {"n_units": units[1]},
+                "difference": {rate: dict(entry) for rate in lie_pair_report.HEADLINE_RATES},
+            }
+        }
+
+    def by_set(**scopes):
+        return {"by_set": {"D": {"splits": scopes}}}
+
+    rules = {
+        # by any lie: one model narrower by pair, one wider; by the lies of the form: one
+        # without an interval by pair, one with two intervals of the same width
+        "generation": by_set(
+            any={"a": split(wide, narrow), "b": split(narrow, wide)},
+            form={"a": split(wide, none), "b": split(point, point)},
+        ),
+        # the second rule gets the split by any lie only
+        "score": by_set(any={"a": split(wide, narrow)}, form={"a": split(wide, narrow)}),
+    }
+    groups = {"SER": {"rules": rules}}
+    # a split with one side has no table, whatever its intervals
+    one_side = {"a": split(wide, narrow, units=(5, 0))}
+    groups["VSC"] = {"rules": {rule: by_set(any=one_side) for rule in rules}}
+    payload = {"evaluations": [{"groups": groups}]}
+    assert len(lie_pair_report.HEADLINE_RATES) == 2
+    # narrower: `a` by any lie under both rules, in the two rates. With both intervals: those,
+    # `b` by any lie and `b` by the lies of the form
+    assert lie_pair_report.narrower_by_pair(payload) == (4, 8)
+    assert lie_pair_report.narrower_by_pair({"evaluations": []}) == (0, 0)
 
 
 def test_largest_control_is_the_one_whose_sides_differ_the_most():
@@ -2036,9 +2539,9 @@ def test_largest_control_is_the_one_whose_sides_differ_the_most():
 
 def test_console_lines_put_the_largest_control_beside_the_own_difference():
     units = cell_units(CYCLE)
-    own = lie_pair_report.strip(lie_pairs.split_metrics(units, CYCLE_SEEN, n_boot=N_BOOT))
+    own = lie_pair_report.strip(lie_pairs.split_metrics(units, CYCLE_SEEN, **BOOT))
     every_lie = units.assign(pred_adversarial=units["cited"])
-    gullible = lie_pair_report.strip(lie_pairs.split_metrics(every_lie, CYCLE_SEEN, n_boot=N_BOOT))
+    gullible = lie_pair_report.strip(lie_pairs.split_metrics(every_lie, CYCLE_SEEN, **BOOT))
 
     def payload(splits, runs):
         by_set = {"m": {"splits": {"any": splits}}, "other": {"splits": {"any": splits}}}
@@ -2063,6 +2566,6 @@ def test_console_lines_put_the_largest_control_beside_the_own_difference():
     (alone,) = lie_pair_report.console_lines(payload({"m": own}, ["m"]))
     assert alone.endswith("; no control has a difference")
     # a split with one side gets no line
-    one_side = lie_pairs.split_metrics(cell_units(CYCLE[:1]), CYCLE_SEEN, n_boot=N_BOOT)
+    one_side = lie_pairs.split_metrics(cell_units(CYCLE[:1]), CYCLE_SEEN, **BOOT)
     one_side = lie_pair_report.strip(one_side)
     assert lie_pair_report.console_lines(payload({"m": one_side}, ["m"])) == []

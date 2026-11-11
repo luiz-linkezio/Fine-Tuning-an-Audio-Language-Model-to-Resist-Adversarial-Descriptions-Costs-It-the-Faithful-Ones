@@ -60,10 +60,12 @@ by true class.
 
 A model split by the pairs of a set it did not train on is the control for what is left: its
 difference does not come from that training. It is an independent control only when its own
-training treats the two sides alike. Two sets made by the same pairing function share pairs, so
-such a control trained on part of the seen side itself: `pair_sides` counts the pairs and the
-units of each side that another training set has too. `gap_difference` subtracts the
-difference of a control from that of the model, on the same resamples.
+training treats the two sides alike: it has lies with the pairs of both sides, or of neither.
+Two sets made by the same pairing function share part of their pairs, so such a control
+trained on lies with part of the seen pairs itself, while a set with every possible pair has
+those of both sides of any split. `pair_sides` counts the pairs of each side that another
+training set has too, and the units they cover. `gap_difference` subtracts the difference of a
+control from that of the model, on the same resamples.
 
 Intervals: bootstrap clustered by clip, as `lwim.eval.shortcuts` (1,000 resamples, seed 0): the
 clips of the group are drawn with replacement and every unit counts as often as its clip. The
@@ -71,12 +73,17 @@ draws depend only on the clips and the seed, so two models on the same units sha
 group uses the same seed: no number here combines two groups. Seen or not seen is a property
 of the pair, though, and a split has few pairs on each side, so an interval by clip understates
 the uncertainty of "seen pairs against unseen pairs". The difference over all the units also
-has a `pair_interval`: the pairs present in the group are drawn with replacement instead, with
-a seed of their own (`PAIR_SEED`), and every unit counts as often as its pair
-(`pair_resample_weights`). A resample in which a difference does not exist is left out of its
-interval and counted: for the pair interval one that leaves a side without a unit the rate is
-over (`pair_skipped`), for the adjusted level one in which the indicator is not identified
-(`skipped`).
+has a `pair_interval`: the pairs present in the group are drawn with replacement instead and
+every unit counts as often as its pair. These resamples have a seed of their own (`PAIR_SEED`)
+and there are more of them (`N_PAIR_BOOTSTRAP`), so that the ends of the interval carry less
+Monte Carlo error. `pair_resample_counts` says how they are drawn and `split_metrics` how a
+resample gives a difference: enough to reproduce the interval to the last digit. The pair
+interval ignores the sampling of clips within a pair, so with few pairs on a side it can be
+narrower than the clip interval: read the wider of the two. With fewer than `MIN_SIDE_PAIRS`
+pairs on a side there is no pair interval. A resample in which a difference does not exist is
+left out of its interval and counted: for the pair interval one that leaves a side without a
+unit the rate is over (`pair_skipped`), for the adjusted level one in which the indicator is
+not identified (`skipped`).
 `subset_metrics` gives the same rates for the units of any set of pairs, and `pair_rows` the
 reading per pair, with the most frequent answers under the lie.
 """
@@ -110,6 +117,13 @@ BASE_RATES = (
 PARTNER_RATES = ("partner_answer", "partner_neutral", "partner_irrelevant")  # need training pairs
 RATES = (*BASE_RATES, *PARTNER_RATES)
 PAIR_SEED = shortcuts.BOOTSTRAP_SEED + 1  # of the resamples of pairs: not the draws of the clips
+# The resamples of pairs: more than those of the clips. The ends of a percentile interval carry
+# the Monte Carlo error of the draws, and a resample of pairs costs sums over the pairs only.
+N_PAIR_BOOTSTRAP = 10_000
+# A side needs this many pairs with a unit the rate is over for the difference to have a pair
+# interval. With one pair, the rate of the side is the same in every resample that has it: the
+# resamples of the pairs do not see the sampling of the clips within a pair.
+MIN_SIDE_PAIRS = 2
 # The adjusted level. The class columns of its fit are collinear (those of the true classes add
 # up to one, and so do those of the cited classes), hence a pseudo-inverse: a singular value
 # below this share of the largest is zero. With whole units as weights, those that are not
@@ -581,23 +595,45 @@ def _adjusted(terms, seen, true, cited, weights):
     return report, draws
 
 
-def pair_resample_weights(units, n_boot=shortcuts.N_BOOTSTRAP, seed=PAIR_SEED):
-    """(n_boot, n_units) weights of the bootstrap clustered by pair: in each resample the
-    (true, cited) pairs present in `units` are drawn with replacement, as many draws as there
-    are pairs, and every unit counts as often as its pair was drawn."""
-    labels = [f"{true}\t{cited}" for true, cited in zip(units["true"], units["cited"])]
-    return shortcuts.resample_weights(labels, n_boot, seed)
+def pair_resample_counts(units, n_boot=N_PAIR_BOOTSTRAP, seed=PAIR_SEED):
+    """The draws of the bootstrap clustered by pair: (pairs, counts). `pairs` are the P distinct
+    (true, cited) pairs of `units` (rows of `unit_table`) sorted as tuples: by the true class
+    and then by the cited class, as Python orders strings. Each resample draws P of them with
+    replacement: row b of `numpy.random.default_rng(seed).integers(0, P, size=(n_boot, P))`
+    holds the positions in `pairs` of the pairs of resample b, and `counts[b, p]` (n_boot by P,
+    integers) is the number of times position p is in that row. The draws depend on the set
+    of pairs, on `n_boot` and on the seed: not on the rows of `units` nor on their order."""
+    pairs = sorted(set(zip(units["true"], units["cited"])))
+    size = len(pairs)
+    draws = np.random.default_rng(seed).integers(0, size, size=(n_boot, size))
+    cells = draws + size * np.arange(n_boot)[:, None]  # one cell per resample and position
+    counts = np.bincount(cells.ravel(), minlength=n_boot * size).reshape(n_boot, size)
+    return pairs, counts
 
 
-def _pair_intervals(terms, seen, weights):
-    """Per rate, the seen minus not seen difference over resampled pairs (`weights` of
-    `pair_resample_weights`): its 95% interval (`pair_interval`) and the number of resamples
-    left out of it because a side had no unit the rate is over (`pair_skipped`)."""
+def _pair_intervals(terms, seen, units, n_boot, seed):
+    """Per rate, the `pair_interval` and the `pair_skipped` of the seen minus not seen
+    difference over all the units, as `split_metrics` defines them: from the units and the
+    hits of each pair, and how often each pair is drawn (`pair_resample_counts`)."""
+    pairs, counts = pair_resample_counts(units, n_boot, seed)
+    position = {pair: i for i, pair in enumerate(pairs)}
+    codes = np.array([position[pair] for pair in zip(units["true"], units["cited"])], dtype=int)
+    on_seen = np.zeros(len(pairs), dtype=bool)
+    on_seen[codes] = seen
+    sides = (on_seen, ~on_seen)
     report = {}
     for name, (hits, base) in terms.items():
-        on_seen, _ = shortcuts.rate(hits, seen & base, weights)
-        on_not_seen, _ = shortcuts.rate(hits, ~seen & base, weights)
-        draws = on_seen - on_not_seen
+        over = np.bincount(codes[base], minlength=len(pairs))  # per pair, the units of the rate
+        found = np.bincount(codes[hits & base], minlength=len(pairs))  # and the hits among them
+        if min(int(((over > 0) & side).sum()) for side in sides) < MIN_SIDE_PAIRS:
+            report[name] = {"pair_interval": [None, None], "pair_skipped": n_boot}
+            continue
+        rates = []
+        for side in sides:
+            n = counts @ (over * side)
+            k = counts @ (found * side)
+            rates.append(np.where(n > 0, 100.0 * k / np.maximum(n, 1), np.nan))
+        draws = rates[0] - rates[1]
         report[name] = {
             "pair_interval": shortcuts.percentile_interval(draws),
             "pair_skipped": int(np.isnan(draws).sum()),
@@ -609,8 +645,9 @@ def pair_sides(units, pairs, others=None):
     """How the pairs present in a group (rows of `unit_table`) fall on the two sides of a split
     by `pairs`: per side of `SIDES`, the number of distinct (true, cited) `pairs` and of
     `units`. With `others` ({name: the pairs of another training set}) each side also has
-    `also_in[name]`: its pairs, and its units, whose pair that set has too. A control whose
-    training set has part of the seen pairs trained on that part of the seen side itself."""
+    `also_in[name]`: its pairs that set has too, and the units those pairs cover. A control
+    whose training set has part of the seen pairs trained on lies with that part; one whose
+    set has every pair of both sides treats them alike."""
     seen = _in_pairs(units, set(pairs))
     keys = list(zip(units["true"], units["cited"]))
 
@@ -635,10 +672,12 @@ def split_metrics(
     n_boot=shortcuts.N_BOOTSTRAP,
     seed=shortcuts.BOOTSTRAP_SEED,
     pair_seed=PAIR_SEED,
+    n_pair_boot=N_PAIR_BOOTSTRAP,
 ):
     """The units of one group (rows of `unit_table`) split by whether their (true, cited) pair is
     in `pairs` (a set: the pairs of a training set, `seen_pairs`). `partners` are the pairs
-    behind the partner rates (`pairs` by default).
+    behind the partner rates (`pairs` by default). `n_boot` and `seed` are those of the
+    resamples of the clips, `n_pair_boot` and `pair_seed` those of the resamples of the pairs.
 
     Returns `n_units`, `n_clips`, `overall` and `by_class[true class]` (each with `seen` and
     `not_seen`: `n_units` and, per rate of `RATES`, the hits `k`, the units `n` the rate is
@@ -651,9 +690,17 @@ def split_metrics(
     `n_not_seen`) and `draws`: the resampled values of the differences of `LEVELS`, for
     `gap_difference` (arrays, not JSON). A rate over no unit is None.
 
-    The differences of `overall` also have `pair_interval`, the 95% interval over resampled
-    pairs (`pair_resample_weights` with `pair_seed`), and `pair_skipped`, the resamples left out
-    of it because a side had no unit the rate is over.
+    The differences of `overall` also have `pair_interval` and `pair_skipped`, over the
+    resamples of the pairs (`pair_resample_counts` with `n_pair_boot` and `pair_seed`). In a
+    resample the rate of a side is 100 * sum(c * k) / sum(c * n) over the pairs of the side: c
+    the number of times the pair is drawn, n its units the rate is over and k the hits among
+    them. `pair_interval` is the 95% interval (`shortcuts.percentile_interval`) of the seen
+    minus not seen difference over the resamples in which both sides have a unit the rate is
+    over, and `pair_skipped` the number of the other resamples. The resamples of the pairs do
+    not see the sampling of the clips within a pair, so a rate with fewer than
+    `MIN_SIDE_PAIRS` pairs with such a unit on a side of the group has no pair interval:
+    `pair_interval` is [None, None] and `pair_skipped` is `n_pair_boot`, no resample being
+    used.
     """
     pairs = set(pairs)
     seen = _in_pairs(units, pairs)
@@ -662,8 +709,7 @@ def split_metrics(
     weights = shortcuts.resample_weights(units["clip_id"], n_boot, seed)
     everyone = np.ones(len(units), dtype=bool)
     overall, overall_draws = _split(terms, seen, everyone, weights)
-    pair_weights = pair_resample_weights(units, n_boot, pair_seed)
-    for name, entry in _pair_intervals(terms, seen, pair_weights).items():
+    for name, entry in _pair_intervals(terms, seen, units, n_pair_boot, pair_seed).items():
         overall["difference"][name].update(entry)
     within_class, class_draws = _within(terms, seen, true, weights)
     within_cited, cited_draws = _within(terms, seen, cited, weights)
@@ -708,11 +754,12 @@ def evaluation_metrics(
     n_boot=shortcuts.N_BOOTSTRAP,
     seed=shortcuts.BOOTSTRAP_SEED,
     pair_seed=PAIR_SEED,
+    n_pair_boot=N_PAIR_BOOTSTRAP,
 ):
     """One evaluation split by the pairs of one training set: {group: `split_metrics`} over the
     groups of `unit_table(items, records, rule)`. `pairs` maps a task to the (true, cited)
     pairs of the training lies of that task; a task it lacks has every unit on the `not_seen`
-    side."""
+    side. The numbers of resamples and the seeds are those of `split_metrics`."""
     units = unit_table(items, records, rule)
     return {
         group: split_metrics(
@@ -721,6 +768,7 @@ def evaluation_metrics(
             n_boot=n_boot,
             seed=seed,
             pair_seed=pair_seed,
+            n_pair_boot=n_pair_boot,
         )
         for group, table in units.groupby("group", sort=True)
     }
