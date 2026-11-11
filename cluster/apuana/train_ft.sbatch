@@ -84,6 +84,21 @@ export HF_HOME="${HF_HOME:-${SCRATCH:-$HOME/.cache}/huggingface}"
 export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
 export PYTHONUNBUFFERED=1
 
+# The dataset this job reads and the sha256 of its manifest.json as it is on the cluster
+# now. The "source |" lines of the log describe the last push, whose dataset may be another
+# one. manifest_note <dataset folder> never fails the job.
+manifest_note() {
+    local manifest="$1/manifest.json" sha=""
+    [[ -f "$manifest" ]] || { echo "manifest not found"; return 0; }
+    sha="$(sha256sum "$manifest" 2>/dev/null | cut -d' ' -f1)" || sha=""
+    if [[ -n "$sha" ]]; then
+        echo "manifest sha256 $sha"
+    else
+        echo "manifest sha256 not computed"
+    fi
+}
+echo "dataset read by this job | $DATA_DIR, $(manifest_note "$DATA_DIR")"
+
 # --- arguments ----------------------------------------------------------------------
 if [[ "$MODE" != "lora" && "$MODE" != "full" ]]; then
     echo "ERROR: MODE must be lora or full (got '${MODE}')."

@@ -9,7 +9,14 @@
 #     bash cluster/apuana/push.sh
 #
 # The cluster folder is not a git clone. SOURCE.txt records the commit and the
-# local changes the copy came from, so a run can be traced back to the code.
+# local changes the copy came from, so a run can be traced back to the code. Every push
+# rewrites it, and the jobs copy it to the top of their logs (the "source | ..." lines).
+# Its last line names the fine-tuning dataset this push copied (FT_VERSION; no such line
+# when the push skips it), which is not necessarily what a job reads: the datasets of
+# earlier pushes stay on the cluster, and a job chooses its own when it is submitted
+# (FT_VERSION or ITEMS). The jobs that read one print it themselves, with the sha256 of
+# its manifest.json at job time, in a "dataset read by this job | ..." line
+# (train_ft.sbatch, eval_ft.sbatch, smoke_full_ft.sbatch).
 #
 # Overrides: APUANA_HOST (ssh alias, default "apuana"), REMOTE_DIR (default
 # "listen-when-it-matters", relative to the remote home), MCR_BENCH_ROOT (local data),
@@ -54,8 +61,10 @@ trap 'rm -f "$SOURCE_TMP"' EXIT
     echo "branch: $(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
     echo "local changes in the pushed files:"
     git -C "$REPO" status --short -- "${FILES[@]}" | sed 's/^/  /'
+    # What this push copied, not what a job reads: the fine-tuning jobs print their own line.
     if [[ -n "$FT_VERSION" ]]; then
-        echo "ft dataset: data/ft/$FT_VERSION, manifest sha256 $(sha256sum "$FT_DATA/manifest.json" | cut -d' ' -f1)"
+        echo "last ft dataset pushed (not necessarily what a job reads): data/ft/$FT_VERSION," \
+            "manifest sha256 $(sha256sum "$FT_DATA/manifest.json" | cut -d' ' -f1)"
     fi
 } > "$SOURCE_TMP"
 

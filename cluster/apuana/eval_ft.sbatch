@@ -188,6 +188,35 @@ else
     [[ -z "$ITEMS" ]] || { echo "ERROR: ITEMS only applies to ROUND=DEV."; exit 1; }
     PLAN+=("-|$TAG|$BASELINE_TAG")
 fi
+
+# The data this job reads. DEV: the folder of every items file (ITEMS may name files of
+# several datasets), with the sha256 of its manifest.json as it is on the cluster now. The
+# other rounds read MCR-Bench only, whatever FT_VERSION says. The "source |" lines of the
+# log describe the last push, whose dataset may be another one.
+# manifest_note <dataset folder> never fails the job.
+manifest_note() {
+    local manifest="$1/manifest.json" sha=""
+    [[ -f "$manifest" ]] || { echo "manifest not found"; return 0; }
+    sha="$(sha256sum "$manifest" 2>/dev/null | cut -d' ' -f1)" || sha=""
+    if [[ -n "$sha" ]]; then
+        echo "manifest sha256 $sha"
+    else
+        echo "manifest sha256 not computed"
+    fi
+}
+if [[ "$ROUND" == "DEV" ]]; then
+    SEEN_DIRS=" "
+    for file in "${ITEM_FILES[@]}"; do
+        dir="$(dirname -- "$file")"
+        if [[ "$SEEN_DIRS" != *" $dir "* ]]; then
+            SEEN_DIRS+="$dir "
+            echo "dataset read by this job | $dir, $(manifest_note "$dir")"
+        fi
+    done
+else
+    echo "dataset read by this job | data/MCR-Bench (no data/ft dataset in round $ROUND)"
+fi
+
 if [[ "$EVALUATE" == "1" ]]; then
     for entry in "${PLAN[@]}"; do
         IFS='|' read -r _ tag baseline_tag <<< "$entry"
