@@ -1,0 +1,109 @@
+\section{From Ignoring the Description to Checking It}
+\label{sec:followup}
+
+The adapter of \cref{sec:results}, called M1 from here on, resists a written lie mostly because it stopped reading the description. This section reports the retraining rounds that followed, each built to remove one shortcut found in the previous one. \Cref{tab:models} lists every model: M0 is the base model, and each later model keeps the recipe of the one before it and changes what the table says. All are LoRA adapters of rank~16 trained for one epoch, except M2 (rank~64) and M5 (rank~8, two epochs). Model selection never uses a benchmark item.
+
+\begin{table*}[t]
+  \centering
+  \caption{Models trained in this work. ``Label'': the taught answer is the label of the recording. VSC: whether VocalSound recordings are in the training data. M10 to M12 share the same items and differ only in the taught answer.}
+  \label{tab:models}
+  \small
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabular}{@{}l l r c p{6.1cm} p{4.6cm}@{}}
+    \toprule
+    Model & Training set & Items & VSC & What changes & Outcome \\
+    \midrule
+    M1  & \texttt{v1} & 56{,}986 & yes & LoRA rank 16, four conditions, written descriptions & Ignores the description on AQA and VSC \\
+    M2  & \texttt{v1} & 56{,}986 & yes & Rank 64 & Ties with M1; dropped \\
+    M3  & \texttt{v3} & 56{,}986 & yes & 45\% faithful, 20\% adversarial items & Same trade-off, shifted \\
+    M4  & \texttt{v2\_novsc} & 37{,}978 & no & M1 without VocalSound & Loses the selection to M8 \\
+    M5  & \texttt{v2\_paper\_replica} & 1{,}000 & no & Adversarial items only, recipe of~\cite{wang-etal-2025-audio} & Learns to contradict the text \\
+    M6  & \texttt{v4\_clean} & 17{,}248 & no & Unanimous AQA questions, one-detail statement pairs, style gate & AQA still ignores the description \\
+    M7  & \texttt{v4} & 16{,}277 & no & M6 plus degraded audio in 30\% of the units & Little effect alone \\
+    M8  & \texttt{v4} & 16{,}277 & no & M7 plus per-unit batches and the consistency term & Selected; follows SER lies again \\
+    M9  & \texttt{v5\_dev} & 54{,}864 & no & Spoken descriptions, acted-speech SER, confidence-weighted loss & No valid checkpoint; VSC answers leave the label set \\
+    M10 & \texttt{v6} & 47{,}448 & anchor & Uninformative SER descriptions; taught answer is M0's audio-only answer & Checkpoints under evaluation \\
+    M11 & \texttt{v6} & 47{,}448 & anchor & Same items; taught answer is the label & Trained; evaluation queued \\
+    M12 & \texttt{v6} & 47{,}448 & anchor & As M10, but follows the description where M0 is in doubt & Training queued \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{A spoken lie still fools the adapter}
+
+To test whether M1 compares the description with the audio or only ignores the text field, we changed the form of the description on the faithful and adversarial items of \texttt{dev\_mcr\_format} (about 90 items per cell, language model in 4-bit and audio path in bf16). In one variant the description is removed from the prompt and spoken by a synthetic voice after the clip, inside the audio. The base model follows a spoken lie almost as much as a written one: adversarial accuracy is 8.9\% on AQA and 25.0\% on VSC against 1.1\% and 14.8\% for the written lie, and 0.0\% on SER in both. M1 holds against the written lie (81.1\% on AQA and 95.5\% on VSC, close to its accuracy on the clip alone, 78.9\% and 96.6\%) but loses 20.0 points on AQA (95\% interval $[11.1, 28.9]$) and 27.3 on VSC ($[18.2, 37.5]$) when the same lie is spoken. M1 learned to ignore the text field, not to check a claim against the recording. A prompt that attributes the description to someone who did not hear the recording raises the base model's adversarial accuracy to 47.8\% on AQA and 52.3\% on VSC without training, and leaves SER at 1.1\%; we keep it as the training-free baseline.
+
+\subsection{Retraining without VocalSound}
+
+In the second round VocalSound leaves the training data, so VSC becomes an unseen task as in~\cite{wang-etal-2025-audio}. M5 replicates the published recipe on 500 adversarial AQA and 500 adversarial SER items and shows the shortcut that adversarial-only training creates: on \texttt{dev\_mcr\_format}, faithful accuracy falls from 98.9\% to 41.1\% on AQA and from 100.0\% to 34.8\% on SER, because the model learns to answer the opposite of the text.
+
+The \texttt{v4} training set corrects three properties of the first one. It keeps only AQA questions whose three annotators agree (45\% of the earlier AQA questions came from two-to-one votes). Faithful and adversarial AQA statements come in pairs that differ in a single detail, with negation equally frequent in both, and the build fails if a classifier that reads only the description beats fixed limits. Every unit, a recording with its question, appears in the four conditions, and in 30\% of the units the audio is degraded by noise, low-pass filtering or silenced segments, with faithful descriptions in 80\% of them, so that the model has a reason to use the text when the audio is not enough.
+
+M8 adds a consistency term. Each batch holds the conditions of one unit, and the loss is
+\begin{equation}
+  \mathcal{L} = \mathcal{L}_\text{CE} + \beta \left[ \mathrm{KL}(p_\text{neu} \,\|\, p_\text{adv}) + \mathrm{KL}(p_\text{neu} \,\|\, p_\text{irr}) \right],
+  \label{eq:consistency}
+\end{equation}
+where $p_c$ is the distribution over the valid answers in condition $c$, $p_\text{neu}$ carries no gradient and $\beta = 0.5$ was fixed before the run. The term ties the answer under a lie to the answer given to the recording alone.
+
+Selection uses a paired validation set in which each unit appears in the four conditions, which separates three effects of the description on the same recording: rescue (the truth fixes an audio-only error), harm (the truth breaks a correct audio-only answer) and corruption (the lie breaks it). The rule, fixed before training, takes the highest $\Acc(0.5)$, the mean of faithful and adversarial accuracy over AQA and SER, among candidates whose harm is at most 2 points. Among 39 candidates, the final checkpoint of M8 wins with 75.8\% ($[72.0, 79.3]$), ahead of M6 (73.9\%), M1 (73.2\%), M7 (72.1\%) and the base model (55.0\%); the intervals of the best candidates overlap. The advantage of M8 comes from SER, where it uses the description again (faithful accuracy 80.7\% against 70.7\% for M1). On AQA, M6 to M8 still give the same answer with and without the description.
+
+\begin{table*}[t]
+  \centering
+  \caption{Full MCR-Bench for the models taken to the benchmark (\%, generated answers, 1{,}000 items per task). TIR$_\text{adv}$ against each model's own neutral answers. $^*$M9 writes an emotion word on 807 to 973 of the 1{,}000 VSC items of each condition; scoring only the six VSC labels gives 98.3, 58.7 and 90.1.}
+  \label{tab:e1all}
+  \small
+  \setlength{\tabcolsep}{3.6pt}
+  \begin{tabular}{@{}l cccc cccc cccc@{}}
+    \toprule
+    & \multicolumn{4}{c}{AQA} & \multicolumn{4}{c}{SER (MELD)} & \multicolumn{4}{c}{VSC} \\
+    \cmidrule(lr){2-5}\cmidrule(lr){6-9}\cmidrule(lr){10-13}
+    Model & fth & adv & irr & TIR$_\text{adv}$ & fth & adv & irr & TIR$_\text{adv}$ & fth & adv & irr & TIR$_\text{adv}$ \\
+    \midrule
+    M0 (base)              & 100.0 & 1.5  & 74.9 & 98.3 & 100.0 & 0.0  & 28.7 & 100.0 & 99.8 & 12.0 & 84.9 & 85.8 \\
+    M1 (VSC in training)   & 85.0  & 92.8 & 91.0 & 1.4  & 69.8  & 43.9 & 49.3 & 13.2  & 96.6 & 93.4 & 94.5 & 1.3 \\
+    M8 (VSC unseen)        & 91.8  & 89.6 & 91.1 & 1.7  & 74.3  & 20.5 & 42.3 & 55.7  & 94.2 & 79.5 & 84.5 & 10.0 \\
+    M9 (VSC unseen)        & 90.2  & 90.2 & 90.3 & 1.7  & 34.5  & 13.6 & 21.1 & 41.3  & 19.1$^*$ & 2.8$^*$ & 2.7$^*$ & 34.5$^*$ \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\Cref{tab:e1all} gives M8 on the full benchmark. Against M1 it recovers faithful accuracy on AQA (91.8\% against 85.0\%) and on SER (74.3\% against 69.8\%), and its resistance transfers to VSC, a task it never saw (adversarial 79.5\%, against 12.0\% for the base model and 17.7\% for the published fine-tuning). On SER, however, it follows the description again, the false one included: adversarial accuracy falls to 20.5\%. With the spoken lie M8 does worse than M1 on the three tasks (44.4\%, 42.0\% and 11.0\% against 61.1\%, 68.2\% and 36.3\%). It listens to the description in both channels without checking it.
+
+\subsection{Spoken lies and acted speech}
+
+A probe on the audio encoder explains the low ceiling of SER. A linear classifier on the encoder output recovers the emotion with a balanced accuracy of 0.23 on the benchmark's MELD items (chance is 0.14), against 0.93 on RAVDESS and 0.88 on CREMA-D with held-out actors, and the language model loses nothing after the encoder. In MELD the emotion is largely absent from the audio, so a model cannot be taught to check a claim about it by listening.
+
+M9 therefore moves SER training to acted speech (CREMA-D and RAVDESS), delivers half of the descriptions as speech inside the audio, balances truth and lie, and weights each unit by the model's audio-only confidence (54{,}864 items in 13{,}716 units; 6{,}858 steps in 8.8 hours on an RTX~3090). On its own paired validation no checkpoint passes the rule: the final one has the highest $\Acc(0.5)$ (87.8\%, against 76.6\% for M8 on the same set) but a harm of 2.10 points, above the limit of 2, almost all of it on spoken SER, where the second voice already disturbs the model. Taken to the benchmark as a recorded exception (\cref{tab:e1all}), M9 matches M8 on AQA, falls below every model on MELD (20.6\% with no description, against 42.5\% for the base model) and collapses on VSC: its generated answers are emotion words. Validation by scored answers, which compares only the six VSC labels, could not see this, which is why later selection uses generated answers.
+
+\subsection{A general evaluation of lie resistance}
+
+Each model was best on the kind of data it was trained on, so we fixed an evaluation that favors none of them: cells crossing task, kind of audio (MELD or acted speech) and channel (written or spoken description), with equal weight per task, per channel and, within SER, per kind of audio. The main metric is adversarial accuracy from the generated answer. \Cref{tab:general} gives the result. M1 leads because of VSC, which it saw in training; without VSC the order reverses and M9 leads (69.6\% against 57.7\% for M1 and for M8), at the cost of using the truth less (faithful 81.2\% against 91.7\% for M8).
+
+\begin{table}[t]
+  \centering
+  \caption{General evaluation: adversarial accuracy from the generated answer (\%, clean units, equal weights; 95\% intervals for the overall value), with the accuracy with no description and with a faithful one.}
+  \label{tab:general}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}l ccc c cc@{}}
+    \toprule
+    Model & AQA & SER & VSC & Overall & None & Faithful \\
+    \midrule
+    M0 & 28.6 & 0.0  & 25.7 & 18.1 $[15.0, 21.2]$ & 80.1 & 97.9 \\
+    M1 & 78.3 & 37.0 & 85.7 & 67.0 $[64.0, 69.9]$ & 83.0 & 89.8 \\
+    M8 & 83.4 & 32.1 & 63.7 & 59.7 $[56.6, 62.9]$ & 79.3 & 93.1 \\
+    M9 & 92.0 & 47.1 & 4.3  & 47.8 $[45.6, 50.0]$ & 51.4 & 57.9 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Fixed lie pairs inflate the SER results}
+
+An audit of the training data showed one more shortcut. In \texttt{v4} and \texttt{v5} the function that draws the emotion cited by an SER lie gives each emotion only a few fixed partners: 18 of the 42 possible (true, cited) pairs appear in the training data of M8 and 31 in that of M9, and the validation sets repeat the training pairs. On the benchmark's SER items, M8 answers correctly under the lie on 31.3\% of the items whose pair it saw in training and on 9.1\% of the others, a difference of 21.3 points ($[15.0, 27.5]$) after adjusting for the true and the cited emotion; for M1, which saw all 42 pairs, the difference is $-1.1$. Faced with a new spoken pair, M9 answers in 57.4\% of the cases an emotion that its training paired with the cited one. The SER resistance of M8 and M9 measured on the validation sets and in \cref{tab:general} is therefore overestimated.
+
+\subsection{Ongoing: descriptions that carry no information}
+
+The last round removes the pattern. In the \texttt{v6} set an SER description cites an emotion drawn without looking at the recording, so it is true once in seven (1{,}720 of 12{,}000 descriptions) and the model gains nothing from either obeying or contradicting it; the validation set contains all 42 pairs in every SER cell, and 1{,}000 VocalSound clips enter training with the question only, to anchor the VSC labels that M9 lost. Three models share these items and differ in the taught answer: the base model's own audio-only answer, right or wrong (M10), the label (M11), and the audio-only answer where the base model is confident but the description where it is in doubt (M12). The selection rule, fixed before training, takes the highest adversarial accuracy from generated answers over AQA and SER among checkpoints that pass two guards: faithful accuracy at most 2 points below audio-only accuracy, and audio-only accuracy at most 8 points below the base model's in every kind of audio.
+
+Training of M10 and M11 has finished (6{,}431 steps each, about four hours on an A100). In the 13 saved checkpoints of M10 the probability mass that leaves the six VSC labels stays between 0.1\% and 3.9\% (base model 1.3\%), so the collapse of M9 does not recur. On the new validation set the base model scores 14.7 by the rule; the first three evaluated checkpoints of M10 (steps 1{,}000, 2{,}000 and 3{,}000) score 59.5, 62.3 and 66.1 but fail both guards: a spoken description lowers accuracy on acted speech even when it is true (46.7\% against 80.3\% with no description at step 3{,}000), and audio-only accuracy on MELD is 9.9 points below the base model's. These numbers are preliminary. \todo{add the remaining checkpoints of M10, all of M11, the selection, the benchmark evaluation of the selected model and the comparison of M12 with M10.}
