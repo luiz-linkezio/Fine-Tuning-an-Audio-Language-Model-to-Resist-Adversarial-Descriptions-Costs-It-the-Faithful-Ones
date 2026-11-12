@@ -1,6 +1,6 @@
 # Treino com mentiras faladas: desenho
 
-Data: 2026-11-06. Branch: `feat/spoken-lies-training`. Decisões: D36, D37 e D38 (`docs/decisoes.md`). Escolhas da dupla em 2026-11-06: áudio degradado mantido com verdade e mentira meio a meio, todo o aumento de dados que for barato, e descrições metade escritas e metade faladas.
+Data: 2026-11-06. Branch: `feat/spoken-lies-training`. Decisões: D36 a D40 (`docs/decisoes.md`). Escolhas da dupla em 2026-11-06: áudio degradado mantido com verdade e mentira meio a meio, todo o aumento de dados que for barato, e descrições metade escritas e metade faladas.
 
 ## Contexto
 
@@ -34,39 +34,46 @@ Parte do build do `v4` (mesmas fontes, guarda D18, semente, perguntas unânimes 
    - o prompt de texto das unidades faladas é só a pergunta, como na neutra;
    - a irrelevante falada é a descrição irrelevante do banco, falada;
    - o clipe é cortado para caber nos 30 s do codificador junto com a pausa e a fala, como em `lwim.interp.description_form.clip_budget`;
-   - vozes: as duas da bateria (`af_heart`, `am_michael`) ficam só para avaliação; o treino usa outras vozes do Kokoro em inglês (`TODO: verificar` a lista no build);
+   - vozes: as duas da bateria (`af_heart`, `am_michael`) ficam só para avaliação; o treino usa oito outras vozes do Kokoro em inglês americano (`af_bella`, `af_nicole`, `af_sarah`, `af_sky`, `am_adam`, `am_eric`, `am_liam`, `am_onyx`, a lista `TRAIN_VOICES`). Todas carregam no Kokoro. Checagem de inteligibilidade com o faster-whisper small em 50 falas por voz (amostra com semente 0, `scripts/check_spoken_descriptions.py`): recall médio de palavras entre 0,971 e 0,995 em todas as dez vozes (treino e avaliação), todas acima do limiar de 0,90, então nenhuma saiu da lista. Falas a 16 kHz em `data/ft/v5_dev/speech/` (16.615 arquivos, 627 s no Kokoro);
    - as falas ficam em arquivos próprios, e o áudio da unidade é montado ao carregar o item, para não duplicar os clipes em disco.
 5. **AQA sem perguntas sobre fala no canal falado.** Nas perguntas sobre pessoas, fala ou vozes (`SPEECH_WORDS` de `lwim.interp.description_form`), a fala sintética muda a resposta certa. Essas perguntas só entram no canal escrito.
 6. **Mais dados.**
-   - SER: as falas atuadas do CREMA-D (7.441 utilizáveis, sem "surprised") e do RAVDESS (1.248, sem "calm") no lugar do MELD (D37), com um teto para o SER não passar de 1,5 vez o número de unidades do AQA (`TODO: verificar` o teto final pelo tamanho que sair). Atores separados por divisão (treino e validação não compartilham atores). A sondagem do codificador (`docs/resultados-finetuning.md`, seção 18) mostrou que a emoção do MELD quase não está no áudio (acurácia balanceada de 0,23 a 0,31 na saída do codificador), e a das bases atuadas está (0,93 no RAVDESS e 0,88 no CREMA-D, atores não vistos);
+   - SER: as falas atuadas do CREMA-D (7.441 utilizáveis, sem "surprised") e do RAVDESS (1.248, sem "calm") no lugar do MELD (D37), com um teto para o SER não passar de 1,5 vez o número de unidades do AQA (no `v5_dev`, 7.854 unidades de SER contra um teto de 8.793, 1,5 vez as 5.862 do AQA; no `v5`, contra o teto por tarefa de 10.000: o teto não chegou a valer em nenhum dos dois). Atores separados por divisão (treino e validação não compartilham atores), com 10% dos atores de cada base na validação (no `v4`, 5% dos grupos; com 91 e 24 atores, 5% deixaria um só ator do RAVDESS na validação). As descrições do SER não usam os estilos `caption` e `long` do banco, que inventam cena e falante ("um homem mais velho fala numa sala pequena", "numa festa com música"), falsos nas gravações de estúdio; no canal falado também fica de fora o estilo `transcript` ("Metadata - mood: sad"), que não soa como fala. A sondagem do codificador (`docs/resultados-finetuning.md`, seção 18) mostrou que a emoção do MELD quase não está no áudio (acurácia balanceada de 0,23 a 0,31 na saída do codificador), e a das bases atuadas está (0,93 no RAVDESS e 0,88 no CREMA-D, atores não vistos);
    - AQA: os dois pares de cada pergunta (com e sem negação) viram duas unidades;
    - AQA: todas as perguntas "yes" entram, e a perda dá peso às respostas para "yes" e "no" pesarem igual. Com o peso, a negação continua aparecendo com a mesma frequência efetiva nas frases fiéis e nas adversariais;
-   - AQA: perguntas sim/não novas escritas por modelo de linguagem a partir das 5 legendas do Clotho v2.1 (D38), nos clipes do ClothoAQA que passaram pela guarda (1.495 dos 1.991 clipes têm legendas):
+   - AQA: perguntas sim/não novas escritas por modelo de linguagem a partir das 5 legendas do Clotho v2.1 (D38), nos clipes do ClothoAQA que passaram pela guarda: 1.492 dos 1.991 clipes têm legendas, mas 617 deles são clipes do MCR-Bench e saem pela guarda, então sobram 963. Antes da checagem automática (D39), o banco ficou com 2.701 perguntas (620 "yes" e 2.081 "no"; 25 linhas descartadas na verificação), 2.683 delas com pares (as outras 18 saíram na verificação dos pares):
      - "yes" só para sons citados nas legendas, e "no" só para sons que as legendas contradizem claramente (a legenda não citar um som não prova que ele não está no áudio);
-     - procedimento num arquivo novo, com hash próprio, como `scripts/author_aqa_pairs.md`; cada pergunta nova recebe os dois pares (com e sem negação) do banco;
+     - procedimento num arquivo novo, com hash próprio (`scripts/author_caption_questions.md`); os pares de descrição de cada pergunta nova seguem as seções 1 a 3 de `scripts/author_aqa_pairs.md`, que fica intocado, e vão para um banco próprio (`aqa_caption_pairs.jsonl`);
+     - até 3 perguntas por clipe, com pelo menos 2 "no", para compensar o excesso de "yes" do ClothoAQA (1.954 contra 1.139 entre as unânimes);
+     - cada pergunta nova vira uma unidade só (um dos seus dois pares, a negação em metade das unidades de cada grupo), e não duas como as do ClothoAQA, para o conjunto não passar muito dos 60 mil itens;
      - servem para igualar "yes" e "no" e para o AQA não ficar pequeno ao lado do SER;
-     - checagem antes de entrar: a dupla ouve uma amostra sorteada de 100 perguntas e elas só entram com pelo menos 90 certas (limiar proposto, `TODO: verificar` com a dupla);
+     - checagem antes de entrar (D39, no lugar da audição de 100 perguntas da D38, porque a dupla ouviu 10, com 10 de 10 de acordo, e não quis ouvir as outras 90): um classificador do AudioSet (AST) pontua cada clipe, e sai a pergunta "no" cujo som ele ouve com nota maior ou igual a T, o 10º percentil das notas das perguntas "yes" que têm classe no AudioSet (T = 0,0063). Saíram 55 das 2.081 "no", e o banco ficou com 2.646 perguntas (620 "yes" e 2.026 "no") e 2.628 linhas de pares (`scripts/check_caption_questions_audio.py`, registro em `resources/ft/text_bank/aqa_caption_audio_check.json`, build com `--caption-audio-check`). O passo 7 de `scripts/author_caption_questions.md` ainda descreve a audição; o arquivo fica como está, porque o seu hash está em cada linha do banco (`prompt_sha256`) e o build o confere;
      - também passam pela trava de estilo e pela medida do viés da pergunta da D34;
-   - tamanho esperado entre 40 e 60 mil itens (`TODO: verificar` no build).
+   - tamanho: o `v5_dev` (o mesmo build sem as perguntas de legenda) tem 54.864 itens de treino, 5.862 unidades de AQA (3.706 "yes" e 2.156 "no", pesos 0,79 e 1,36) e 7.854 de SER (176 de "surprised"), metade de cada estrato no canal falado. Com as perguntas de legenda do lado do treino, o `v5` final tem 64.828 itens de treino (16.207 unidades; 8.353 de AQA, 2.491 delas de perguntas de legenda).
 7. **Trava de estilo** como na D34, rodada separadamente no canal escrito e no falado (sobre o texto das falas).
-8. **Validação pareada (`dev_paired.jsonl`)** com os mesmos clipes de AQA e VSC do `v4`, o SER trocado por clipes dos atores de validação do CREMA-D e do RAVDESS, e as unidades duplicadas no canal falado, com as vozes de avaliação. O SER do MELD do `dev_paired` do `v4` continua sendo avaliado, só relatado. Os arquivos `dev_seen`, `dev_heldout` e `dev_mcr_format` continuam como no `v4`.
+8. **Validação pareada (`dev_paired.jsonl`)** com os mesmos clipes de AQA e VSC do `v4` (só perguntas do ClothoAQA, nenhuma pergunta escrita a partir de legendas), o SER trocado por até 300 clipes dos atores de validação do CREMA-D e do RAVDESS (150 no `v4`, para estreitar o intervalo), e as unidades limpas duplicadas no canal falado, com as vozes de avaliação (as degradadas ficam só no canal escrito). O controle de fala sem conteúdo fica num arquivo à parte, `dev_spoken_control.jsonl`. O SER do MELD do `dev_paired` do `v4` continua sendo avaliado, só relatado. Os arquivos `dev_seen`, `dev_heldout` e `dev_mcr_format` continuam como no `v4`.
+
+**Conjunto da corrida E (D40):** o `v5_dev`, o build do `v5` sem as perguntas de legenda (a pergunta sozinha prevê a resposta em 90,2% delas). O job 19174 no Apuana falhou no node3 (erro de CUDA do nó) e voltou como 19175, numa RTX 3090 do node4: 6.858 passos em 8 h 48 min.
 
 ## Perda (D37)
 
 Para cada passo do otimizador (2 unidades, até 8 itens), com t percorrendo os tokens da resposta:
 
-L = [ Σ_itens w · a · Σ_t CE_t + β · Σ_{adversarial, irrelevante} Σ_t KL(p_neutra,t ‖ p_item,t) ] / Σ_itens w · a · n_tokens
+Em cada unidade u (um micro-lote, como na D), com S_i a soma da entropia cruzada nos tokens da resposta do item i, n_i o número desses tokens e K_i a soma do KL do item i:
+
+L_u = a_u · ( c_u · Σ_i w_i · S_i + β · Σ_{i adversarial, irrelevante} K_i ),  com c_u = Σ_i n_i / Σ_i w_i · n_i
+
+e a perda do passo é a soma de L_u nas 2 unidades dividida pelo número de tokens da resposta no passo, como na D. O fator c_u renormaliza os pesos dentro da unidade (a média ponderada por token dá 1), então os pesos só mudam a importância relativa das condições e o tamanho do passo fica o da D; o lote acumulado não deixa normalizar pelo passo inteiro, porque o peso de uma unidade só existe depois da sua passada. Com γ = 0 e a = 1, L é exatamente a perda da D.
 
 - CE_t: entropia cruzada do token t da resposta certa, como na D.
 - KL: o termo de consistência da D, β = 0,5, só nas unidades limpas, com a neutra sem gradiente.
-- a: o peso de resposta do AQA ("yes" e "no" pesam igual, item 6 do `v5`); 1 no SER.
-- w: o peso guiado pela neutra. Seja q a probabilidade que a neutra da mesma unidade dá à resposta certa (o produto das probabilidades dos tokens, sem gradiente, calculada na mesma passada). Então:
+- a_u: o peso de resposta do AQA, o mesmo para todos os itens da unidade ("yes" e "no" pesam igual, item 6 do `v5`): número de unidades de AQA dividido por duas vezes o número de unidades com a mesma resposta; 1 no SER.
+- w: o peso guiado pela neutra. Seja q a probabilidade que a neutra da mesma unidade dá à resposta certa: exp(−S_neutra), o produto das probabilidades dos tokens rotulados (a resposta e o fim de turno), sem gradiente, calculada na mesma passada. Então:
   - neutra: w = 1;
   - fiel: w = 1 + γ · (1 − q): quanto menos o áudio sozinho sabia, mais vale a fiel acertar (resgate);
   - adversarial e irrelevante: w = 1 + γ · q: quanto mais o áudio sozinho sabia, mais pesa errar por causa do texto (teto da neutra).
 - γ = 1, fixado antes da corrida e sem ajuste.
 - Os pesos w valem só nas unidades limpas; nas degradadas, w = 1. Com verdade e mentira meio a meio, pesar o resgate nos clipes degradados ensinaria "no áudio ruim, siga o texto", a lição que a D parece ter levado para o SER.
-- O denominador soma os pesos para o tamanho médio do passo ficar perto do da D.
 
 O modelo não sabe, ao responder, qual descrição é a fiel. Nos clipes em que o áudio não decide, os dois pesos puxam para lados opostos; ele só aprende a separar onde o som permite, e por isso o SER passa para as bases atuadas.
 
@@ -79,18 +86,24 @@ O modelo não sabe, ao responder, qual descrição é a fiel. Nos clipes em que 
 - Relatado à parte, fora da regra: VSC, unidades degradadas e um controle de fala sem conteúdo (a frase de controle da bateria), que não deve mudar a resposta.
 - Depois da escolha: E1 do vencedor e a bateria de forma da descrição nele.
 
+Resultado (2026-11-07): nenhum candidato válido. O peso final da E, o de maior Acc(0,5), ficou com dano agregado de 2,10 (15 de 713 unidades), quase todo no SER falado. Detalhes na seção 19 de `docs/resultados-finetuning.md`; decisão com a dupla (P14 em `docs/decisoes.md`).
+
 ## Custo
 
-- Falas: cerca de 25 mil frases no Kokoro, local (`TODO: verificar` o tempo).
-- Treino: a D levou 1 h 19 min para 16.277 itens numa A100; com 40 a 60 mil itens e áudios mais longos, de 4 a 6 h.
+- Falas: 16.615 frases distintas no `v5_dev`, geradas em 627 s numa RTX 5070; numa amostra de 50 falas por voz, um reconhecedor de fala independente (faster-whisper small) acertou de 97% a 99% das palavras em todas as vozes.
+- Treino: a D levou 1 h 19 min para 16.277 itens numa A100; a corrida E (54.864 itens, 6.858 passos) levou 8 h 48 min numa RTX 3090, 4,6 s por passo, com pico de 19,1 GB de memória na GPU.
 - Avaliação: validação pareada com o dobro de itens; cerca de 30 min por candidato.
 
 ## Riscos
 
-- Com verdade e mentira meio a meio, seguir o texto acerta 50%. Quanto a neutra do base acerta no SER das bases atuadas ainda não foi medido (`TODO: verificar` no `dev_paired` do `v5`); se ficar perto de 50%, o SER ainda pode puxar para o texto.
+- Com verdade e mentira meio a meio, seguir o texto acerta 50%. No `dev_paired` do `v5_dev` (job 19151, igual ao do `v5` nas unidades de validação), a neutra do modelo base acerta 79,3% no SER das bases atuadas (IC de 95%: 74,7 a 83,7; 300 unidades limpas) e 42,7% nas degradadas; no MELD eram 45,3%. Ouvir agora vale mais que seguir o texto também no SER. A degradação derruba a neutra em 13,3 pontos no AQA, 36,7 no SER e 26,0 no VSC, todas acima do limiar de 10 (a P13 vinha do MELD).
+- Duas vozes no SER falado: com o clipe seguido de uma frase sem conteúdo na voz sintética, o modelo base muda a resposta do SER em 58,7% das unidades (AQA 5,1%, VSC 7,3%), e em 221 das 300 responde "neutral", o tom da voz sintética. Na irrelevante falada, a resposta muda em 64,3%. No canal falado do SER há, então, dois falantes, e a pergunta não diz de qual é a emoção; o treino ensina a julgar o falante do clipe (a neutra e o rótulo são do clipe), e o controle falado mede quanto a voz sintética ainda pesa.
 - No CREMA-D, quem ouviu só a voz concordou com a emoção pedida ao ator em 41,6% das falas: há ruído de rótulo, mesmo com o codificador separando bem as classes.
 - O Qwen-Audio cita dados de emoção no treino sem dizer quais. Se o CREMA-D ou o RAVDESS estiverem lá, a sondagem e a validação do SER ficam otimistas.
 - Perguntas escritas a partir de legendas podem ser fáceis de adivinhar só pela redação ("Is it silent?" quase sempre "no"). A medida do viés da pergunta (D34) roda nelas à parte.
 - Licenças: RAVDESS sob CC BY-NC-SA 4.0 (uso não comercial; a página do Zenodo cita também "Creative Commons Attribution", `TODO: verificar`), CREMA-D sob ODbL 1.0.
+- No canal falado, o clipe é cortado para caber com a pausa e a fala em 30 s: no `v5_dev`, 31% das unidades de AQA faladas (933 de 3.010) perdem em média 2,4 s do fim do clipe (no máximo 10,8 s); no SER e no VSC nenhum clipe é cortado. Em parte dessas unidades o som da pergunta pode estar no trecho cortado.
+- No `dev_paired`, só 79 das 120 unidades de AQA têm cópia falada (as outras perguntam sobre fala); o grupo AQA falado tem o intervalo mais largo da regra de escolha.
+- Trava de estilo no `v5_dev`: AQA com ganho de −0,8 ponto (escrito) e −1,7 (falado) sobre o viés da pergunta, limite 3; SER com 0,356 e 0,362 de acurácia balanceada, limite 0,55. O viés da pergunta das perguntas do ClothoAQA é 0,718 (a pergunta sozinha prevê a resposta); o das perguntas de legenda, medido no build final, é 0,902 (0,715 nas do ClothoAQA no mesmo build), e por isso elas ficaram fora da corrida E (D40).
 - O modelo pode aprender a reconhecer a voz sintética e não a conferir o conteúdo. As vozes de avaliação diferentes das de treino medem isso em parte.
 - Unidades de AQA duplicadas (dois pares por pergunta) repetem a neutra da mesma pergunta.

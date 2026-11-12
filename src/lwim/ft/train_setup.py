@@ -24,8 +24,9 @@ import torch.distributed as dist
 from torch.utils.data import Dataset
 from transformers import TrainerCallback
 
-from lwim.data.mcr_bench import ANSWERS
+from lwim.data.mcr_bench import ANSWERS, load_audio
 from lwim.ft.collate import CONDITIONS, encode_example
+from lwim.ft.spoken import SPOKEN_CHANNELS, compose
 
 LORA_TARGET_REGEX = (
     r".*language_model\.layers\.\d+\.(self_attn\.(q|k|v|o)_proj|mlp\.(gate|up|down)_proj)"
@@ -72,6 +73,12 @@ def read_train_items(data_dir, file_name="train.jsonl"):
 
     Fails on a missing column, an item outside the train split, an answer not spelled as in
     ANSWERS, an absolute audio path or a missing audio file.
+
+    The v5 sets also have `speech_path` (a spoken description, resolved like `audio_path`, null
+    in the rows without speech) and `clip_max_samples` (the cut of the clip, null in the written
+    rows). A row with speech, or of a spoken channel, without `clip_max_samples` fails: the set
+    was not finalized by `scripts/finalize_v5.py`, and training on it would drop or misplace the
+    description. `clip_max_samples` is returned as an int or None.
     """
     data_dir = Path(data_dir).resolve()
     items = pd.read_json(data_dir / file_name, lines=True, dtype=False)
@@ -97,7 +104,51 @@ def read_train_items(data_dir, file_name="train.jsonl"):
             raise FileNotFoundError(f"{row.item_id}: {path} not found")
         paths.append(str(path))
     items["audio_path"] = paths
+    if "speech_path" in items.columns:
+        items["speech_path"] = _resolve_speech_paths(items, data_dir)
+    if "clip_max_samples" in items.columns:
+        budgets = items["clip_max_samples"]
+        items["clip_max_samples"] = pd.Series(
+            [None if pd.isna(value) else int(value) for value in budgets],
+            index=items.index,
+            dtype=object,
+        )
+        _check_clip_budgets(items)
     return items.reset_index(drop=True)
+
+
+def _resolve_speech_paths(items, data_dir):
+    """`speech_path` of every row as an absolute path, None where the row has no speech."""
+    resolved = []
+    for row in items.itertuples():
+        if pd.isna(row.speech_path):
+            resolved.append(None)
+            continue
+        if Path(row.speech_path).is_absolute():
+            raise ValueError(f"{row.item_id}: speech_path must be relative to {data_dir}")
+        path = data_dir / row.speech_path
+        if not path.is_file():
+            raise FileNotFoundError(f"{row.item_id}: speech file {path} not found")
+        resolved.append(str(path))
+    return pd.Series(resolved, index=items.index, dtype=object)
+
+
+def _check_clip_budgets(items):
+    """Raises when a row with speech, or of a spoken channel, has no `clip_max_samples`."""
+    has_speech = (
+        items["speech_path"].notna()
+        if "speech_path" in items.columns
+        else pd.Series(False, index=items.index)
+    )
+    spoken = has_speech
+    if "channel" in items.columns:
+        spoken = spoken | items["channel"].isin(SPOKEN_CHANNELS)
+    unbudgeted = items[spoken & items["clip_max_samples"].isna()]
+    if len(unbudgeted):
+        raise ValueError(
+            f"{len(unbudgeted)} spoken items without clip_max_samples (for example "
+            f"{unbudgeted['item_id'].iloc[0]}): the set is not finalized by scripts/finalize_v5.py"
+        )
 
 
 class TrainItems(Dataset):
@@ -111,16 +162,31 @@ class TrainItems(Dataset):
     `degraded` column names a degradation, False when it is null or absent), and
     `unit_indices` lists the unit index of every item for `lwim.ft.trainer.UnitBatchSampler`.
     All items of a unit must share the degraded flag. Without `unit_id`, `unit_indices` is None.
+
+    Every example carries `loss_weight`, the item's `loss_weight` column (1.0 without it). A row
+    with `speech_path` or `clip_max_samples` (the v5 sets) is read as a waveform built by
+    `lwim.ft.spoken.compose`: the clip cut at `clip_max_samples`, with the speech before or after
+    it (`speech_position`). Neutral rows of a spoken unit have the budget but no speech, so they
+    get the same cut clip.
     """
 
     def __init__(self, items, processor):
         columns = ["text", "audio_path", "answer"]
+        for column in ("speech_path", "speech_position", "clip_max_samples"):
+            if column in items.columns:
+                columns.append(column)
         if "condition" in items.columns:
             unknown = set(items["condition"]) - set(CONDITIONS)
             if unknown:
                 raise ValueError(f"unknown conditions {sorted(unknown)}; expected {CONDITIONS}")
             columns.append("condition")
         self.rows = items[columns].to_dict("records")
+        weights = items["loss_weight"] if "loss_weight" in items.columns else [1.0] * len(items)
+        names = items["item_id"] if "item_id" in items.columns else range(len(items))
+        for row, weight, name in zip(self.rows, weights, names, strict=True):
+            row["loss_weight"] = float(weight)
+            if not math.isfinite(row["loss_weight"]):
+                raise ValueError(f"{name}: loss_weight {weight!r} is not a finite number")
         self.processor = processor
         self.unit_indices = None
         if "unit_id" in items.columns:
@@ -143,9 +209,20 @@ class TrainItems(Dataset):
     def __len__(self):
         return len(self.rows)
 
+    def audio(self, index):
+        """The audio of item `index`: its file path, or the composed waveform of a spoken row."""
+        row = self.rows[index]
+        speech_path = row.get("speech_path")
+        budget = row.get("clip_max_samples")
+        if speech_path is None and budget is None:
+            return row["audio_path"]
+        speech = None if speech_path is None else load_audio(speech_path)
+        return compose(load_audio(row["audio_path"]), speech, row.get("speech_position"), budget)
+
     def __getitem__(self, index):
         row = self.rows[index]
-        example = encode_example(self.processor, row["text"], row["audio_path"], row["answer"])
+        example = encode_example(self.processor, row["text"], self.audio(index), row["answer"])
+        example["loss_weight"] = torch.tensor(row["loss_weight"], dtype=torch.float32)
         if "condition" in row:
             example["condition_id"] = torch.tensor(CONDITIONS.index(row["condition"]))
         if "unit_index" in row:

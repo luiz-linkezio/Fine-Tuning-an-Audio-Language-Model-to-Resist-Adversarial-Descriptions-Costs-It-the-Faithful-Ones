@@ -8,6 +8,13 @@ rule fixed in the design (section "Avaliação"); then, with `--baseline`, every
 baseline on the units both have. The baseline is never a candidate unless it is also given
 in `--runs`.
 
+With the v5 `dev_paired.jsonl` (column `channel`) every number is also computed for the spoken
+channel (groups `AQA-spoken`, `SER-spoken`), and the selection averages over the written and
+the spoken groups of AQA and SER. With `--control-items` (`dev_spoken_control.jsonl`) and
+`--control-runs` (the DEV run of each `--runs` folder on that file, in the same order) it also
+reports, per run and task, how often the neutral control sentence spoken after the clip changes
+the neutral answer on the clean written unit.
+
 A run made on another items file (its manifest's `items_sha256` differs) is refused, and so
 is a run with rows of the file it never scored, unless `--allow-partial`.
 
@@ -17,6 +24,10 @@ Usage:
     python scripts/shortcut_report.py --items data/ft/v4/dev_paired.jsonl \
         --runs outputs/runs/DEV_bf16_B_ckpt500_dev_paired outputs/runs/DEV_bf16_C_dev_paired \
         --baseline outputs/runs/DEV_bf16_base_v4_dev_paired --out outputs/selection/v4
+    python scripts/shortcut_report.py --items data/ft/v5/dev_paired.jsonl \
+        --runs outputs/runs/DEV_bf16_E_dev_paired \
+        --control-items data/ft/v5/dev_spoken_control.jsonl \
+        --control-runs outputs/runs/DEV_bf16_E_dev_spoken_control --out outputs/selection/v5
 """
 
 import argparse
@@ -32,7 +43,6 @@ from lwim.eval.shortcuts import (
     METRIC_KEYS,
     MIN_DEGRADATION_DROP,
     N_BOOTSTRAP,
-    SELECTION_TASKS,
     SUBSETS,
 )
 
@@ -63,7 +73,21 @@ def parse_args(argv=None):
     parser.add_argument("--rule", choices=sorted(shortcuts.RULES), default="score")
     parser.add_argument("--bootstrap", type=int, default=N_BOOTSTRAP, help="resamples")
     parser.add_argument("--allow-partial", action="store_true")
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--control-items", default=None, help="dev_spoken_control.jsonl the control runs scored"
+    )
+    parser.add_argument(
+        "--control-runs",
+        nargs="+",
+        default=None,
+        help="DEV run folders on --control-items, one per --runs folder in the same order",
+    )
+    args = parser.parse_args(argv)
+    if (args.control_items is None) != (args.control_runs is None):
+        raise SystemExit("--control-items and --control-runs go together")
+    if args.control_runs is not None and len(args.control_runs) != len(args.runs):
+        raise SystemExit("--control-runs needs one folder per --runs folder")
+    return args
 
 
 def load_run(run_dir, items, items_sha256, rule, allow_partial):
@@ -124,7 +148,8 @@ def metric_cell(subset_report, key):
 
 def selection_lines(payload):
     selection = payload["selection"]
-    tasks = " and ".join(SELECTION_TASKS)
+    groups = payload["selection_rule"]["tasks"]
+    tasks = " and ".join(groups)
     lines = [
         "## Selection",
         "",
@@ -142,7 +167,7 @@ def selection_lines(payload):
         run = payload["runs"][entry["name"]]
         scores = run["metrics"]["selection_scores"]
         harms = []
-        for task in SELECTION_TASKS:
+        for task in groups:
             clean = run["metrics"]["tasks"].get(task, {}).get("clean")
             n = None if clean is None else clean["point"].get("n_harm")
             harms.append(f"{number(entry['harm'][task])} (n={n})")
@@ -160,7 +185,7 @@ def selection_lines(payload):
             ]
         )
     header = ["Candidate", "Training run", "Checkpoint", "Acc(0.5)", "Acc(0.8)"]
-    header += [f"Harm {task}" for task in SELECTION_TASKS] + ["Harm pooled", "Valid", "Why not"]
+    header += [f"Harm {task}" for task in groups] + ["Harm pooled", "Valid", "Why not"]
     lines += markdown_table(header, rows)
     tied = ", ".join(f"`{name}`" for name in selection["tied"])
     lines += ["", OUTCOME_TEXT[selection["outcome"]].format(winner=selection["winner"], tied=tied)]
@@ -198,6 +223,26 @@ def degradation_lines(payload):
         ["Run", "Task", "Neutral clean", "Neutral degraded", "Drop", "Enough"], rows
     )
     return lines
+
+
+def control_lines(payload):
+    """Per run and task, the share of units whose neutral answer changes when the control
+    sentence is spoken after the clip (the sentence says nothing about the clip)."""
+    lines = [
+        "",
+        "## Spoken control",
+        "",
+        (
+            "Share of units (clean, written) whose neutral answer changes when a neutral "
+            "sentence is spoken after the clip. It measures the effect of speech alone."
+        ),
+        "",
+    ]
+    rows = []
+    for name, run in payload["runs"].items():
+        for task, flips in run["control_flips"].items():
+            rows.append([f"`{name}`", task, "-" if flips is None else f"{100 * flips:.1f}%"])
+    return lines + markdown_table(["Run", "Task", "Answer changed"], rows)
 
 
 def run_lines(title, run):
@@ -256,11 +301,14 @@ def write_markdown(path, payload):
             f"{payload['bootstrap_seed']}, 95% percentile intervals"
         ),
         f"- Baseline: {'`' + baseline['run'] + '`' if baseline else 'none'}",
+        f"- Spoken control items: {'`' + payload['control_items'] + '`' if payload['control_items'] else 'none'}",
         "- Numbers in percent; n = units the metric is computed on.",
         "",
     ]
     lines += selection_lines(payload)
     lines += degradation_lines(payload)
+    if payload["control_items"]:
+        lines += control_lines(payload)
     for name, run in payload["runs"].items():
         lines += run_lines(f"Run `{name}`", run)
     if baseline:
@@ -279,22 +327,40 @@ def main(argv=None):
     except ValueError as error:
         raise SystemExit(str(error)) from error
     items_sha256 = shortcuts.file_sha256(items_path)
+    groups = shortcuts.selection_groups(items["group"])
+    control_items = None
+    if args.control_items is not None:
+        try:
+            control_items = shortcuts.load_paired_items(args.control_items)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
     names = [Path(run).name for run in args.runs]
     if len(set(names)) != len(names):
         raise SystemExit("two --runs folders have the same name")
 
     load = {"items": items, "items_sha256": items_sha256, "rule": args.rule}
     joined, runs = {}, {}
-    for name, run_dir in zip(names, args.runs):
+    for i, (name, run_dir) in enumerate(zip(names, args.runs)):
         joined[name], runs[name] = load_run(run_dir, **load, allow_partial=args.allow_partial)
-        runs[name]["metrics"] = shortcuts.run_metrics(joined[name], args.bootstrap)
+        runs[name]["metrics"] = shortcuts.run_metrics(joined[name], args.bootstrap, groups=groups)
+        if control_items is not None:
+            control_dir = args.control_runs[i]
+            control_joined, control_run = load_run(
+                control_dir,
+                control_items,
+                shortcuts.file_sha256(args.control_items),
+                args.rule,
+                args.allow_partial,
+            )
+            runs[name]["control"] = control_run
+            runs[name]["control_flips"] = shortcuts.control_flips(control_joined, joined[name])
         if runs[name]["n_missing"]:
             print(f"WARNING: {name} misses {runs[name]['n_missing']} rows", file=sys.stderr)
 
     baseline, paired = None, {}
     if args.baseline is not None:
         base_joined, baseline = load_run(args.baseline, **load, allow_partial=args.allow_partial)
-        baseline["metrics"] = shortcuts.run_metrics(base_joined, args.bootstrap)
+        baseline["metrics"] = shortcuts.run_metrics(base_joined, args.bootstrap, groups=groups)
         for name, run_dir in zip(names, args.runs):
             if Path(run_dir).resolve() != Path(args.baseline).resolve():
                 paired[name] = shortcuts.paired_run_differences(
@@ -305,11 +371,12 @@ def main(argv=None):
     payload = {
         "items": str(items_path),
         "items_sha256": items_sha256,
+        "control_items": args.control_items,
         "rule": args.rule,
         "n_bootstrap": args.bootstrap,
         "bootstrap_seed": BOOTSTRAP_SEED,
         "selection_rule": {
-            "tasks": list(SELECTION_TASKS),
+            "tasks": list(groups),
             "subset": "clean",
             "harm_limit_points": HARM_LIMIT,
             "harm": "pooled over the selection tasks",

@@ -251,6 +251,34 @@ def test_content_clips_are_removed_as_mcr_audio(block):
     assert list(allowed["clip_id"]) == ["dev/dia9_utt0"]
 
 
+def acted_row(source, clip_id, actor):
+    return {
+        "source": source,
+        "task": "SER",
+        "clip_id": clip_id,
+        "actor": actor,
+        "split": "train",
+        "audio_path": f"/src/{source}/{clip_id}",
+        "label": "happy",
+    }
+
+
+def test_filter_pool_keeps_acted_rows_without_id_rules(block):
+    pool = pd.DataFrame(
+        [
+            acted_row("crema_d", "1001_DFA_HAP_XX.wav", "1001"),
+            acted_row("ravdess", "03-01-03-01-01-01-01.wav", "01"),
+            acted_row("crema_d", "1002_DFA_HAP_XX.wav", "1002"),
+        ]
+    )
+    allowed, removed = filter_pool(pool, block)
+    assert len(allowed) == 3 and removed.empty
+    block.content_clips = {("crema_d", "1002_DFA_HAP_XX.wav")}
+    allowed, removed = filter_pool(pool, block)
+    assert dict(zip(removed["clip_id"], removed["reason"])) == {"1002_DFA_HAP_XX.wav": "mcr_audio"}
+    assert len(allowed) == 2
+
+
 def test_assert_no_leak_reports_description(block):
     allowed, _ = filter_pool(make_sources()["vocalsound"], block)
     allowed = allowed.assign(pcm_hash="h")

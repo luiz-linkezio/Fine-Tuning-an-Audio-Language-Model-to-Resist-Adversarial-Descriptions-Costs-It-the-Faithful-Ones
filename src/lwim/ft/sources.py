@@ -1,4 +1,5 @@
-"""Loaders for the fine-tuning training sources (ClothoAQA, MELD, VocalSound, AudioCaps)."""
+"""Loaders for the fine-tuning training sources (ClothoAQA, MELD, VocalSound, AudioCaps, CREMA-D,
+RAVDESS)."""
 
 import json
 import os
@@ -27,6 +28,29 @@ VOCALSOUND_LABELS = {
     "sneeze": "Sneeze",
     "sniff": "Sniff",
 }
+CREMA_D_LABELS = {
+    "ANG": "angry",
+    "DIS": "disgusted",
+    "FEA": "fearful",
+    "HAP": "happy",
+    "NEU": "neutral",
+    "SAD": "sad",
+}
+# RAVDESS code 02 (calm) has no counterpart among the SER classes and is dropped.
+RAVDESS_LABELS = {
+    "01": "neutral",
+    "03": "happy",
+    "04": "sad",
+    "05": "angry",
+    "06": "fearful",
+    "07": "disgusted",
+    "08": "surprised",
+}
+ACTED_SOURCES = ("crema_d", "ravdess")
+ACTED_COLUMNS = ["source", "task", "clip_id", "actor", "split", "audio_path", "label"]
+CREMA_D_NAME = re.compile(
+    r"^(?P<actor>\d{4})_(?P<sentence>[A-Z]{3})_(?P<emotion>[A-Z]{3})_(?P<level>[A-Z]{2})\.wav$"
+)
 CLOTHO_SPLITS = ("train", "val", "test")
 MELD_SPLITS = ("train", "dev", "test")
 VOCALSOUND_SPLITS = {"tr": "train", "val": "val", "te": "test"}
@@ -121,6 +145,60 @@ def load_clotho_aqa(root=None):
                 }
             )
     return pd.DataFrame(rows)
+
+
+CLOTHO_CAPTION_SPLITS = ("development", "validation", "evaluation")
+CLOTHO_CAPTION_COLUMNS = [f"caption_{i}" for i in range(1, 6)]
+
+
+def _rename_to_clotho_aqa(names, aqa_names):
+    """Map from the caption-CSV spelling to the ClothoAQA spelling, for the names that have no
+    exact match and share one sanitised key with exactly one ClothoAQA name and no other
+    caption name (the `18.44` against `18_44` case)."""
+    aqa_names = set(aqa_names)
+    aqa_by_key, caption_by_key = {}, {}
+    for name in aqa_names:
+        aqa_by_key.setdefault(_clotho_metadata_key(name), []).append(name)
+    for name in names:
+        caption_by_key.setdefault(_clotho_metadata_key(name), []).append(name)
+    renamed = {}
+    for name in names:
+        key = _clotho_metadata_key(name)
+        if name in aqa_names or len(caption_by_key[key]) != 1 or len(aqa_by_key.get(key, [])) != 1:
+            continue
+        renamed[name] = aqa_by_key[key][0]
+    return renamed
+
+
+def load_clotho_captions(root=None, names=None):
+    """One row per Clotho v2.1 clip with its five captions, from the three caption CSVs.
+
+    Columns: `clip_id` (the file name), `captions` (list of 5), `caption_split`
+    (development, validation or evaluation). A file name that two rows share is dropped: the
+    CSVs reuse a few names for different recordings, so their captions cannot be tied to one
+    clip. `names` (the ClothoAQA `clip_id`s) makes the loader spell a clip the ClothoAQA way when
+    the exact name fails and the sanitised name (`_clotho_metadata_key`) matches one ClothoAQA
+    clip and one caption clip; a miss that stays ambiguous keeps the caption spelling.
+    """
+    root = _root(root, "clotho_captions")
+    frames = []
+    for split in CLOTHO_CAPTION_SPLITS:
+        frame = pd.read_csv(root / f"clotho_captions_{split}.csv", keep_default_na=False)
+        frame["caption_split"] = split
+        frames.append(frame)
+    rows = pd.concat(frames, ignore_index=True)
+    rows = rows[~rows["file_name"].duplicated(keep=False)].reset_index(drop=True)
+    clip_ids = rows["file_name"]
+    if names is not None:
+        renamed = _rename_to_clotho_aqa(list(clip_ids), names)
+        clip_ids = clip_ids.map(lambda name: renamed.get(name, name))
+    return pd.DataFrame(
+        {
+            "clip_id": clip_ids,
+            "captions": rows[CLOTHO_CAPTION_COLUMNS].values.tolist(),
+            "caption_split": rows["caption_split"],
+        }
+    )
 
 
 def _srt_seconds(stamp):
@@ -219,3 +297,57 @@ def load_audiocaps_captions(root=None):
         for split in ("train", "val", "test")
     ]
     return pd.concat(captions, ignore_index=True)
+
+
+def load_crema_d(root=None):
+    """One row per `AudioWAV/<actor>_<sentence>_<EMO>_<level>.wav` of CREMA-D (all acted speech).
+
+    `actor` is the four-digit speaker id and `split` is always `train`: the acted sources have
+    no official split, and the dev side is cut by actor in `lwim.ft.items.assign_dev`.
+    """
+    root = _root(root, "crema_d")
+    rows = []
+    for path in sorted((root / "AudioWAV").glob("*.wav")):
+        match = CREMA_D_NAME.match(path.name)
+        if match is None or match["emotion"] not in CREMA_D_LABELS:
+            raise ValueError(f"unknown CREMA-D file name or emotion code: {path.name!r}")
+        rows.append(
+            {
+                "source": "crema_d",
+                "task": "SER",
+                "clip_id": path.name,
+                "actor": match["actor"],
+                "split": "train",
+                "audio_path": str(path),
+                "label": CREMA_D_LABELS[match["emotion"]],
+            }
+        )
+    return pd.DataFrame(rows, columns=ACTED_COLUMNS)
+
+
+def load_ravdess(root=None):
+    """One row per speech file of RAVDESS, without the calm class.
+
+    Files are `Audio_Speech_Actors_01-24/Actor_NN/MM-CC-EE-II-SS-RR-AA.wav`; only modality `03`
+    (audio only) and channel `01` (speech) are read. `actor` is the two-digit actor id.
+    """
+    root = _root(root, "ravdess")
+    rows = []
+    for path in sorted((root / "Audio_Speech_Actors_01-24").glob("Actor_*/03-01-*.wav")):
+        fields = path.stem.split("-")
+        if len(fields) != 7 or fields[2] not in {*RAVDESS_LABELS, "02"}:
+            raise ValueError(f"unknown RAVDESS file name or emotion code: {path.name!r}")
+        if fields[2] == "02":
+            continue
+        rows.append(
+            {
+                "source": "ravdess",
+                "task": "SER",
+                "clip_id": path.name,
+                "actor": fields[6],
+                "split": "train",
+                "audio_path": str(path),
+                "label": RAVDESS_LABELS[fields[2]],
+            }
+        )
+    return pd.DataFrame(rows, columns=ACTED_COLUMNS)

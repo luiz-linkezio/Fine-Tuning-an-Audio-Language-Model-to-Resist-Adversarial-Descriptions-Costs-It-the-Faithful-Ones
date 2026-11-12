@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 
 from lwim.data.mcr_bench import SAMPLING_RATE, split_prompt
-from lwim.ft.sources import VOCALSOUND_NAME
+from lwim.ft.sources import ACTED_SOURCES, VOCALSOUND_NAME
 
 MELD_BLOCKED_SPLITS = ("test", "dev")
 MELD_NAME = re.compile(r"^dia(?P<dialogue>\d+)_utt(?P<utterance>\d+)\.wav$")
@@ -153,9 +153,11 @@ def filter_pool(pool: pd.DataFrame, block: Blocklist) -> tuple[pd.DataFrame, pd.
     """(allowed, removed) rows of a pool of source rows; `removed` has the column `reason`.
 
     The first matching reason wins: `clotho_name`, `freesound_id`, `meld_name`,
-    `meld_overlap`, `vocalsound_speaker`, `mcr_audio` (a clip of `block.content_clips`).
+    `meld_overlap`, `vocalsound_speaker`, `mcr_audio` (a clip of `block.content_clips`). The acted
+    sources (CREMA-D, RAVDESS) have no id rule, because the SER of MCR-Bench is all MELD; only
+    the content layer (`mcr_audio`) applies to them.
     """
-    unknown = sorted(set(pool["source"]) - {"clotho_aqa", "meld", "vocalsound"})
+    unknown = sorted(set(pool["source"]) - {"clotho_aqa", "meld", "vocalsound", *ACTED_SOURCES})
     if unknown:
         raise ValueError(f"no guard rule for source(s) {unknown}")
     reason = pd.Series(None, index=pool.index, dtype=object)

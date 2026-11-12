@@ -62,6 +62,23 @@ Recipes (`--recipe`):
     units all clean, with `audio_path` pointing at `../<version>/audio/` (the folders must
     sit side by side, as the derived sets of `lwim.ft.derive`), and `manifest.json`.
     Validation uses the dev files of `<version>`.
+- `v5`: the run E set of the design of 2026-11-06 ("Conjunto v5"), `make_items_v5`. The same
+  guard on a pool that also holds the acted SER sources (CREMA-D and RAVDESS; the `v2` and `v4`
+  recipes leave them out, so their guard reports do not change), the same text bank, captions
+  and AQA pair bank. `--caption-pairs` adds the AQA questions written from the Clotho captions;
+  it needs `--caption-questions` (checked with `validate_caption_questions` and the hash of
+  `scripts/author_caption_questions.md`) and exactly one of `--caption-check` (the
+  listening-check sheet, which `read_check` must pass) and `--caption-audio-check` (the record of
+  `scripts/check_caption_questions_audio.py`, D39: its filtered bank must be the
+  `--caption-questions` file and every pair row must have a kept question); without it the set
+  has no caption questions. The style gate runs on
+  the written and on the spoken train items apart (`spoken_gate_items`) and must pass on both;
+  `question_prior_report` goes to the manifest. The final leak gate also reads the spoken
+  sentences. It writes `data/ft/<version>/`: `{train,dev_seen,dev_heldout,dev_mcr_format,
+  dev_paired,dev_spoken_control}.jsonl` (`V5_COLUMNS`), `speech_jobs.jsonl` (the sentences to
+  speak), `audio/`, `degraded.jsonl`, `removed.csv` and `manifest.json` with
+  `"finalized": false`: the speech files and the clip cuts come later, from the speech and
+  finalize scripts.
 
 Usage:
     uv run python -I scripts/build_ft_dataset.py --check-only [--report guard.json]
@@ -69,6 +86,11 @@ Usage:
     uv run python -I scripts/build_ft_dataset.py --version v4 --recipe v4 --seed 0 \\
         --per-task-cap 20000 [--pairs resources/ft/text_bank/aqa_pairs.jsonl] \\
         [--clean-out data/ft/v4_clean]
+    uv run python -I scripts/build_ft_dataset.py --version v5 --recipe v5 --seed 0 \\
+        --per-task-cap 40000 --pairs resources/ft/text_bank/aqa_pairs.jsonl \\
+        [--caption-pairs resources/ft/text_bank/aqa_caption_pairs.jsonl \\
+         --caption-questions resources/ft/text_bank/aqa_caption_questions.jsonl \\
+         --caption-audio-check resources/ft/text_bank/aqa_caption_audio_check.json]
 """
 
 import argparse
@@ -93,6 +115,11 @@ import soundfile as sf
 from lwim.data.mcr_bench import SAMPLING_RATE, default_root, load_items
 from lwim.ft import sources as ft_sources
 from lwim.ft.aqa_pairs import load_aqa_pairs, validate_pair_rows
+from lwim.ft.caption_questions import (
+    load_caption_questions,
+    read_check,
+    validate_caption_questions,
+)
 from lwim.ft.degrade import degrade_file
 from lwim.ft.derive import rebased_path
 from lwim.ft.guard import (
@@ -125,7 +152,24 @@ from lwim.ft.items_v4 import (
     degraded_files,
     make_items_v4,
 )
-from lwim.ft.style_gate import assert_style_gate, run_style_gate
+from lwim.ft.items_v5 import (
+    ACTED_DEV_SHARE,
+    EVAL_VOICES,
+    SER_CAP_RATIO,
+    SER_EXCLUDED_STYLES,
+    SPEECH_COLUMNS,
+    SPOKEN_SHARE,
+    TRAIN_VOICES,
+    V5_COLUMNS,
+    make_items_v5,
+)
+from lwim.ft.items_v5 import DEV_PAIRED_UNITS as V5_DEV_PAIRED_UNITS
+from lwim.ft.style_gate import (
+    assert_style_gate,
+    question_prior_report,
+    run_style_gate,
+    spoken_gate_items,
+)
 from lwim.ft.text_bank import load_text_bank, prompt_sha256, validate_text_bank
 
 REPO = Path(__file__).resolve().parents[1]
@@ -135,8 +179,9 @@ def log(message, started):
     print(f"[{time.monotonic() - started:7.1f} s] {message}", file=sys.stderr, flush=True)
 
 
-def load_sources(root):
-    """Every split of every audio source, keyed as `filter_pool` expects."""
+def load_sources(root, acted=False):
+    """Every split of every audio source, keyed as `filter_pool` expects; with `acted`, also
+    the acted SER sources (CREMA-D and RAVDESS) of the `v5` recipe."""
     vocalsound = pd.concat(
         [
             ft_sources.load_vocalsound(root / "vocalsound"),
@@ -144,11 +189,15 @@ def load_sources(root):
         ],
         ignore_index=True,
     )
-    return {
+    sources = {
         "clotho_aqa": ft_sources.load_clotho_aqa(root / "clotho_aqa"),
         "meld": ft_sources.load_meld(root / "meld"),
         "vocalsound": vocalsound,
     }
+    if acted:
+        sources["crema_d"] = ft_sources.load_crema_d(root / "crema_d")
+        sources["ravdess"] = ft_sources.load_ravdess(root / "ravdess")
+    return sources
 
 
 def source_pool(sources):
@@ -677,13 +726,15 @@ def write_dataset_v4(out_dir, clean_dir, v4, pool, removed, manifest, workers, s
 
 
 SOURCE_DIRS = ("clotho_aqa", "meld", "vocalsound", "audiocaps")
+V5_SOURCE_DIRS = (*SOURCE_DIRS, "crema_d", "ravdess")
+CAPTION_SOURCE_DIR = "clotho_captions"
 
 
-def source_downloads(sources_root):
+def source_downloads(sources_root, names=SOURCE_DIRS):
     """{source: {sha256 of its DOWNLOAD.json, sha256 of each downloaded file}} of the folders
-    of `scripts/download_ft_sources.py`; None for a source without DOWNLOAD.json."""
+    `names` of `scripts/download_ft_sources.py`; None for a source without DOWNLOAD.json."""
     found = {}
-    for name in SOURCE_DIRS:
+    for name in names:
         path = Path(sources_root) / name / "DOWNLOAD.json"
         if not path.exists():
             found[name] = None
@@ -734,13 +785,14 @@ class Prepared:
     bank: object
     captions: list
     removed_captions: pd.DataFrame
+    sources: dict
 
 
-def prepare(args, started):
+def prepare(args, started, acted=False):
     """The guard (layers A and B), the short-clip filter, the text bank check and the caption
-    filter, as every recipe starts."""
+    filter, as every recipe starts. `acted` adds the acted SER sources (`v5`)."""
     items_mcr = load_items(args.mcr_root)
-    sources = load_sources(args.sources_root)
+    sources = load_sources(args.sources_root, acted=acted)
     block, allowed, removed, guard_report, layer_b = guard_pool(
         items_mcr, sources, args.workers, args.suspect_seconds
     )
@@ -763,12 +815,21 @@ def prepare(args, started):
         ignore_index=True,
     )
     return Prepared(
-        block, allowed, removed_rows, guard_report, layer_b, bank, captions, removed_captions
+        block,
+        allowed,
+        removed_rows,
+        guard_report,
+        layer_b,
+        bank,
+        captions,
+        removed_captions,
+        sources,
     )
 
 
-def provenance(args, prepared):
-    """The manifest fields that do not depend on the recipe."""
+def provenance(args, prepared, source_dirs=SOURCE_DIRS):
+    """The manifest fields that do not depend on the recipe (`source_dirs`: the source folders
+    whose downloads the recipe reads)."""
     commit, dirty = git_commit()
     return {
         "commit": commit,
@@ -778,7 +839,7 @@ def provenance(args, prepared):
             for path in sorted(Path(args.text_bank).rglob("*"))
             if path.is_file()
         },
-        "source_downloads": source_downloads(args.sources_root),
+        "source_downloads": source_downloads(args.sources_root, source_dirs),
         "captions": {"kept": len(prepared.captions), "removed": len(prepared.removed_captions)},
         "guard": {**prepared.guard_report, "assert_no_leak": "clean"},
     }
@@ -893,7 +954,312 @@ def build_v4(args):
     return manifest
 
 
-RECIPES = ("v2", "v4")
+V5_FILES = (*V4_SPLITS, "dev_spoken_control")
+
+
+def v5_counts(items):
+    """Counts of a `v5` file by task, channel, condition and degradation (`clean` when none),
+    the answers, the AQA question origins, the AQA pair kinds of the conflict items and the
+    position of the spoken sentences."""
+    labelled = items.fillna({"degraded": "clean", "family": "none", "question_origin": "none"})
+    conflict = labelled[labelled["condition"].isin(["faithful", "adversarial"])]
+    aqa = labelled[labelled["task"] == "AQA"]
+    spoken = labelled[labelled["speech_position"].notna()]
+    return {
+        "items": len(items),
+        "units": int(items["unit_id"].nunique()),
+        "task_channel": counts(labelled, "task", "channel"),
+        "task_channel_condition_degraded": counts(
+            labelled, "task", "channel", "condition", "degraded"
+        ),
+        "task_channel_condition_answer": counts(labelled, "task", "channel", "condition", "answer"),
+        "aqa_origin_channel_answer": counts(
+            aqa[aqa["condition"] == "neutral"], "question_origin", "channel", "answer"
+        ),
+        "aqa_condition_pair_family": counts(
+            conflict[conflict["task"] == "AQA"], "condition", "family"
+        ),
+        "task_adv_kind": counts(
+            labelled[labelled["condition"] == "adversarial"].fillna({"adv_kind": "none"}),
+            "task",
+            "adv_kind",
+        ),
+        "task_mcr_format": counts(items, "task", "mcr_format"),
+        "task_speech_position": counts(spoken, "task", "speech_position"),
+        "task_speech_voice": counts(spoken, "task", "speech_voice"),
+    }
+
+
+def write_dataset_v5(out_dir, v5, pool, removed, manifest, workers, seed):
+    """Write a `v5` build in `out_dir`: the jsonl files of `V5_FILES` (`V5_COLUMNS`), the clean
+    audio of every clip any item uses, the degraded clips, `degraded.jsonl` (one row per
+    degraded clip with the parameters `degrade_file` returned), `speech_jobs.jsonl` (the
+    sentences to speak, `SPEECH_COLUMNS`), `removed.csv` and `manifest.json` with
+    `"finalized": false` (the speech files and the clip cuts come later).
+
+    Clean clips of an earlier build are reused; degraded clips are always written again. Only
+    `audio/` is cleaned of files no item uses: the speech files of `speech/` are left alone.
+    Returns the manifest."""
+    out_dir = Path(out_dir)
+    audio_dir = out_dir / "audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    source_of = dict(zip(zip(pool["source"], pool["clip_id"]), pool["audio_path"]))
+    everything = pd.concat([v5.train, v5.dev, v5.control], ignore_index=True)
+    clean_clips = everything.drop_duplicates(["source", "clip_id"])
+    clean_jobs = sorted(
+        (source_of[(source, clip)], str(out_dir / clip_audio_path(source, clip)))
+        for source, clip in zip(clean_clips["source"], clean_clips["clip_id"])
+    )
+    degraded = degraded_files(everything, seed)
+    degraded_jobs = [
+        (source_of[(row.source, row.clip_id)], str(out_dir / row.audio_path), row.kind, row.seed)
+        for row in degraded.itertuples(index=False)
+    ]
+    wanted = {Path(job[1]).name for job in [*clean_jobs, *degraded_jobs]}
+    for path in audio_dir.iterdir():
+        if path.name not in wanted:
+            path.unlink()
+    run_parallel(_write_clip, [job for job in clean_jobs if not Path(job[1]).exists()], workers)
+    params = run_parallel(_write_degraded, degraded_jobs, workers)
+    with open(out_dir / "degraded.jsonl", "w") as handle:
+        for row, job in zip(degraded.to_dict("records"), degraded_jobs):
+            record = {key: _plain(value) for key, value in row.items()}
+            handle.write(json.dumps({**record, "params": params[job]}) + "\n")
+    files = {"train": v5.train, "dev_spoken_control": v5.control}
+    files.update({split: v5.dev[v5.dev["split"] == split] for split in V4_SPLITS[1:]})
+    for split in V5_FILES:
+        write_jsonl(out_dir / f"{split}.jsonl", files[split], V5_COLUMNS)
+    write_jsonl(out_dir / "speech_jobs.jsonl", v5.speech_jobs, SPEECH_COLUMNS)
+    removed.reindex(columns=REMOVED_COLUMNS).to_csv(out_dir / "removed.csv", index=False)
+    targets = [job[1] for job in [*clean_jobs, *degraded_jobs]]
+    infos = [sf.info(target) for target in targets]
+    clipped = sum(bool(p["clipped"]) for p in params.values())
+    manifest = {
+        **manifest,
+        "finalized": False,
+        "items": {split: len(files[split]) for split in V5_FILES},
+        "counts": {
+            "train": v5_counts(v5.train),
+            "dev_paired": v5_counts(files["dev_paired"]),
+            "dev_spoken_control": v5_counts(v5.control),
+            "split_task_condition": counts(v5.dev, "split", "task", "condition"),
+        },
+        "jsonl_sha256": {
+            f"{name}.jsonl": _sha256(out_dir / f"{name}.jsonl")
+            for name in [*V5_FILES, "speech_jobs"]
+        },
+        "speech_jobs": {
+            "files": len(v5.speech_jobs),
+            "voices": dict(sorted(Counter(v5.speech_jobs["voice"]).items())),
+        },
+        "audio": {
+            "files": len(targets),
+            "clean_files": len(clean_jobs),
+            "degraded_files": len(degraded_jobs),
+            "degraded_kinds": dict(Counter(degraded["kind"])),
+            "degraded_clipped": clipped,
+            "seconds": round(sum(info.frames for info in infos) / SAMPLING_RATE, 1),
+            "bytes": sum(Path(target).stat().st_size for target in targets),
+        },
+        "degraded_jsonl_sha256": _sha256(out_dir / "degraded.jsonl"),
+        "removed_csv_rows": len(removed),
+    }
+    manifest["dataset_bytes"] = manifest["audio"]["bytes"] + sum(
+        (out_dir / name).stat().st_size
+        for name in [*manifest["jsonl_sha256"], "removed.csv", "degraded.jsonl"]
+    )
+    (out_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+    )
+    return manifest
+
+
+def _exit_on_problems(what, problems):
+    if problems:
+        shown = "\n".join(problems[:50])
+        sys.exit(f"{what} has {len(problems)} problem(s):\n{shown}")
+
+
+def audio_check_entry(path, questions_path, pairs) -> dict:
+    """The manifest entry of the automatic audio check of the caption questions (D39): the record
+    `path` written by `scripts/check_caption_questions_audio.py`. Exits when its filtered-bank
+    sha256 is not the sha256 of `questions_path` or a row of `pairs` has no kept question."""
+    record = json.loads(Path(path).read_text())
+    expected = record["question_bank"]["filtered_sha256"]
+    actual = _sha256(questions_path)
+    if actual != expected:
+        sys.exit(
+            f"{questions_path}: sha256 {actual} is not the filtered bank {expected} of the audio "
+            f"check {path}"
+        )
+    kept = {(v["clip_id"], v["question"]) for v in record["verdicts"] if v["kept"]}
+    _exit_on_problems(
+        "the caption pair bank",
+        [
+            f"{p.clip_id} / {p.question!r}: no kept question in the audio check"
+            for p in pairs
+            if (p.clip_id, p.question) not in kept
+        ],
+    )
+    return {
+        "kind": "audio_tagger",
+        "path": str(path),
+        **{key: record[key] for key in ("model", "revision", "threshold", "counts")},
+    }
+
+
+def load_caption_banks(args, block, clotho):
+    """(caption pair rows, manifest entry) of the caption-question banks of `--caption-pairs`,
+    or ([], None) without it. Exits when the question bank fails `validate_caption_questions`
+    (the hash of `scripts/author_caption_questions.md`, the ClothoAQA questions of `clotho` and
+    the Clotho captions), the pair bank fails `validate_pair_rows` (the hash of
+    `scripts/author_aqa_pairs.md`), a pair row has no question of the same label in the
+    question bank, or the check fails: the listening check (`read_check`) of `--caption-check`
+    or the audio check (`audio_check_entry`) of `--caption-audio-check`."""
+    if args.caption_pairs is None:
+        return [], None
+    questions = load_caption_questions(args.caption_questions)
+    captions = ft_sources.load_clotho_captions(
+        args.sources_root / CAPTION_SOURCE_DIR, names=clotho["clip_id"].unique()
+    )
+    existing = clotho.groupby("clip_id")["question"].apply(list).to_dict()
+    by_clip = dict(zip(captions["clip_id"], captions["captions"]))
+    expected = prompt_sha256(REPO / "scripts" / "author_caption_questions.md")
+    _exit_on_problems(
+        "the caption-question bank",
+        validate_caption_questions(questions, existing, by_clip, block, expected_sha256=expected),
+    )
+    pairs = load_aqa_pairs(args.caption_pairs)
+    expected = prompt_sha256(REPO / "scripts" / "author_aqa_pairs.md")
+    _exit_on_problems(
+        "the caption pair bank", validate_pair_rows(pairs, block, expected_sha256=expected)
+    )
+    asked = {(q.clip_id, q.question): q.label for q in questions}
+    _exit_on_problems(
+        "the caption pair bank",
+        [
+            f"{p.clip_id} / {p.question!r}: no {p.label!r} question in the caption-question bank"
+            for p in pairs
+            if asked.get((p.clip_id, p.question)) != p.label
+        ],
+    )
+    if args.caption_audio_check is not None:
+        check = audio_check_entry(args.caption_audio_check, args.caption_questions, pairs)
+    else:
+        check = read_check(args.caption_check, _sha256(args.caption_questions))
+        if not check["passed"]:
+            sys.exit(
+                f"the listening check of the caption questions failed: {check['correct']} of "
+                f"{check['n']} right"
+            )
+        check = {"path": str(args.caption_check), **check}
+    paired = {(p.clip_id, p.question) for p in pairs}
+    info = {
+        "questions": {
+            "path": str(args.caption_questions),
+            "sha256": _sha256(args.caption_questions),
+            "rows": len(questions),
+            "without_pairs": sum((q.clip_id, q.question) not in paired for q in questions),
+        },
+        "pairs": {
+            "path": str(args.caption_pairs),
+            "sha256": _sha256(args.caption_pairs),
+            "rows": len(pairs),
+        },
+        "check": check,
+    }
+    return pairs, info
+
+
+def build_v5(args):
+    """The `v5` recipe: the guard with the acted SER sources, the pair banks, `make_items_v5`,
+    the style gate on each channel, the question-prior report, the final leak gate on the
+    clips and on the texts written and spoken, then `write_dataset_v5`."""
+    started = time.monotonic()
+    prepared = prepare(args, started, acted=True)
+    allowed, block, layer_b = prepared.allowed, prepared.block, prepared.layer_b
+    pairs = load_aqa_pairs(args.pairs)
+    expected = prompt_sha256(REPO / "scripts" / "author_aqa_pairs.md")
+    _exit_on_problems(
+        "the AQA pair bank", validate_pair_rows(pairs, block, expected_sha256=expected)
+    )
+    caption_pairs, caption_info = load_caption_banks(args, block, prepared.sources["clotho_aqa"])
+    v5 = make_items_v5(
+        allowed,
+        prepared.bank,
+        pairs,
+        caption_pairs,
+        args.seed,
+        args.per_task_cap,
+        captions=prepared.captions,
+    )
+    log(
+        f"made {len(v5.train)} train, {len(v5.dev)} dev, {len(v5.control)} control items, "
+        f"{len(v5.speech_jobs)} sentences to speak",
+        started,
+    )
+    coverage = v5.report.get("aqa_pair_coverage", {"with_pairs": 0, "without_pairs": 0})
+    total = coverage["with_pairs"] + coverage["without_pairs"]
+    if total and coverage["without_pairs"] > MAX_MISSING_PAIRS * total:
+        sys.exit(
+            f"the AQA pair bank covers {coverage['with_pairs']} of {total} unanimous questions; "
+            f"more than {MAX_MISSING_PAIRS:.0%} are missing (re-author them or drop them on purpose)"
+        )
+    train = v5.train
+    gate = {
+        "written": run_style_gate(train[train["channel"] == "written"]),
+        "spoken": run_style_gate(spoken_gate_items(train)),
+    }
+    log(f"style gate: {json.dumps(gate)}", started)
+    assert_style_gate(gate)
+    prior = question_prior_report(train)
+    log(f"question prior: {json.dumps(prior)}", started)
+    frames = pd.concat([v5.train, v5.dev, v5.control], ignore_index=True)
+    used_keys = set(zip(frames["source"], frames["clip_id"]))
+    used = allowed[[key in used_keys for key in zip(allowed["source"], allowed["clip_id"])]]
+    texts = {*frames["text"], *frames["speech_text"].dropna()}
+    layer_b.final_gate(used, block, sorted(texts))
+    log("final gate passed (ids, PCM hash, near duplicates, texts written and spoken)", started)
+    source_dirs = V5_SOURCE_DIRS + ((CAPTION_SOURCE_DIR,) if caption_info else ())
+    manifest = {
+        "version": args.version,
+        "recipe": "v5",
+        "seed": args.seed,
+        "per_task_cap": args.per_task_cap,
+        "mcr_format_share": MCR_FORMAT_SHARE,
+        "degraded_share": DEGRADED_SHARE,
+        "spoken_share": SPOKEN_SHARE,
+        "acted_dev_share": ACTED_DEV_SHARE,
+        "ser_cap_ratio": SER_CAP_RATIO,
+        "ser_excluded_styles": {k: list(v) for k, v in SER_EXCLUDED_STYLES.items()},
+        "train_voices": list(TRAIN_VOICES),
+        "eval_voices": list(EVAL_VOICES),
+        "dev_paired_units": V5_DEV_PAIRED_UNITS,
+        **provenance(args, prepared, source_dirs),
+        "pairs": {
+            "path": str(args.pairs),
+            "sha256": _sha256(args.pairs),
+            "rows": len(pairs),
+        },
+        "caption_questions": caption_info,
+        "units": v5.report,
+        "style_gate": gate,
+        "question_prior": prior,
+    }
+    manifest = write_dataset_v5(
+        args.out_root / args.version,
+        v5,
+        allowed,
+        prepared.removed_rows,
+        manifest,
+        args.workers,
+        args.seed,
+    )
+    log(f"wrote {args.out_root / args.version}", started)
+    return manifest
+
+
+RECIPES = ("v2", "v4", "v5")
 
 
 def parse_args(argv=None):
@@ -904,7 +1270,8 @@ def parse_args(argv=None):
         "--recipe",
         choices=RECIPES,
         default="v2",
-        help="v2: the items of v1, v2 and v3 (make_items); v4: the retrain set (make_items_v4)",
+        help="v2: the items of v1, v2 and v3 (make_items); v4: the retrain set (make_items_v4); "
+        "v5: the run E set, written and spoken descriptions (make_items_v5)",
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--per-task-cap", type=int, default=20_000)
@@ -929,7 +1296,32 @@ def parse_args(argv=None):
         "--pairs",
         type=Path,
         default=REPO / "resources" / "ft" / "text_bank" / "aqa_pairs.jsonl",
-        help="v4: the AQA pair bank",
+        help="v4, v5: the AQA pair bank",
+    )
+    parser.add_argument(
+        "--caption-pairs",
+        type=Path,
+        default=None,
+        help="v5: the pair bank of the caption questions (without it, v5 has none)",
+    )
+    parser.add_argument(
+        "--caption-questions",
+        type=Path,
+        default=None,
+        help="v5, with --caption-pairs: the caption-question bank",
+    )
+    parser.add_argument(
+        "--caption-check",
+        type=Path,
+        default=None,
+        help="v5, with --caption-pairs: the filled-in listening-check sheet of the question bank",
+    )
+    parser.add_argument(
+        "--caption-audio-check",
+        type=Path,
+        default=None,
+        help="v5, with --caption-pairs, instead of --caption-check: the record of the automatic "
+        "audio check of the question bank (scripts/check_caption_questions_audio.py, D39)",
     )
     parser.add_argument(
         "--clean-out",
@@ -941,10 +1333,28 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.check_only == bool(args.version):
         parser.error("give exactly one of --check-only and --version")
-    if args.recipe == "v4" and args.mix is not None:
-        parser.error("--mix does not apply to the v4 recipe (its units fix the mix)")
+    if args.recipe in ("v4", "v5") and args.mix is not None:
+        parser.error(f"--mix does not apply to the {args.recipe} recipe (its units fix the mix)")
     if args.recipe != "v4" and args.clean_out is not None:
         parser.error("--clean-out only applies to the v4 recipe")
+    checks = (args.caption_check, args.caption_audio_check)
+    caption_flags = (args.caption_pairs, args.caption_questions, *checks)
+    if args.recipe != "v5" and any(flag is not None for flag in caption_flags):
+        parser.error(
+            "--caption-pairs, --caption-questions, --caption-check and --caption-audio-check "
+            "only apply to v5"
+        )
+    if args.caption_pairs is not None and (
+        args.caption_questions is None or sum(c is not None for c in checks) != 1
+    ):
+        parser.error(
+            "--caption-pairs needs --caption-questions and exactly one of --caption-check and "
+            "--caption-audio-check"
+        )
+    if args.caption_pairs is None and any(flag is not None for flag in caption_flags[1:]):
+        parser.error(
+            "--caption-questions, --caption-check and --caption-audio-check need --caption-pairs"
+        )
     return args
 
 
@@ -953,7 +1363,8 @@ def main(argv=None):
     if args.check_only:
         report = check_only(args)
     else:
-        report = build_v4(args) if args.recipe == "v4" else build(args)
+        recipes = {"v2": build, "v4": build_v4, "v5": build_v5}
+        report = recipes[args.recipe](args)
     text = json.dumps(report, indent=2, ensure_ascii=False)
     print(text)
     if args.report:

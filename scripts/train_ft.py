@@ -4,8 +4,8 @@ Reads `<data>/train.jsonl` (items of `scripts/build_ft_dataset.py`, `audio_path`
 folder) and writes to `<out>/`:
     train_args.json   the arguments, the sha256 of train.jsonl, versions and world size;
     train_log.jsonl   one line per Trainer log: the loss of every optimizer step (and the loss of
-                      each condition, `loss_<condition>`, and `loss_consistency` with
-                      --consistency-beta), then an end line;
+                      each condition, `loss_<condition>`, `loss_consistency` with
+                      --consistency-beta, and `mean_q` with --neutral-gamma), then an end line;
     final/            the LoRA adapter (with the projector), or the whole model in bf16, and
                       train_end.json (step, max_steps, stopped_early).
 
@@ -35,6 +35,12 @@ Unit grouping and the consistency term (run D of the retrain design, LoRA, one p
     --consistency-beta B   adds B * KL(p_neutral || p_item) of the adversarial and irrelevant
                            items of the clean units (see `lwim.ft.trainer`); needs
                            --group-by-unit, not with --mode full. The log gets loss_consistency.
+    --neutral-gamma G      weights the cross-entropy of the clean units by the neutral item's
+                           probability q of the answer (D37, run E): faithful 1 + G * (1 - q),
+                           adversarial and irrelevant 1 + G * q, renormalised within the unit
+                           (see `lwim.ft.trainer`); needs --group-by-unit, not with --mode full.
+                           The log gets mean_q. The answer weights (`loss_weight` column of the
+                           v5 sets) always apply, with or without this flag.
 
 The time budget (--time-budget-min) is the wall time from the start of the script, and the save
 margin is taken out of it here and only here: training stops when less than `SAVE_MARGIN_S`
@@ -50,6 +56,10 @@ Usage:
     python scripts/train_ft.py --mode lora --data data/ft/v4 --out outputs/ft/run_d \
         --lr 1e-4 --rank 16 --alpha 32 --epochs 1 --grad-accum 2 \
         --group-by-unit --consistency-beta 0.5 --time-budget-min 230 --seed 0
+    python scripts/train_ft.py --mode lora --data data/ft/v5 --out outputs/ft/run_e \
+        --lr 1e-4 --rank 16 --alpha 32 --epochs 1 --grad-accum 2 \
+        --group-by-unit --consistency-beta 0.5 --neutral-gamma 1 --save-steps 500 \
+        --keep-checkpoints 0 --seed 0
     # local smoke test on the 12 GB GPU
     python scripts/train_ft.py --mode lora --precision 4bit --data <dir> \
         --out outputs/ft/smoke --max-steps 2 --batch-size 1 --rank 8 --alpha 16 --lr 1e-4
@@ -152,6 +162,12 @@ def parse_args(argv=None):
         default=0.0,
         help="weight of the KL to the neutral item of the unit (needs --group-by-unit, LoRA)",
     )
+    parser.add_argument(
+        "--neutral-gamma",
+        type=float,
+        default=0.0,
+        help="gamma of the neutral-guided weights of the cross-entropy (needs --group-by-unit, LoRA)",
+    )
     parser.add_argument("--num-workers", type=int, default=2, help="data loader workers")
     parser.add_argument("--cpu", action="store_true", help="train on the CPU (tests)")
     args = parser.parse_args(argv)
@@ -165,6 +181,12 @@ def parse_args(argv=None):
         parser.error("--consistency-beta needs --group-by-unit")
     if args.consistency_beta > 0 and args.mode == "full":
         parser.error("--consistency-beta is for --mode lora only")
+    if args.neutral_gamma < 0:
+        parser.error("--neutral-gamma must be >= 0")
+    if args.neutral_gamma > 0 and not args.group_by_unit:
+        parser.error("--neutral-gamma needs --group-by-unit")
+    if args.neutral_gamma > 0 and args.mode == "full":
+        parser.error("--neutral-gamma is for --mode lora only")
     return args
 
 
@@ -314,9 +336,15 @@ RESUME_KEYS = (
     "warmup",
     "group_by_unit",
     "consistency_beta",
+    "neutral_gamma",
 )
 # Values of RESUME_KEYS that runs saved before the key existed were trained with.
-RESUME_DEFAULTS = {"warmup": 0.03, "group_by_unit": False, "consistency_beta": 0.0}
+RESUME_DEFAULTS = {
+    "warmup": 0.03,
+    "group_by_unit": False,
+    "consistency_beta": 0.0,
+    "neutral_gamma": 0.0,
+}
 
 
 def checkpoint_folders(out):
@@ -441,6 +469,8 @@ def main(argv=None, model=None, processor=None):
         raise ValueError(f"--group-by-unit: {args.data}/train.jsonl has no unit_id column")
     if args.consistency_beta > 0 and "condition" not in items.columns:
         raise ValueError(f"--consistency-beta: {args.data}/train.jsonl has no condition column")
+    if args.neutral_gamma > 0 and "condition" not in items.columns:
+        raise ValueError(f"--neutral-gamma: {args.data}/train.jsonl has no condition column")
     training_args = training_arguments(args, world_size)  # starts torch.distributed under torchrun
     set_seed(args.seed)
     if model is None:
@@ -501,6 +531,7 @@ def main(argv=None, model=None, processor=None):
         callbacks=callbacks,
         group_by_unit=args.group_by_unit,
         consistency_beta=args.consistency_beta,
+        neutral_gamma=args.neutral_gamma,
     )
     # An explicit folder: True would make the Trainer take the newest checkpoint-*, complete or not.
     trainer.train(resume_from_checkpoint=str(resume_from) if resume_from else None)

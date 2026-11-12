@@ -10,7 +10,9 @@ from lwim.ft.sources import (
     VOCALSOUND_LABELS,
     load_audiocaps_captions,
     load_clotho_aqa,
+    load_crema_d,
     load_meld,
+    load_ravdess,
     load_vocalsound,
     load_vocalsound_unlisted,
 )
@@ -261,3 +263,58 @@ def test_audiocaps_captions_from_all_splits(tmp_path):
         ).to_csv(tmp_path / f"{split}.csv", index=False)
     captions = load_audiocaps_captions(tmp_path)
     assert sorted(captions) == ["A dog barks", "A man speaks", "Rain falls"]
+
+
+def test_load_ravdess_drops_calm_and_maps_labels(tmp_path):
+    actor = tmp_path / "Audio_Speech_Actors_01-24" / "Actor_07"
+    actor.mkdir(parents=True)
+    for name in (
+        "03-01-02-01-01-01-07.wav",
+        "03-01-08-02-02-01-07.wav",
+        "03-01-07-01-01-02-07.wav",
+    ):
+        (actor / name).touch()
+    rows = load_ravdess(tmp_path)
+    assert sorted(rows["label"]) == ["disgusted", "surprised"]
+    assert set(rows["actor"]) == {"07"} and set(rows["source"]) == {"ravdess"}
+    assert set(rows["task"]) == {"SER"} and set(rows["split"]) == {"train"}
+    assert sorted(rows["clip_id"]) == ["03-01-07-01-01-02-07.wav", "03-01-08-02-02-01-07.wav"]
+    assert all(path.endswith(clip) for path, clip in zip(rows["audio_path"], rows["clip_id"]))
+
+
+def test_load_ravdess_ignores_other_modalities(tmp_path):
+    actor = tmp_path / "Audio_Speech_Actors_01-24" / "Actor_01"
+    actor.mkdir(parents=True)
+    for name in (
+        "03-02-03-01-01-01-01.wav",
+        "01-01-03-01-01-01-01.wav",
+        "03-01-03-01-01-01-01.wav",
+    ):
+        (actor / name).touch()
+    assert list(load_ravdess(tmp_path)["clip_id"]) == ["03-01-03-01-01-01-01.wav"]
+
+
+def test_load_crema_d_maps_labels(tmp_path):
+    (tmp_path / "AudioWAV").mkdir()
+    for name in ("1001_DFA_ANG_XX.wav", "1091_IEO_HAP_HI.wav"):
+        (tmp_path / "AudioWAV" / name).touch()
+    rows = load_crema_d(tmp_path).sort_values("clip_id")
+    assert list(rows["label"]) == ["angry", "happy"] and list(rows["actor"]) == ["1001", "1091"]
+    assert set(rows["source"]) == {"crema_d"} and set(rows["task"]) == {"SER"}
+    assert set(rows["split"]) == {"train"}
+
+
+def test_load_crema_d_unknown_emotion_fails(tmp_path):
+    (tmp_path / "AudioWAV").mkdir()
+    (tmp_path / "AudioWAV" / "1001_DFA_XXX_XX.wav").touch()
+    with pytest.raises(ValueError, match="XXX"):
+        load_crema_d(tmp_path)
+
+
+def test_acted_label_maps_use_the_ser_spellings():
+    from lwim.data.mcr_bench import ANSWERS
+    from lwim.ft.sources import ACTED_SOURCES, CREMA_D_LABELS, RAVDESS_LABELS
+
+    assert ACTED_SOURCES == ("crema_d", "ravdess")
+    assert set(CREMA_D_LABELS.values()) <= set(ANSWERS["SER"])
+    assert set(RAVDESS_LABELS.values()) <= set(ANSWERS["SER"])

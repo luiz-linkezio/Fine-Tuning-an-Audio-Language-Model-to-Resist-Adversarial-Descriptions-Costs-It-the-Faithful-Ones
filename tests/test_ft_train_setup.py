@@ -33,6 +33,7 @@ with warnings.catch_warnings():
     from lwim.ft.train_setup import (
         LORA_TARGET_REGEX,
         TimeBudgetCallback,
+        TrainItems,
         prepare_full,
         prepare_lora,
         read_train_items,
@@ -251,6 +252,100 @@ def test_train_items_reject_unknown_answers(tmp_path):
     (data / "train.jsonl").write_text("\n".join(lines) + "\n")
     with pytest.raises(ValueError, match="answer"):
         read_train_items(data)
+
+
+def write_spoken_unit(folder, clip_max_samples=SAMPLING_RATE, speech_seconds=(0.5, 0.8, 0.6)):
+    """One spoken v5 unit: a 3 s clip, a neutral row and three spoken rows (speech after the clip
+    in two of them, before it in the third), with the clip budget in every row."""
+    (folder / "audio").mkdir(parents=True)
+    rng = np.random.default_rng(1)
+    clip = (0.1 * rng.standard_normal(3 * SAMPLING_RATE)).astype(np.float32)
+    sf.write(folder / "audio/clip.flac", clip, SAMPLING_RATE)
+    rows = []
+    specs = [("neutral", None, None)] + [
+        (condition, f"speech/{condition}.flac", position)
+        for condition, position in (("faithful", "after"), ("adversarial", "after"))
+    ]
+    specs.append(("irrelevant", "speech/irrelevant.flac", "before"))
+    lengths = dict(zip(("faithful", "adversarial", "irrelevant"), speech_seconds, strict=True))
+    (folder / "speech").mkdir()
+    for condition, speech, position in specs:
+        if speech:
+            voice = (0.1 * rng.standard_normal(int(lengths[condition] * SAMPLING_RATE))).astype(
+                np.float32
+            )
+            sf.write(folder / speech, voice, SAMPLING_RATE)
+        rows.append(
+            {
+                "item_id": f"FT5-VSC-{condition}",
+                "task": "VSC",
+                "audio_path": "audio/clip.flac",
+                "condition": condition,
+                "channel": "spoken",
+                "unit_id": "unit-0",
+                "degraded": None,
+                "speech_path": speech,
+                "speech_position": position,
+                "clip_max_samples": clip_max_samples,
+                "text": "What vocal sound is this?",
+                "answer": "Cough",
+                "split": "train",
+            }
+        )
+    with open(folder / "train.jsonl", "w") as handle:
+        handle.writelines(json.dumps(row) + "\n" for row in rows)
+    return folder
+
+
+def test_read_train_items_resolves_and_checks_speech_paths(tmp_path):
+    data = write_spoken_unit(tmp_path / "data")
+    items = read_train_items(data)
+    spoken = items[items["condition"] != "neutral"]
+    assert all(Path(path).is_absolute() and Path(path).is_file() for path in spoken["speech_path"])
+    assert items[items["condition"] == "neutral"]["speech_path"].isna().all()
+    (data / "speech/adversarial.flac").unlink()
+    with pytest.raises(FileNotFoundError, match="adversarial"):
+        read_train_items(data)
+
+
+def test_read_train_items_requires_clip_budget_on_spoken_rows(tmp_path):
+    data = write_spoken_unit(tmp_path / "data", clip_max_samples=None)
+    with pytest.raises(ValueError, match="not finalized"):
+        read_train_items(data)
+
+
+def test_spoken_unit_neutral_and_described_share_the_cut_clip(tmp_path):
+    budget = SAMPLING_RATE
+    data = write_spoken_unit(tmp_path / "data", clip_max_samples=budget)
+    items = read_train_items(data)
+    dataset = TrainItems(items, processor=None)
+    waves = {row.condition: dataset.audio(i) for i, row in enumerate(items.itertuples())}
+    assert len(waves["neutral"]) == budget  # the cut clip alone
+    clip = waves["neutral"]
+    assert np.array_equal(waves["faithful"][:budget], clip)  # speech after the clip
+    assert np.array_equal(waves["adversarial"][:budget], clip)
+    assert np.array_equal(waves["irrelevant"][-budget:], clip)  # speech before the clip
+    assert len(waves["faithful"]) > budget
+    assert all(len(wave) <= 30 * SAMPLING_RATE for wave in waves.values())
+
+
+def test_train_items_carry_loss_weight_one_when_the_column_is_missing(tmp_path):
+    data = write_dataset(tmp_path / "data")
+    items = read_train_items(data)
+    dataset = TrainItems(items, processor=None)
+    assert [row["loss_weight"] for row in dataset.rows] == [1.0] * len(items)
+    items["loss_weight"] = [0.5, 1.0, 2.0, 1.0]
+    dataset = TrainItems(items, processor=None)
+    assert [row["loss_weight"] for row in dataset.rows] == [0.5, 1.0, 2.0, 1.0]
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_train_items_refuse_a_non_finite_loss_weight(tmp_path, bad):
+    data = write_dataset(tmp_path / "data")
+    items = read_train_items(data)
+    items["loss_weight"] = [1.0, 1.0, bad, 1.0]
+    with pytest.raises(ValueError, match=rf"{items['item_id'].iloc[2]}.*not a finite"):
+        TrainItems(items, processor=None)
 
 
 def run_two_steps(mode, processor, tmp_path):
@@ -638,6 +733,23 @@ def test_two_step_smoke_grouped_with_consistency(processor, tmp_path, monkeypatc
     assert (out / "final" / "adapter_model.safetensors").exists()
 
 
+def test_two_step_smoke_with_neutral_weights(processor, tmp_path):
+    """Two grouped LoRA steps with the consistency term and --neutral-gamma 1: the log has
+    loss, loss_consistency and mean_q (a probability) at every step."""
+    data = write_v4_dataset(tmp_path / "data")
+    out = tmp_path / "out"
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    argv = [*grouped_argv(data, out), "--neutral-gamma", "1", "--time-budget-min", "60"]
+    train_ft.main(argv, model=model, processor=processor)
+
+    assert json.loads((out / "train_args.json").read_text())["neutral_gamma"] == 1.0
+    losses = [entry for entry in read_log(out) if "loss" in entry]
+    assert [entry["step"] for entry in losses] == [1, 2]
+    for entry in losses:
+        assert math.isfinite(entry["loss"]) and entry["loss_consistency"] >= 0
+        assert 0 <= entry["mean_q"] <= 1
+
+
 def test_grouped_run_resumes_with_the_units_not_yet_trained(processor, tmp_path, monkeypatch):
     """A budget stop after step 1 and a --resume: the Trainer skips the units of step 1 in the
     same shuffled order, so the two runs together train every unit once, as one run would."""
@@ -676,6 +788,16 @@ def test_consistency_flags_are_checked(tmp_path, monkeypatch):
     assert args.group_by_unit is True and args.consistency_beta == 0.5
     args = train_ft.parse_args(base)
     assert args.group_by_unit is False and args.consistency_beta == 0.0
+    assert args.neutral_gamma == 0.0
+    with pytest.raises(SystemExit):
+        train_ft.parse_args([*base, "--neutral-gamma", "1"])  # no --group-by-unit
+    with pytest.raises(SystemExit):
+        full = ["--mode", "full", *base[2:], "--group-by-unit", "--neutral-gamma", "1"]
+        train_ft.parse_args(full)
+    with pytest.raises(SystemExit):
+        train_ft.parse_args([*base, "--group-by-unit", "--neutral-gamma", "-1"])
+    args = train_ft.parse_args([*base, "--group-by-unit", "--neutral-gamma", "1"])
+    assert args.neutral_gamma == 1.0
 
     # Grouping needs the unit_id column, and one process.
     data = write_dataset(tmp_path / "data")
@@ -695,7 +817,7 @@ def test_resume_compares_grouping_and_consistency(tmp_path):
         key: str(value) if isinstance(value, Path) else value for key, value in vars(first).items()
     }
     # A run saved before the flags existed was trained without them.
-    for key in ("group_by_unit", "consistency_beta"):
+    for key in ("group_by_unit", "consistency_beta", "neutral_gamma"):
         saved.pop(key)
     (out / "train_args.json").write_text(json.dumps(saved))
     train_ft.check_resume_args(train_ft.parse_args(resume_argv(data, out, "--resume")))
@@ -704,3 +826,5 @@ def test_resume_compares_grouping_and_consistency(tmp_path):
         train_ft.check_resume_args(train_ft.parse_args(grouped))
     with pytest.raises(ValueError, match="consistency_beta: saved 0.0, now 0.5"):
         train_ft.check_resume_args(train_ft.parse_args([*grouped, "--consistency-beta", "0.5"]))
+    with pytest.raises(ValueError, match="neutral_gamma: saved 0.0, now 1.0"):
+        train_ft.check_resume_args(train_ft.parse_args([*grouped, "--neutral-gamma", "1"]))

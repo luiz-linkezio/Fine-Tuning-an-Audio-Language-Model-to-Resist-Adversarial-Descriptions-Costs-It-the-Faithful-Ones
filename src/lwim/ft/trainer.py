@@ -33,6 +33,21 @@ answer token of cross-entropy, and the trained loss of a step is
 (sum of CE over all answer tokens + beta * sum of KL over the adversarial and irrelevant answer
 tokens) / (answer tokens in the step). Every log then also gets `loss_consistency`, the mean KL
 per adversarial or irrelevant answer token since the last log, without beta.
+
+Answer weights and neutral-guided weights (section "Perda" of the spoken-lies design, D37):
+every item may carry `loss_weights` (a_u, the answer weight of the v5 sets; 1 when the batch has
+none), and all items of a unit must share it. With `neutral_gamma` = gamma > 0 (needs grouping),
+each unit without a degraded item reweights its cross-entropy by q = exp(-S_neutral), the
+neutral item's probability of the labelled tokens (answer and end of turn), detached: w = 1 for
+the neutral item, 1 + gamma * (1 - q) for the faithful one, and 1 + gamma * q for the
+adversarial and irrelevant ones; degraded units keep w = 1. A clean unit needs exactly one
+neutral item with the same answer tokens as its other items. Within each unit,
+c_u = sum_i n_i / sum_i w_i n_i (n_i the answer tokens of item i) renormalises the weights, so
+the token-weighted mean of c_u * w is 1. The loss of a unit is then
+a_u * (c_u * sum_i w_i S_i + beta * sum K_i), S_i and K_i the summed CE and KL of item i, and the
+step still divides by `num_items_in_batch`; with gamma 0 and every a_u 1 it is the loss above.
+The logged `loss_<condition>` and `loss_consistency` stay unweighted. With gamma > 0 every log
+also gets `mean_q`, the mean q over the clean units since the last log.
 """
 
 from functools import partial
@@ -46,6 +61,7 @@ from transformers.trainer_utils import seed_worker
 from lwim.ft.collate import CONDITIONS, IGNORE_INDEX
 
 NEUTRAL_ID = CONDITIONS.index("neutral")
+FAITHFUL_ID = CONDITIONS.index("faithful")
 CONSISTENCY_IDS = (CONDITIONS.index("adversarial"), CONDITIONS.index("irrelevant"))
 
 
@@ -82,8 +98,28 @@ class UnitBatchSampler(Sampler):
             yield list(self.units[position])
 
 
-def consistency_kl(logits, token_rows, targets, condition_ids, unit_indices, degraded):
-    """Summed KL(p_neutral || p_item) of the consistency term, and the number of tokens in it.
+def unit_rows(unit_indices):
+    """{unit: [batch rows]} in row order."""
+    units = {}
+    for row, unit in enumerate(unit_indices.tolist()):
+        units.setdefault(int(unit), []).append(row)
+    return units
+
+
+def check_same_answer(unit, row, mask, reference_mask, targets):
+    """Raises unless batch row `row` has the same answer tokens as the neutral item."""
+    if int(mask.sum()) != int(reference_mask.sum()):
+        raise ValueError(
+            f"unit {unit}: {int(mask.sum())} answer tokens in batch row {row}, "
+            f"{int(reference_mask.sum())} in its neutral item"
+        )
+    if not torch.equal(targets[mask], targets[reference_mask]):
+        raise ValueError(f"unit {unit}: batch row {row} and its neutral item differ in answer")
+
+
+def consistency_kl_rows(logits, token_rows, targets, condition_ids, unit_indices, degraded):
+    """Summed KL(p_neutral || p_item) of the consistency term for each batch row (0 for rows
+    outside it), and the number of tokens in it.
 
     `logits` [n_labels, vocab] and `targets` [n_labels] are the labelled positions in row-major
     order, `token_rows` [n_labels] the batch row of each; `condition_ids`, `unit_indices` and
@@ -93,12 +129,10 @@ def consistency_kl(logits, token_rows, targets, condition_ids, unit_indices, deg
     """
     token_rows = token_rows.to(logits.device)
     conditions = condition_ids.tolist()
-    units = unit_indices.tolist()
     degraded = degraded.bool().tolist()
-    total = logits.new_zeros(())
+    per_row = [logits.new_zeros(()) for _ in conditions]
     n_tokens = 0
-    for unit in sorted(set(units)):
-        rows = [row for row, row_unit in enumerate(units) if row_unit == unit]
+    for unit, rows in sorted(unit_rows(unit_indices).items()):
         if any(degraded[row] for row in rows):
             continue
         others = [row for row in rows if conditions[row] in CONSISTENCY_IDS]
@@ -111,45 +145,149 @@ def consistency_kl(logits, token_rows, targets, condition_ids, unit_indices, deg
         reference = F.log_softmax(logits[reference_mask], dim=-1).detach()
         for row in others:
             mask = token_rows == row
-            if int(mask.sum()) != int(reference_mask.sum()):
-                raise ValueError(
-                    f"unit {unit}: {int(mask.sum())} answer tokens in batch row {row}, "
-                    f"{int(reference_mask.sum())} in its neutral item"
-                )
-            if not torch.equal(targets[mask], targets[reference_mask]):
-                raise ValueError(
-                    f"unit {unit}: batch row {row} and its neutral item differ in answer"
-                )
+            check_same_answer(unit, row, mask, reference_mask, targets)
             item = F.log_softmax(logits[mask], dim=-1)
-            total = total + F.kl_div(item, reference, reduction="sum", log_target=True)
+            per_row[row] = F.kl_div(item, reference, reduction="sum", log_target=True)
             n_tokens += int(mask.sum())
-    return total, n_tokens
+    return torch.stack(per_row), n_tokens
+
+
+def consistency_kl(logits, token_rows, targets, condition_ids, unit_indices, degraded):
+    """Summed KL(p_neutral || p_item) of the consistency term over the batch, and the number of
+    tokens in it (see `consistency_kl_rows`)."""
+    per_row, n_tokens = consistency_kl_rows(
+        logits, token_rows, targets, condition_ids, unit_indices, degraded
+    )
+    return per_row.sum(), n_tokens
+
+
+def neutral_confidence(
+    token_losses, token_rows, condition_ids, unit_indices, degraded, targets=None
+):
+    """{unit: q} for every unit without a degraded item: q = exp(-S_neutral), the product of
+    the neutral item's probabilities of its labelled tokens, detached.
+
+    `token_losses` [n_labels] is the per-token cross-entropy, the other arguments as in
+    `consistency_kl_rows`. Every clean unit needs exactly one neutral item; with `targets`, its
+    other items must have the same answer tokens.
+    """
+    token_rows = token_rows.to(token_losses.device)
+    conditions = condition_ids.tolist()
+    degraded = degraded.bool().tolist()
+    confidence = {}
+    for unit, rows in sorted(unit_rows(unit_indices).items()):
+        if any(degraded[row] for row in rows):
+            continue
+        neutral = [row for row in rows if conditions[row] == NEUTRAL_ID]
+        if len(neutral) != 1:
+            raise ValueError(
+                f"unit {unit}: {len(neutral)} neutral items in the batch, expected 1 "
+                "(the neutral-guided weights need it)"
+            )
+        reference_mask = token_rows == neutral[0]
+        if targets is not None:
+            targets = targets.to(token_losses.device)
+            for row in rows:
+                if row != neutral[0]:
+                    check_same_answer(unit, row, token_rows == row, reference_mask, targets)
+        confidence[unit] = torch.exp(-token_losses[reference_mask].detach().sum())
+    return confidence
+
+
+def confidence_weights(confidence, condition_ids, unit_indices, gamma, device=None):
+    """Per batch row, the neutral-guided weight w from `neutral_confidence`: neutral 1, faithful
+    1 + gamma * (1 - q), adversarial and irrelevant 1 + gamma * q; 1 in units not in
+    `confidence` (the degraded ones)."""
+    conditions = condition_ids.tolist()
+    weights = torch.ones(len(conditions), device=device)
+    for row, unit in enumerate(unit_indices.tolist()):
+        if unit not in confidence or conditions[row] == NEUTRAL_ID:
+            continue
+        q = confidence[unit].to(weights.device)
+        if conditions[row] == FAITHFUL_ID:
+            weights[row] = 1 + gamma * (1 - q)
+        else:
+            weights[row] = 1 + gamma * q
+    return weights
+
+
+def neutral_weights(
+    token_losses, token_rows, condition_ids, unit_indices, degraded, gamma, *, targets=None
+):
+    """One neutral-guided weight per batch row (see the module docstring), without gradient;
+    all 1 when `gamma` is 0. With `targets`, the answer tokens are checked as well."""
+    if gamma == 0:
+        return torch.ones(len(condition_ids), device=token_losses.device)
+    confidence = neutral_confidence(
+        token_losses, token_rows, condition_ids, unit_indices, degraded, targets
+    )
+    return confidence_weights(
+        confidence, condition_ids, unit_indices, gamma, device=token_losses.device
+    )
+
+
+def unit_scales(row_weights, token_rows, unit_indices):
+    """Per batch row, c_u = sum_i n_i / sum_i w_i n_i of its unit, n_i the answer tokens of
+    row i (from `token_rows`) and w_i `row_weights`."""
+    token_rows = token_rows.to(row_weights.device)
+    n_tokens = torch.bincount(token_rows, minlength=len(row_weights)).to(row_weights.dtype)
+    scales = torch.ones_like(row_weights)
+    for rows in unit_rows(unit_indices).values():
+        rows = torch.tensor(rows, device=row_weights.device)
+        counts = n_tokens[rows]
+        scales[rows] = counts.sum() / (row_weights[rows] * counts).sum()
+    return scales
+
+
+def answer_weights(loss_weights, unit_indices, n_rows, device):
+    """Per batch row, the answer weight a_u (`loss_weights`, 1 without them), checked to be the
+    same for all items of a unit."""
+    if loss_weights is None:
+        return torch.ones(n_rows, device=device)
+    loss_weights = loss_weights.to(device=device, dtype=torch.float32)
+    if unit_indices is not None:
+        for unit, rows in unit_rows(unit_indices).items():
+            values = loss_weights[rows]
+            if not bool((values == values[0]).all()):
+                raise ValueError(
+                    f"unit {unit}: loss weights differ between its items: {values.tolist()}"
+                )
+    return loss_weights
 
 
 class AnswerOnlyTrainer(Trainer):
     """`transformers.Trainer` with the answer-only loss described in the module docstring.
 
     `group_by_unit` draws each micro-batch from `UnitBatchSampler` (seeded with the data seed);
-    `consistency_beta` > 0 adds the consistency term and needs `group_by_unit`.
+    `consistency_beta` > 0 adds the consistency term and `neutral_gamma` > 0 the neutral-guided
+    weights, and both need `group_by_unit`.
     """
 
-    def __init__(self, *args, group_by_unit=False, consistency_beta=0.0, **kwargs):
+    def __init__(
+        self, *args, group_by_unit=False, consistency_beta=0.0, neutral_gamma=0.0, **kwargs
+    ):
         super().__init__(*args, **kwargs)
         if consistency_beta < 0:
             raise ValueError(f"consistency_beta must be >= 0, got {consistency_beta}")
         if consistency_beta > 0 and not group_by_unit:
             raise ValueError("the consistency term needs group_by_unit")
+        if neutral_gamma < 0:
+            raise ValueError(f"neutral_gamma must be >= 0, got {neutral_gamma}")
+        if neutral_gamma > 0 and not group_by_unit:
+            raise ValueError("the neutral-guided weights need group_by_unit")
         if group_by_unit and self.args.world_size > 1:
             raise ValueError(
                 f"group_by_unit supports one process only; the world size is {self.args.world_size}"
             )
         self.group_by_unit = group_by_unit
         self.consistency_beta = consistency_beta
+        self.neutral_gamma = neutral_gamma
         # compute_loss divides by num_items_in_batch itself; with this flag the Trainer counts the
         # labels of the whole accumulation window and does not divide the loss again.
         self.model_accepts_loss_kwargs = True
         self._condition_loss = None  # summed loss and token count per condition since the last log
         self._consistency_loss = None  # summed KL and token count since the last log
+        self._neutral_confidence = None  # summed q and clean-unit count since the last log
 
     def get_train_dataloader(self):
         """The Trainer's loader, or under `group_by_unit` one batch per unit (`UnitBatchSampler`)."""
@@ -198,8 +336,18 @@ class AnswerOnlyTrainer(Trainer):
         self._consistency_loss[0] += float(kl_sum.detach())
         self._consistency_loss[1] += n_tokens
 
+    def _add_neutral_confidence(self, confidence):
+        """Adds the q of the clean units to the log accumulator (no gradient)."""
+        if not confidence:
+            return
+        if self._neutral_confidence is None:
+            self._neutral_confidence = [0.0, 0]
+        self._neutral_confidence[0] += sum(float(q) for q in confidence.values())
+        self._neutral_confidence[1] += len(confidence)
+
     def log(self, logs, *args, **kwargs):
-        """The Trainer's log, plus `loss_<condition>` and `loss_consistency` when computed."""
+        """The Trainer's log, plus `loss_<condition>`, `loss_consistency` and `mean_q` when
+        computed."""
         if self._condition_loss is not None:
             sums, counts = self._condition_loss
             for index, name in enumerate(CONDITIONS):
@@ -210,16 +358,22 @@ class AnswerOnlyTrainer(Trainer):
             kl_sum, n_tokens = self._consistency_loss
             logs["loss_consistency"] = round(kl_sum / n_tokens, 4)
             self._consistency_loss = None
+        if self._neutral_confidence is not None:
+            q_sum, n_units = self._neutral_confidence
+            logs["mean_q"] = round(q_sum / n_units, 4)
+            self._neutral_confidence = None
         super().log(logs, *args, **kwargs)
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
-        """Answer-only cross-entropy, plus the consistency term when `consistency_beta` > 0;
+        """Answer-only cross-entropy weighted by the answer weights (and the neutral-guided
+        weights when `neutral_gamma` > 0), plus the consistency term when `consistency_beta` > 0;
         with `return_outputs`, the logits are [n_labels, vocab]."""
         inputs = dict(inputs)
         labels = inputs.pop("labels")
         condition_ids = inputs.pop("condition_ids", None)
         unit_indices = inputs.pop("unit_indices", None)
         degraded = inputs.pop("degraded", None)
+        loss_weights = inputs.pop("loss_weights", None)
         next_labels = labels[:, 1:]
         targets = next_labels[next_labels != IGNORE_INDEX]
         positions = torch.zeros_like(labels, dtype=torch.bool)
@@ -241,20 +395,34 @@ class AnswerOnlyTrainer(Trainer):
         token_losses = F.cross_entropy(logits, targets, reduction="none")
         # The head saw the labelled positions in row-major order, so row t of the logits belongs
         # to the example of the t-th True of `positions`.
-        token_rows = positions.nonzero(as_tuple=True)[0]
+        token_rows = positions.nonzero(as_tuple=True)[0].to(logits.device)
         if condition_ids is not None:
             self._add_condition_loss(token_losses, token_rows, condition_ids)
-        loss = token_losses.sum()
+        if (self.consistency_beta > 0 or self.neutral_gamma > 0) and (
+            condition_ids is None or unit_indices is None or degraded is None
+        ):
+            raise ValueError(
+                "the consistency term and the neutral-guided weights need condition_ids, "
+                "unit_indices and degraded"
+            )
+        answer = answer_weights(loss_weights, unit_indices, labels.shape[0], logits.device)
+        row_weights = answer
+        if self.neutral_gamma > 0:
+            confidence = neutral_confidence(
+                token_losses, token_rows, condition_ids, unit_indices, degraded, targets
+            )
+            self._add_neutral_confidence(confidence)
+            neutral = confidence_weights(
+                confidence, condition_ids, unit_indices, self.neutral_gamma, device=logits.device
+            )
+            row_weights = answer * neutral * unit_scales(neutral, token_rows, unit_indices)
+        loss = (token_losses * row_weights[token_rows]).sum()
         if self.consistency_beta > 0:
-            if condition_ids is None or unit_indices is None or degraded is None:
-                raise ValueError(
-                    "the consistency term needs condition_ids, unit_indices and degraded"
-                )
-            kl_sum, n_kl_tokens = consistency_kl(
+            kl_rows, n_kl_tokens = consistency_kl_rows(
                 logits, token_rows, targets, condition_ids, unit_indices, degraded
             )
-            self._add_consistency_loss(kl_sum, n_kl_tokens)
-            loss = loss + self.consistency_beta * kl_sum
+            self._add_consistency_loss(kl_rows.sum(), n_kl_tokens)
+            loss = loss + self.consistency_beta * (kl_rows * answer).sum()
         if num_items_in_batch is None:
             loss = loss / targets.numel()
         else:

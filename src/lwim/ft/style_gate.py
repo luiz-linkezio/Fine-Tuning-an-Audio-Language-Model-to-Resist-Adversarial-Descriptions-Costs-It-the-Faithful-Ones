@@ -27,6 +27,11 @@ The gate is one-sided. Scores well below 0.5 are expected when the same descript
 faithful in one unit and adversarial in another (the symmetric SER descriptions, the mirrored
 AQA pairs): the model learns the twin's label in the other folds and gets the held-out one
 wrong. That is no shortcut a model trained on the set could use.
+
+The `v5` build (spoken-lies design of 2026-11-06, item 7) runs the gate on each channel apart:
+the written items as they are, and the spoken ones through `spoken_gate_items`, which puts the
+spoken sentence where the gate reads the description. `question_prior_report` measures, per
+question origin, how much the AQA question alone gives the answer away (reported, not gated).
 """
 
 import numpy as np
@@ -176,3 +181,45 @@ def assert_style_gate(results: dict) -> None:
         raise StyleGateError(
             "the descriptions separate faithful from adversarial items: " + "; ".join(failed)
         )
+
+
+def spoken_gate_items(items: pd.DataFrame) -> pd.DataFrame:
+    """The spoken-channel items of a `v5` set that have a sentence (faithful, adversarial and
+    irrelevant), with `text` rewritten as a described item so `run_style_gate` reads the spoken
+    sentence as the description: `DESCRIPTION_LABEL`, `speech_text`, the task's question
+    separator and the item's prompt (the question alone in the spoken channel)."""
+    rows = items[(items["channel"] == "spoken") & items["speech_text"].notna()].copy()
+    rows["text"] = [
+        DESCRIPTION_LABEL + speech + QUESTION_SEPARATOR[task] + text
+        for speech, task, text in zip(rows["speech_text"], rows["task"], rows["text"])
+    ]
+    return rows
+
+
+def question_prior_report(items: pd.DataFrame) -> dict:
+    """How well the AQA question alone predicts the answer (D34), per `question_origin`: the
+    scores of `gate_score` on the prompt of each unit's neutral item (the question alone),
+    labels the answer and groups the clip, so a clip's questions never sit on both sides of a
+    fold. Reported, not gated. An origin with one answer or one clip gets `skipped`."""
+    neutral = items[(items["task"] == "AQA") & (items["condition"] == "neutral")]
+    report = {}
+    for origin, rows in neutral.groupby("question_origin", sort=True):
+        answers = rows["answer"].to_numpy()
+        counts = {
+            "items": len(rows),
+            "yes": int((answers == "yes").sum()),
+            "no": int((answers == "no").sum()),
+            "clips": int(rows["clip_id"].nunique()),
+        }
+        try:
+            scores = gate_score(rows["text"], (answers == "yes").astype(int), rows["clip_id"])
+        except ValueError as error:
+            report[origin] = {**counts, "skipped": str(error)}
+            continue
+        report[origin] = {
+            **counts,
+            "balanced_accuracy": scores["balanced_accuracy"],
+            "accuracy": scores["accuracy"],
+            "folds": scores["folds"],
+        }
+    return report
