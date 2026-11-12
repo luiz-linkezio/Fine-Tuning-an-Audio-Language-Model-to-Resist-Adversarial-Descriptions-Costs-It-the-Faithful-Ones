@@ -21,6 +21,9 @@ Usage:
         --tag lora_r16
     python scripts/run_inference.py --round DEV --precision bf16 \
         --items data/ft/v1/dev_mcr_format.jsonl --tag base_dev_mcr_format
+    # the same with the greedy answer too (a folder of its own: the settings differ)
+    python scripts/run_inference.py --round DEV --precision bf16 --generate \
+        --items data/ft/v5_dev/dev_paired.jsonl --tag base_gen_dev_paired
 """
 
 import argparse
@@ -90,6 +93,11 @@ def parse_args():
     parser.add_argument(
         "--items", default=None, help="DEV only: jsonl file of our dataset (data/ft/<version>/)"
     )
+    parser.add_argument(
+        "--generate",
+        action="store_true",
+        help="DEV only: also store the greedy answer (E1 and R4 always do, R1 and R3 never)",
+    )
     weights = parser.add_mutually_exclusive_group()
     weights.add_argument("--adapter", default=None, help="LoRA adapter folder")
     weights.add_argument("--checkpoint", default=None, help="full fine-tuned model folder")
@@ -122,6 +130,9 @@ def main():
     spec = ROUNDS[args.round]
     if bool(spec.get("items_file")) != (args.items is not None):
         raise SystemExit("--items is required by DEV and only applies to it")
+    if args.generate and args.round != "DEV":
+        raise SystemExit("--generate only applies to DEV (E1 and R4 always generate)")
+    generate = True if args.generate else None
     extra = {}
     if args.items is not None:
         items_path = Path(args.items)
@@ -159,7 +170,9 @@ def main():
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model, processor = load_model(args.precision, device, args.adapter, args.checkpoint)
-    settings = run_settings(args.round, args.precision, MODEL_ID, REVISION, args.limit, extra)
+    settings = run_settings(
+        args.round, args.precision, MODEL_ID, REVISION, args.limit, extra, generate=generate
+    )
     item_ids = job_item_ids(jobs)
     environment = run_environment(model, git_commit())
     environment["candidates"] = {
@@ -172,7 +185,7 @@ def main():
     print(
         f"{run_name}: {sum(len(calls) for calls in jobs.values())} calls in {len(jobs)} task/condition pairs"
     )
-    made = run_round(args.round, model, processor, jobs, run_dir, reference_dir)
+    made = run_round(args.round, model, processor, jobs, run_dir, reference_dir, generate=generate)
     print(f"{run_name}: {made} calls made, outputs in {run_dir}")
 
 
