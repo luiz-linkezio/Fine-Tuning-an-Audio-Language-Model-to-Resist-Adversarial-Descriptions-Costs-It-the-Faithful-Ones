@@ -63,8 +63,8 @@ como está.
 
 ## Pendente antes de entregar
 
-- Preencher o `\todo` de `sections/followup.tex`: decidir o que vai ao MCR-Bench (P16), incluir o
-  MCR-Bench do modelo escolhido, o controle falado e as cópias degradadas da validação do `v6`.
+- Preencher o `\todo` de `sections/followup.tex`: incluir o MCR-Bench do M11 (exceção registrada, D52)
+  e do M10 e do M12 (referência), o controle falado e as cópias degradadas da validação do `v6`.
 - Incluir os controles R3 e R4 quando existirem.
 - Leitura final da dupla.
 
