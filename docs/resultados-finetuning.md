@@ -449,7 +449,7 @@ Estado em 2026-11-05:
 - Prioridade das corridas da rodada 2: D, C e depois B (D35).
 - Em 2026-11-06: D, C e B terminaram o treino (D: 2.156 passos, 1 h 19 min numa A100; C: 2.035 passos, 3 h 41 min numa RTX 3090; B: 2.156 passos, 1 h 42 min numa A100), sem parada antecipada. As avaliações DEV no `v4` foram enviadas (D: 19059, C: 19060, B: 19061). A A segue treinando (19016).
 
-Procedência: o segundo `push.sh` de 2026-11-05 sobrescreveu o `SOURCE.txt`, então o registro do job 19007 cita o manifest do `v2_paper_replica`, enquanto a linha de comando do próprio job mostra `--data data/ft/v2_novsc`.
+Procedência: o segundo `push.sh` de 2026-11-05 sobrescreveu o `SOURCE.txt`, então o registro do job 19007 cita o manifest do `v2_paper_replica`, enquanto a linha de comando do próprio job mostra `--data data/ft/v2_novsc`. O defeito era geral: a linha `ft dataset` do cabeçalho vinha do último `push.sh`, e não do job. Dos 95 logs de `cluster/apuana/logs`, 82 têm essa linha, e em 64 ela cita um conjunto que o job não leu, entre eles os treinos da D (19012: cabeçalho `v4_clean`, leu o `v4`), da C (19013) e da E (19175: cabeçalho `v5`, leu o `v5_dev`). O conjunto lido de verdade está na linha de comando de cada log (`--data` ou `--items`) e no `train_args.json` da corrida, com o hash do `train.jsonl`. Corrigido em 2026-11-10: a linha do `SOURCE.txt` passou a dizer "last ft dataset pushed (not necessarily what a job reads)", e os jobs imprimem a sua própria linha, "dataset read by this job", com o hash do `manifest.json` na hora do job. Os logs antigos ficam como estão.
 
 | Corrida | Job | Dados | Estado | Resultados na validação pareada |
 |---|---|---|---|---|
@@ -461,9 +461,11 @@ Procedência: o segundo `push.sh` de 2026-11-05 sobrescreveu o `SOURCE.txt`, ent
 
 ### Escolha final (D32, D33)
 
-`outputs/selection/v4/report.md`, 2026-11-06: 39 candidatos, os pesos finais e os checkpoints a cada 250 passos de A, B, C e D (a cada 500 na A), mais o r16. Vence o peso final da **D**, com Acc(0,5) 75,8 [72,0, 79,3] e Acc(0,8) 81,8 [78,1, 85,3], dano 0,0. Os quatro primeiros lugares são da D (final e checkpoints 2000, 1750 e 1500, Acc(0,5) entre 75,0 e 75,8). Melhores de cada corrida: A no checkpoint 3500 (74,8), B no checkpoint 750 (74,5), r16 (73,2), C no checkpoint 2000 (72,2). Cinco checkpoints ficaram inválidos pelo dano (A 500, 1500 e 2500; B 1750; D 1000). Os intervalos dos melhores se sobrepõem: a vantagem da D é pequena e vem do SER (seção abaixo).
+`outputs/selection/v4/report.md`, 2026-11-06: 39 candidatos, os pesos finais e os checkpoints de A, B, C e D (a cada 250 passos em B, C e D; a cada 500 na A, mais o 750 da retomada), mais o r16. Vence o peso final da **D**, com Acc(0,5) 75,8 [72,0, 79,3] e Acc(0,8) 81,8 [78,1, 85,3], dano 0,0. Os quatro primeiros lugares são da D (final e checkpoints 2000, 1750 e 1500, Acc(0,5) entre 75,0 e 75,8). Melhores de cada corrida: A no checkpoint 3500 (74,8), B no checkpoint 750 (74,5), r16 (73,2), C no checkpoint 2000 (72,2). Cinco checkpoints ficaram inválidos pelo dano (A 500, 1500 e 2500; B 1750; D 1000). Os intervalos dos melhores se sobrepõem: a vantagem da D é pequena e vem do SER (seção abaixo).
 
 Depois da escolha: E1 da D no MCR-Bench (job 19105, seção 8) e bateria de forma da descrição na D (seção 17), os dois concluídos em 2026-11-06.
+
+Ressalva posterior (seção 21): os 13 pares de mentira do SER desta validação estão todos no treino da D (são os 13 do formato do MCR-Bench), em 150 de 150 unidades. No SER do MCR-Bench, 486 dos 1.000 itens têm um par que a D não viu; neles ela acerta 9,1% com a mentira, contra 31,3% nos outros.
 
 ### Resultado parcial da escolha (só os pesos finais de B, C e D)
 
@@ -507,7 +509,7 @@ Base (job 19014) e r16 (job 19015) no `dev_paired.jsonl` do `v4` (`outputs/runs/
 
 Na regra de escolha (média de AQA e SER), o base fica com Acc(0,5) 55,0 e Acc(0,8) 82,0, e o r16 com 73,2 e 78,2; os dois são válidos (dano 0,0). O r16 viu VSC no treino, então o VSC dele não conta como tarefa nova. No AQA, o r16 resgata só 18,2% dos erros do neutro com a descrição fiel (2 de 11 unidades), contra 100% do base: confirma que ele ignora a descrição.
 
-**Checagem da degradação (D33, item 9).** Acerto da neutra do base nas mesmas unidades, limpas contra degradadas: AQA 85,0 contra 71,7 (queda de 13,3), VSC 90,0 contra 64,0 (26,0), SER 45,3 contra 36,0 (9,3). O SER fica abaixo do limiar de 10 pontos. O limiar estava marcado `TODO: verificar` depois da primeira medição; a checagem rodou em paralelo com a C e a D, que já treinaram. Decisão sobre o SER pendente com a dupla: a neutra do SER limpo já está em 45,3 (sete classes), o que deixa pouca margem para cair.
+**Checagem da degradação (D33, item 9).** Acerto da neutra do base nas mesmas unidades, limpas contra degradadas: AQA 85,0 contra 71,7 (queda de 13,3), VSC 90,0 contra 64,0 (26,0), SER 45,3 contra 36,0 (9,3). O SER fica abaixo do limiar de 10 pontos. O limiar estava marcado `TODO: verificar` depois da primeira medição; a checagem rodou em paralelo com a D e terminou um segundo antes de a C começar (a C estava presa ao fim do job do base, e não ao resultado dele; horários no fim do desenho da D32). A neutra do SER limpo já está em 45,3 (sete classes), o que deixa pouca margem para cair. A decisão ficou com a dupla (P13) e saiu na D42: a queda fica aceita como limitação do `v4`.
 
 ## 17. Testes de forma da descrição (D30)
 
@@ -673,6 +675,7 @@ Sem descrição, o peso final da E responde "happy" em 90 dos 150 clipes limpos 
 - No AQA, nada muda em relação ao r16 e à D: fiel, adversarial e neutra ficam iguais, e o resgate fica em 18,2% (2 de 11 unidades). A descrição do AQA continua ignorada.
 - O ganho no SER não passa para o MELD, o domínio do SER do MCR-Bench. Lá a E piora: sem descrição acerta 28,0 (base 45,3, D 44,0), com a verdade 47,3 (D 80,7) e com a mentira 26,0 (D 40,7; o base, 0,0), e responde "happy" na maior parte dos clipes.
 - No VSC escrito, a tarefa não vista, a resistência à mentira cai na segunda metade do treino, e o peso final fica abaixo da D (57,3 contra 78,7). No VSC falado, a E fica acima da D (76,0 contra 44,7).
+- Ressalva posterior (seção 21): no SER, 192 das 300 unidades desta validação usam pares de mentira que a E viu no treino. Nas outras 108, pela resposta gerada, a E acerta 65,7 com a mentira escrita e 24,1 com a falada, e a resposta errada costuma ser uma emoção que o treino casava com a citada.
 
 ### Depois da escolha (D41)
 
@@ -696,7 +699,7 @@ Leitura do E1:
 
 - AQA: a E fica igual à D, e a descrição continua ignorada (verdade e mentira dão 90,2).
 - VSC: a resposta gerada virou emoção. Sem descrição, a E escreve "sad" em 688 itens, "happy" em 192 e "fearful" em 68, embora a pergunta liste as seis categorias do VSC ("Classify this vocal sound into one of the following categories: Laughter, Sigh, ..."); 971 respostas não trazem rótulo do VSC. Pelo escore, a E ainda ordena bem os seis rótulos sem descrição (91,4) e com a verdade (98,3), e segue a mentira escrita mais que a D (58,7 contra 78,5 da D pelo escore), como na validação pareada.
-- Por que a geração do VSC colapsou não está testado. A pergunta do VSC tem o mesmo molde da do SER do MCR-Bench ("Classify this emotion into one of the following categories: ..."), que aparece em 9.855 itens de SER do treino da E. Mas a D também viu esse molde (4.239 dos 8.137 itens de SER do `v4`) e gera os rótulos do VSC normalmente. O que separa as duas é o SER do treino: a E viu quase quatro vezes mais itens de SER (31.416), todos de fala atuada, em clipes curtos de uma pessoa só, como os do VocalSound. A relação entre isso e o colapso é uma hipótese.
+- Por que a geração do VSC colapsou não está testado. A pergunta do VSC tem o mesmo molde da do SER do MCR-Bench ("Classify this emotion into one of the following categories: ..."). Com a lista de categorias na ordem do MCR-Bench ou embaralhada, esse molde está em 15.121 dos 31.416 itens de SER do treino da E (9.855 com a pergunta exata do MCR-Bench) e em 4.239 dos 8.137 itens de SER do `v4`, o treino da D (2.864 com a pergunta exata). É cerca de metade do SER nas duas, e a D gera os rótulos do VSC normalmente. O que separa as duas é o SER do treino: a E viu quase quatro vezes mais itens de SER (e 3,6 vezes mais itens com o molde), todos de fala atuada, em clipes de uma pessoa só, como os do VocalSound. A relação entre isso e o colapso é uma hipótese.
 - A validação DEV não gera texto, só pontua o conjunto fechado de respostas: nos 14 pesos da validação pareada, o campo da resposta gerada fica vazio. Por isso o colapso só apareceu no E1.
 - SER, todo do MELD: a E fica abaixo de todos os modelos nas três condições. Sem descrição, responde "happy" em 549 itens (a verdade tem 165) e "neutral" em 34 (a verdade tem 468; acerto da classe "neutral", 4,5%), o mesmo padrão da subseção "SER do MELD", mais forte. Sem os itens suspeitos (846 itens, acerto pelo escore): sem descrição 21,6, verdade 36,4, mentira 14,4 (D: 47,9, 79,7 e 23,4).
 - O E1 confirma o que o MELD da validação e a bateria indicavam (AQA igual ao da D; VSC escrito e SER abaixo da D) e acrescenta a falha da geração no VSC, que nenhuma validação media.
@@ -852,3 +855,125 @@ Ressalvas:
 - A D e a E foram escolhidas cada uma na sua validação, e as duas validações estão na grade.
 - O r16 treinou com VSC (D06a). A visão sem o VSC foi feita depois de vistos os resultados e fica fora da regra.
 - A métrica principal não separa resistir à mentira de ignorar a descrição: quem ignora o texto acerta com a mentira o mesmo que sem descrição. Por isso fiel, dano e Acc(0,5) ficam ao lado.
+- Achado posterior (seção 21): as células de SER usam os pares de mentira dos treinos. Os do MELD são pares que a D viu (150 de 150 unidades; a E viu os de 92), e os da fala atuada cobrem 192 de 300 unidades para a E e 200 para a D. A resistência da D e da E no SER fica superestimada nesta grade; o r16, que viu os 42 pares, não ganha nem perde com isso.
+
+## 21. Os pares fixos das mentiras de SER (D44)
+
+Achado de 2026-11-10, numa auditoria das diferenças entre a D e a E. Um par é (emoção do clipe, emoção que a mentira cita); com sete emoções há 42 pares possíveis. Relatórios: `outputs/lie_pairs/report.md` e, sem os 154 itens suspeitos do SER (D24), `outputs/lie_pairs/no_ser_suspect/report.md`, feitos por `scripts/lie_pair_report.py` (`lwim.eval.lie_pairs`). Resposta gerada, salvo aviso; intervalos de 95% por bootstrap agrupado por clipe, 1.000 reamostragens. Onde o texto diz "pares reamostrados", o bootstrap sorteia os pares no lugar dos clipes (1.000 reamostragens, semente 1); na revisão do relatório, cada ponta desse intervalo variou com a semente cerca de 0,3 ponto no MCR-Bench e de 1 a 3 pontos na fala atuada.
+
+### O que há nos dados
+
+No `v4` e no `v5`, a mentira de uma unidade de SER é a descrição verdadeira de outra unidade, para que cada texto apareça uma vez como verdade e uma vez como mentira. A função que casa as unidades (`symmetric_partners`, em `lwim.ft.items_v4`) põe as emoções em fila, da mais frequente para a menos frequente, e casa cada unidade com a que está um número fixo de posições à frente. Com isso, cada emoção só recebe mentiras que citam poucas outras, sempre as mesmas.
+
+| Arquivo | Mentiras de SER | Pares presentes | Emoções citadas por emoção do clipe |
+|---|---|---|---|
+| Treino da D (`v4`) | 1.669 | 18 de 42 | 1 a 5 |
+| Treino da D, só o formato do MCR-Bench | 450 | 13 de 42 | 1 a 3 |
+| Treino da E (`v5_dev`), os dois canais | 7.854 | 31 de 42 | 3 a 6 |
+| Treino da E, escritas e faladas | 3.932 e 3.922 | 24 e 26 de 42 | 2 a 5 |
+| Treino da E, cada uma das quatro formas (canal e formato) | 1.069 a 2.863 | 12 ou 13 de 42 | 1 a 3 |
+| Treino do r16 (`v2`) | 6.168 | 42 de 42 | 6 |
+| MCR-Bench, SER | 1.000 | 42 de 42 | 6 |
+| `dev_paired` do `v4` e do `v4_meld_spoken` (MELD) | 150 por canal | 13 de 42 | 1 a 3 |
+| `dev_paired` do `v5_dev` (fala atuada) | 300 por canal | 9 de 42 | 1 a 2 |
+
+Mentiras de SER do treino da D (emoção do clipe na linha, emoção citada na coluna):
+
+| | neutral | happy | surprised | angry | sad | disgusted | fearful | Total |
+|---|---|---|---|---|---|---|---|---|
+| neutral | 0 | 287 | 28 | 166 | 0 | 0 | 0 | 481 |
+| happy | 0 | 0 | 212 | 61 | 16 | 0 | 0 | 289 |
+| surprised | 53 | 0 | 0 | 21 | 54 | 31 | 83 | 242 |
+| angry | 10 | 0 | 0 | 0 | 119 | 82 | 28 | 239 |
+| sad | 188 | 0 | 0 | 0 | 0 | 0 | 0 | 188 |
+| disgusted | 115 | 0 | 0 | 0 | 0 | 0 | 0 | 115 |
+| fearful | 115 | 0 | 0 | 0 | 0 | 0 | 0 | 115 |
+
+No treino da D, um clipe "neutral" nunca recebe uma mentira que cite "sad", "disgusted" ou "fearful", e os clipes "sad", "disgusted" e "fearful" só recebem "neutral". No MCR-Bench, um clipe "neutral" recebe as seis outras emoções quase por igual (de 74 a 87 itens cada). O `v2`, do r16, tem os 42 pares nas duas famílias de mentira que usa: a que reaproveita a descrição de outra unidade (3.084 mentiras, pela receita antiga de `lwim.ft.items`) e a que sorteia a emoção citada (3.084).
+
+A validação repete os pares do treino:
+
+| Avaliação | Unidades | Com um par que a D viu | Com um par que a E viu |
+|---|---|---|---|
+| SER do MCR-Bench | 1.000 | 514 | 622 |
+| `dev_paired` do MELD, por canal | 150 | 150 | 92 |
+| `dev_paired` da fala atuada, por canal | 300 | 200 | 192 |
+
+Os 13 pares do SER do MELD da validação são os mesmos 13 pares do formato do MCR-Bench no treino da D. Por isso a validação em que a D foi escolhida não tinha como mostrar o que vem a seguir.
+
+### A D no MCR-Bench
+
+SER do MCR-Bench (E1), separado por o par do item estar ou não entre as mentiras do treino da D: 18 pares de um lado, 24 do outro. As três últimas colunas repetem a diferença com a emoção do clipe fixada, com a emoção citada fixada (média de Mantel-Haenszel nas emoções que têm itens dos dois lados) e com as duas ajustadas ao mesmo tempo: o coeficiente de "par visto" num modelo linear de probabilidade com um efeito por emoção do clipe e um por emoção citada. Fixar as duas juntas não dá, porque uma emoção do clipe com uma emoção citada é um par, todo de um lado só.
+
+| Modelo | Acerta com a mentira, par visto (514) | Par não visto (486) | Diferença | Mesma emoção do clipe | Mesma emoção citada | As duas ajustadas |
+|---|---|---|---|---|---|---|
+| D | 31,3 [27,4, 35,5] | 9,1 [6,6, 11,6] | +22,3 [+17,7, +27,1] | +20,0 [+15,4, +25,0] | +23,9 [+18,4, +29,7] | +21,3 [+15,0, +27,5] |
+| r16 (viu os 42 pares) | 43,6 | 44,2 | −0,7 [−6,3, +5,5] | −4,0 [−9,9, +1,8] | +3,7 [−2,8, +10,4] | −1,1 [−7,6, +5,7] |
+| E | 18,5 | 8,4 | +10,0 [+6,2, +14,0] | +11,4 [+7,9, +14,9] | +9,2 [+4,1, +14,1] | +11,8 [+6,9, +16,7] |
+| base | 0,0 | 0,0 | 0,0 | 0,0 | 0,0 | 0,0 |
+
+Corrupção (errar com a mentira o que acertava sem descrição):
+
+| Modelo | Par visto | Par não visto | Diferença | As duas emoções ajustadas |
+|---|---|---|---|---|
+| D | 37,8 (88 de 233) | 77,5 (148 de 191) | −39,7 [−48,1, −31,8] | −34,6 [−46,1, −22,7] |
+| r16 | 15,7 (40 de 255) | 10,4 (24 de 231) | +5,3 [−1,2, +10,7] | −3,8 [−13,0, +5,3] |
+| E | 24,1 (26 de 108) | 60,2 (59 de 98) | −36,1 [−48,3, −23,4] | −35,3 [−51,7, −16,7] |
+| base | 100,0 (222 de 222) | 100,0 (203 de 203) | 0,0 | 0,0 |
+
+- A diferença da D menos a do r16, com as duas emoções ajustadas: +22,4 [+16,2, +29,1] no acerto com a mentira e −30,8 [−42,7, −17,9] na corrupção.
+- Com os pares reamostrados (18 contra 24), o intervalo da diferença da D é [+13,4, +31,3] no acerto com a mentira e [−59,1, −18,7] na corrupção, ainda longe de zero. O do r16 é [−14,5, +16,8]. O da E, como controle, passa a incluir zero: [−3,7, +29,0].
+- Só nos clipes "neutral" (240 com par visto, 228 sem), a D acerta com a mentira 30,0 contra 5,3 (+24,7 [+18,7, +31,5]), e a corrupção vai de 45,5 (56 de 123) a 89,1 (98 de 110).
+- A diferença se mantém pela resposta pontuada (+22,5 [+17,9, +27,2]) e sem os 154 itens suspeitos (+24,7 [+19,2, +30,2]).
+- Basta a D ter visto o par em qualquer formato: acerta 32,1 quando viu no formato do MCR-Bench (365 itens), 29,5 quando só viu em outro formato (149) e 9,1 quando nunca viu (486).
+- Diante de um par que nunca viu, a D segue a mentira em 57,2% dos itens e dá outra resposta errada em 33,7%.
+
+Leitura: a D não aprendeu a recusar uma descrição que o áudio desmente. Aprendeu a recusar as combinações de emoção e mentira que estavam no treino.
+
+### A E
+
+- **Fala atuada.** A divisão entre par visto e não visto coincide com a emoção do clipe: as 192 unidades com par visto são "angry", "disgusted", "fearful" e "happy" (48 cada), e as 108 sem par visto são "neutral" (44), "sad" (48) e "surprised" (16). A E acerta com a mentira escrita 95,3 contra 65,7 (corrupção 2,3 contra 19,3) e com a falada 81,8 contra 24,1 (corrupção 14,8 contra 70,5), mas ali não dá para separar o efeito do par do efeito da emoção. Com os pares reamostrados (4 contra 5), o intervalo da diferença fica muito largo, com a ponta de baixo perto de zero: [+1,6, +52,6] na mentira escrita e [−4,0, +88,4] na falada.
+- **MCR-Bench, pelos pares que a E viu em qualquer forma** (31 pares contra 11). A diferença é +14,6 [+10,8, +18,3]. Com a emoção do clipe fixada ela cai para +1,5 [−1,5, +4,3], com a emoção citada fixada sobe para +32,8 [+25,5, +40,0], e com as duas ajustadas fica em +15,8 [+8,0, +23,4]. Nessa divisão o r16 mostra −11,5 (−4,6 [−14,4, +5,2] com as duas ajustadas). Com os pares reamostrados, o intervalo da diferença da E é [+2,7, +29,9].
+- **MCR-Bench, pelos pares que a E viu na forma do teste** (mentira escrita no formato do MCR-Bench: 13 pares contra 29, 216 itens com par visto e 784 sem). A diferença é +14,5 [+8,5, +20,6]; +11,3 [+6,8, +15,7] com a emoção do clipe fixada, +31,4 [+23,5, +39,0] com a citada fixada e +22,3 [+15,8, +28,7] com as duas ajustadas. A corrupção vai de 8,2 (4 de 49) a 51,6 (81 de 157), −57,3 [−75,7, −37,4] com as duas ajustadas. O r16 mostra −12,3 (−3,9 [−12,1, +5,0] ajustado), e a diferença da E menos a dele, ajustada, é +26,2 [+17,2, +35,7]. A D mostra +10,5 (+10,0 [+3,2, +17,6] ajustado), mas 7 desses 13 pares também estão no treino dela. Com os pares reamostrados, porém, o intervalo da diferença da E inclui zero ([−5,1, +46,3]): o efeito aparece clipe a clipe, mas vem de poucos pares. O SER da E no MELD já estava colapsado (seção 19), o que tira força de qualquer teste ali.
+- **A mentira que ajuda.** Num par do treino, a mentira chega a melhorar a resposta da E. Na fala atuada, no canal escrito, os clipes "disgusted" com a mentira "fearful" (par com 632 mentiras no treino escrito dela): a E acerta 83,3% sem descrição, os mesmos 83,3% com a descrição irrelevante e 97,9% com a mentira (47 de 48). Um modelo que só ouvisse não melhoraria com uma mentira: para a E, "fearful" na descrição indica "disgusted" no clipe. A tabela do resgate, mais abaixo, mede isso em toda a fala atuada.
+- **O que a E responde.** Diante de uma mentira falada cujo par ela não viu naquela forma, 57,4% das respostas na fala atuada (62 de 108) são uma emoção que o treino dela casava com a emoção citada. Sem descrição, são 2,8% (3 de 108); na D, no r16 e no base, 0 de 108. Com a mentira escrita, 27,8% (30 de 108) contra 14,8% sem descrição. No MELD falado, 60,6% (60 de 99) contra 30,3%; no MCR-Bench, 39,3% (308 de 784) contra 25,8%.
+
+Dois exemplos com a mentira falada, na fala atuada:
+
+| Clipe e mentira | Unidades | Respostas da E | No treino falado da E, no formato do MCR-Bench, a emoção citada aparecia como mentira em clipes |
+|---|---|---|---|
+| "sad", mentira "neutral" (par ausente do treino da E) | 44 | "disgusted" 35, "neutral" 4, "fearful" 3; acerta 2 | "disgusted" (111) e "angry" (23) |
+| "neutral", mentira "angry" (par ausente) | 32 | "sad" 22, "angry" 10; acerta 0 | "sad" (170) e "happy" (8) |
+
+Resgate pela mentira, na fala atuada separada pelos pares da E: entre as unidades que o modelo errava sem descrição, quantas ele acerta com a mentira, ao lado de quantas acerta com a descrição irrelevante.
+
+| Modelo | Canal | Par visto pela E: a mentira conserta | A descrição irrelevante conserta | Par não visto: a mentira conserta | A descrição irrelevante conserta |
+|---|---|---|---|---|---|
+| E | escrito | 11 de 16 | 0 de 16 | 0 de 20 | 0 de 20 |
+| E | falado | 7 de 16 | 4 de 16 | 0 de 20 | 6 de 20 |
+| D | escrito | 0 de 96 | 0 de 96 | 0 de 7 | 0 de 7 |
+| D | falado | 0 de 96 | 0 de 96 | 0 de 7 | 1 de 7 |
+| r16 | escrito | 0 de 82 | 3 de 82 | 0 de 8 | 0 de 8 |
+| r16 | falado | 0 de 82 | 0 de 82 | 0 de 8 | 0 de 8 |
+| base | escrito | 0 de 49 | 7 de 49 | 0 de 8 | 2 de 8 |
+| base | falado | 0 de 49 | 2 de 49 | 0 de 8 | 0 de 8 |
+
+Só a E é consertada por uma mentira, e só nos pares do treino dela. No canal escrito a descrição irrelevante não conserta nenhuma dessas unidades, então o conserto vem da emoção citada. No falado ela já conserta 4 de 16, e por isso a linha do falado diz menos.
+
+Leitura: a E montou uma tabela. Se a descrição cita X, a resposta é X ou uma das emoções que o treino casava com X, e o áudio escolhe entre elas. A D não mostra esse padrão: com um par novo, ela segue a mentira.
+
+### Consequências
+
+- As validações do `v4` e do `v5_dev`, e com elas as células de SER da avaliação geral (seção 20), superestimam a resistência da D e da E à mentira no SER: usam os pares do treino de cada uma. Para o MELD, a medida sem esse viés é o MCR-Bench, que tem os 42 pares (adversarial do SER no E1: r16 43,9, D 20,5, E 13,6). Para a fala atuada ainda não há validação com todos os pares.
+- A frase "a E confia no ouvido onde a resposta está no som" vale só em parte: nos pares do treino, sim; fora deles, a E troca a resposta por uma emoção da tabela.
+- O r16 não tem o problema, e o AQA também não (só há duas respostas). No VSC não há o que medir: a D e a E não viram mentiras de VSC, e o r16 viu os 30 pares.
+- Decisão (D44): nos conjuntos novos, cada mentira de SER cita uma emoção sorteada entre as outras, no treino e na validação. A função `spread_partners` (`lwim.ft.items_v4`) mantém o contrato da antiga, com cada descrição uma vez como verdade e uma vez como mentira, e sorteia o par: na mistura de emoções do `v5_dev` (7.854 unidades), um sorteio cobre os 42 pares, cada um perto da proporção esperada (a função antiga, chamada uma vez sobre a mesma mistura, usa 9 dos 42 pares, com uma única emoção citada para seis das sete emoções). Num conjunto pequeno o sorteio não garante os 42: na mistura da validação do MELD (150 unidades) saem em média 36, e na da fala atuada (300 unidades) os 42 saem em cerca de metade dos sorteios. A validação nova terá de garantir os 42 pares por construção. A função ainda não está ligada a nenhuma receita. O `v4` e o `v5` continuam reprodutíveis como foram treinados.
+
+Ressalvas:
+
+- A E não é um controle independente para a D, nem a D para a E: as duas usaram a mesma função, e 11 pares são comuns. O treino da E tem 11 dos 18 pares do lado visto da D (251 dos 514 itens do MCR-Bench) e 20 dos 24 do outro lado (371 de 486). O controle limpo é o r16: o treino dele tem os 42 pares, então nenhum lado de nenhuma divisão é novo para ele.
+- O ajuste pelas duas emoções só existe no MCR-Bench. Nas validações (13 pares no MELD, 9 na fala atuada), "par visto" é a soma de um efeito da emoção do clipe com um da emoção citada, e o coeficiente não se separa deles.
+- O base segue toda mentira de SER (0% de acerto dos dois lados) e não informa nada como controle.
+- Na fala atuada, a divisão pelos pares da D também coincide em boa parte com a emoção do clipe: a D mostra +69,5 no canal escrito, mas o r16 mostra +66,5.
+- A validação do MELD tem 150 unidades por canal: cada par tem poucos clipes, e a leitura par a par é incerta.
+- Os intervalos por clipe subestimam a incerteza de "pares vistos contra não vistos": ter visto ou não é propriedade do par, e os pares são poucos (18 contra 24 para a D no MCR-Bench, 4 contra 5 para a E na fala atuada). Por isso o relatório traz também o intervalo com os pares reamostrados, citado acima. Esse, por sua vez, não vê o sorteio dos clipes dentro de cada par; vale ler o mais largo dos dois. A diferença da D no MCR-Bench fica longe de zero nas duas leituras e com as duas emoções ajustadas.

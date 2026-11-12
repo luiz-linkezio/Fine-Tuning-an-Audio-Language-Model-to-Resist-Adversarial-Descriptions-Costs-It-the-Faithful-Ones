@@ -3,6 +3,7 @@
 and a synthetic AQA pair bank. No MCR-Bench data, no model, no GPU."""
 
 import hashlib
+import itertools
 import json
 import random
 from collections import Counter
@@ -29,6 +30,7 @@ from lwim.ft.items_v4 import (
     make_items_v4,
     question_of,
     select_units,
+    spread_partners,
     sqrt_targets,
     symmetric_partners,
     unit_id,
@@ -399,6 +401,391 @@ def test_symmetric_partners():
                 assert labels[i] != labels[p]
         largest = max(Counter(labels).values(), default=0)
         assert partners.count(None) == max(0, 2 * largest - len(labels)), labels
+
+
+def test_symmetric_partners_output_is_pinned():
+    # the `v4` and `v5` builds take their SER and VSC lies from these partners: the same
+    # labels and seed must keep giving the same ones
+    seed = "0:v4:train:SER"  # as `_rng(0, "v4", "train", "SER")` builds it
+    assert symmetric_partners(list("aabbbccd"), random.Random(0)) == [6, 7, 1, 5, 0, 4, 2, 3]
+    assert symmetric_partners(list("aabbbccd"), random.Random(seed)) == [5, 7, 1, 6, 0, 2, 4, 3]
+    assert symmetric_partners(list("aaaaab"), random.Random(0)) == [None, None, None, 5, None, 3]
+    sizes = {
+        "angry": 84,
+        "disgusted": 84,
+        "fearful": 84,
+        "happy": 84,
+        "sad": 84,
+        "neutral": 68,
+        "surprised": 12,
+    }
+    labels = [label for label, n in sizes.items() for _ in range(n)]
+    digests = {
+        0: "077290ed5170089da6a1679a14015eb1947796d40767142e6c4f47d658f41d38",
+        seed: "821c102b7550ed896b47143c036bb127745c42334790581f6215e6bbc004c5f3",
+    }
+    for key, digest in digests.items():
+        partners = symmetric_partners(labels, random.Random(key))
+        assert hashlib.sha256(json.dumps(partners).encode()).hexdigest() == digest, key
+
+
+# `spread_partners`: the contract of `symmetric_partners`, with the partners drawn at random
+
+# SER train units of `data/ft/v5_dev` per label (`units.train.SER.labels` of its manifest): five
+# labels with 16.8% of the units each, neutral with 13.6% and surprised with 2.2%
+V5_DEV_SER_UNITS = {
+    "angry": 1322,
+    "disgusted": 1322,
+    "fearful": 1322,
+    "happy": 1322,
+    "neutral": 1068,
+    "sad": 1322,
+    "surprised": 176,
+}
+
+
+def assert_partner_contract(labels, partners):
+    """The contract the two pairings share: a partner has another label; the positions with a
+    partner are exactly the ones used as partners, each once; only the excess of a label with
+    more than half of the positions stays out."""
+    assert len(partners) == len(labels)
+    paired = [i for i, p in enumerate(partners) if p is not None]
+    assert sorted(partners[i] for i in paired) == paired, (labels, partners)
+    assert all(labels[i] != labels[partners[i]] for i in paired), (labels, partners)
+    count = Counter(labels)
+    largest = max(count.values(), default=0)
+    assert len(labels) - len(paired) == max(0, 2 * largest - len(labels)), (labels, partners)
+    left_out = {labels[i] for i, p in enumerate(partners) if p is None}
+    assert all(count[label] == largest for label in left_out), (labels, partners)
+
+
+def contract_matchings(labels):
+    """Every result the contract allows for a small input, by brute force: the excess of the
+    largest label left out in every way, the other positions sent to one of another label."""
+    top, largest = max(Counter(labels).items(), key=lambda item: item[1])
+    excess = max(0, 2 * largest - len(labels))
+    results = set()
+    for left_out in itertools.combinations([i for i, c in enumerate(labels) if c == top], excess):
+        kept = [i for i in range(len(labels)) if i not in left_out]
+        for image in itertools.permutations(kept):
+            if all(labels[i] != labels[j] for i, j in zip(kept, image)):
+                partners = [None] * len(labels)
+                for i, j in zip(kept, image):
+                    partners[i] = j
+                results.add(tuple(partners))
+    return results
+
+
+def random_labels(rng):
+    """Up to 8 labels with up to 30 positions each; three times in four the first label is
+    set just under half, at half or above half of the positions; shuffled half of the time."""
+    sizes = [rng.randint(1, 30) for _ in range(rng.randint(1, 8))]
+    others = sum(sizes[1:])
+    share = rng.choice(["any", "under", "half", "over"])
+    if share == "under":
+        sizes[0] = max(1, others - 1)
+    elif share == "half":
+        sizes[0] = max(1, others)
+    elif share == "over":
+        sizes[0] = others + rng.randint(1, 30)
+    labels = [f"c{k}" for k, n in enumerate(sizes) for _ in range(n)]
+    if rng.random() < 0.5:
+        rng.shuffle(labels)
+    return labels
+
+
+def cited_counts(sizes, seeds):
+    """{(label, cited label): positions} of `spread_partners` on a set with `sizes[label]`
+    positions of each label (no label with more than half), summed over the `seeds`."""
+    labels = [label for label, n in sizes.items() for _ in range(n)]
+    counts = Counter()
+    for seed in seeds:
+        partners = spread_partners(labels, random.Random(seed))
+        assert_partner_contract(labels, partners)
+        counts.update((labels[i], labels[p]) for i, p in enumerate(partners))
+    return counts
+
+
+def binomial_tolerance(share, trials):
+    """Four binomial standard errors of a share observed over `trials` positions."""
+    return 4 * (share * (1 - share) / trials) ** 0.5
+
+
+def matching_shares(sizes):
+    """{(label, cited label): share} of the table a matching can follow when the sizes are
+    uneven: counts of the product form a_t * a_c for t != c (none for t = c) whose rows and
+    columns sum to `sizes`, so that each label is cited as often as it occurs. The matchings
+    pile up around this table; with equal sizes it is n_c / (N - n_t) itself."""
+    a = {label: n / sum(sizes.values()) ** 0.5 for label, n in sizes.items()}
+    for _ in range(100):
+        total = sum(a.values())
+        a = {label: (a[label] + n / (total - a[label])) / 2 for label, n in sizes.items()}
+    total = sum(a.values())
+    for label, n in sizes.items():
+        assert a[label] * (total - a[label]) == pytest.approx(n, rel=1e-9)
+    return {(t, c): a[c] / (total - a[t]) for t in sizes for c in sizes if t != c}
+
+
+class CountingRandom(random.Random):
+    """A `random.Random` with the same draws that counts its `randrange` and `choice` calls:
+    a trade of `spread_partners` calls `randrange` once per random try and `choice` once when
+    it lists the positions it can use."""
+
+    def __init__(self, seed):
+        super().__init__(seed)
+        self.calls = Counter()
+
+    def randrange(self, *args, **kwargs):
+        self.calls["randrange"] += 1
+        return super().randrange(*args, **kwargs)
+
+    def choice(self, seq):
+        self.calls["choice"] += 1
+        return super().choice(seq)
+
+
+@pytest.mark.parametrize("partners_of", [symmetric_partners, spread_partners])
+def test_partners_contract_on_random_inputs(partners_of):
+    for seed in range(400):
+        rng = random.Random(seed)
+        labels = random_labels(rng)
+        assert_partner_contract(labels, partners_of(labels, rng))
+
+
+def test_spread_partners_edge_cases():
+    rng = random.Random(0)
+    assert spread_partners([], rng) == []
+    for n in (1, 2, 3, 7):  # one label only: nobody has a partner
+        assert spread_partners(["a"] * n, rng) == [None] * n
+    # 2 or 3 positions
+    assert spread_partners(list("ab"), rng) == [1, 0]
+    assert spread_partners(list("aab"), rng) in ([2, None, 0], [None, 2, 1])
+    assert spread_partners(list("aba"), rng) in ([1, 0, None], [None, 2, 1])
+    assert spread_partners(list("abc"), rng) in ([1, 2, 0], [2, 0, 1])
+    # A label ("a") with half of the positions or more, alone against one other label or
+    # against several: its excess over half stays out, the other "a" take all the other
+    # positions as partners and are the partners of all of them
+    for text, excess in (
+        ("aabb", 0),
+        ("ababab", 0),
+        ("aaaabbcd", 0),
+        ("aaab", 2),
+        ("aaaaabcd", 2),
+        ("baaaaaab", 4),
+    ):
+        labels = list(text)
+        others = [i for i, label in enumerate(labels) if label != "a"]
+        for seed in range(50):
+            partners = spread_partners(labels, random.Random(seed))
+            assert_partner_contract(labels, partners)
+            kept = [i for i in range(len(labels)) if labels[i] == "a" and partners[i] is not None]
+            assert labels.count("a") - len(kept) == excess, (text, partners)
+            assert sorted(partners[i] for i in kept) == others, (text, partners)
+            assert sorted(partners[i] for i in others) == kept, (text, partners)
+    # other shapes: no large label, all different, labels that are not strings, a large label
+    # among many small ones, and the very uneven mix of `v5_dev`
+    for labels in (
+        list("aabbbccd"),
+        list("abcdefg"),
+        [3, 1, 3, 2, 1, 2, 0],
+        ["a"] * 40 + list(range(45)),
+        [label for label, n in V5_DEV_SER_UNITS.items() for _ in range(n)],
+    ):
+        for seed in range(20):
+            assert_partner_contract(labels, spread_partners(labels, random.Random(seed)))
+    # labels are told apart as dictionary keys, as in `symmetric_partners`: a NaN, which is not
+    # equal to itself, is still one label
+    nan = float("nan")
+    for seed in range(50):
+        partners = spread_partners([nan, 1.0, nan, 2.0], random.Random(seed))
+        assert sorted([partners[0], partners[2]]) == [1, 3], partners
+        assert sorted([partners[1], partners[3]]) == [0, 2], partners
+
+
+def test_spread_partners_can_draw_every_result_of_the_contract():
+    # the number of results of each input is checked against the brute force; the last four
+    # inputs have a label with more than half of the positions
+    results = {
+        "ab": 1,
+        "abc": 2,
+        "aabb": 4,
+        "aabc": 4,
+        "abcd": 9,
+        "aabbc": 16,
+        "aabbcc": 80,
+        "aab": 2,
+        "aaab": 3,
+        "aaabb": 12,
+        "aaabc": 12,
+    }
+    for text, n_results in results.items():
+        labels = list(text)
+        allowed = contract_matchings(labels)
+        assert len(allowed) == n_results, text
+        for partners in allowed:
+            assert_partner_contract(labels, list(partners))
+        drawn = {tuple(spread_partners(labels, random.Random(seed))) for seed in range(1500)}
+        assert drawn == allowed, text
+
+
+@pytest.mark.parametrize("tries", [0, 10**3])
+def test_spread_partners_with_the_list_alone_or_the_tries_alone(monkeypatch, tries):
+    # `SPREAD_TRIES` only bounds the work of a trade, whose position is drawn uniformly among
+    # the valid ones either way: with no random try every trade lists them, with a thousand
+    # tries per position no trade needs the list (a trade with one valid position misses them
+    # all with a probability below e^-1000), and a broken pairing still fails fast
+    monkeypatch.setattr("lwim.ft.items_v4.SPREAD_TRIES", tries)
+    calls = Counter()
+    for seed in range(300):
+        labels = random_labels(random.Random(seed))
+        rng = CountingRandom(seed)
+        partners = spread_partners(labels, rng)
+        assert_partner_contract(labels, partners)
+        assert partners == spread_partners(labels, random.Random(seed))  # counting changes nothing
+        calls += rng.calls
+    used, unused = ("randrange", "choice") if tries else ("choice", "randrange")
+    assert calls[used] > 0 and calls[unused] == 0, calls
+    for text in ("abcd", "aabbc", "aabbcc", "aaabb"):
+        labels = list(text)
+        drawn = {tuple(spread_partners(labels, random.Random(seed))) for seed in range(1500)}
+        assert drawn == contract_matchings(labels), text
+
+
+def test_spread_partners_is_deterministic_and_uses_only_its_rng():
+    labels = [label for label, n in V5_DEV_SER_UNITS.items() for _ in range(n // 10)]
+    random.Random(7).shuffle(labels)
+    given = list(labels)
+    seed = "0:spread:train:SER"  # a string seed, as `lwim.ft.items._rng` builds them
+    state, np_state = random.getstate(), np.random.get_state()
+    partners = spread_partners(labels, random.Random(seed))
+    assert partners == spread_partners(labels, random.Random(seed))
+    assert partners == spread_partners(tuple(labels), random.Random(seed))  # any sequence
+    assert partners != spread_partners(labels, random.Random("1:spread:train:SER"))
+    assert labels == given
+    assert random.getstate() == state
+    assert all(np.array_equal(a, b) for a, b in zip(np.random.get_state(), np_state))
+    # the same in every process too: a result that followed the order of a set of labels would
+    # change with the hash seed, and a recipe that uses this pairing needs it to stay the same
+    digest = "557e1ca5718f6cfc0c68dc49920762bf64e1f4e298dacba9e39de6ef6e3d796b"
+    assert hashlib.sha256(json.dumps(partners).encode()).hexdigest() == digest
+
+
+def test_spread_partners_leaves_out_a_random_excess():
+    labels = list("aaaaaabb")  # four of the six "a" stay without a partner
+    draws = 2000
+    left_out = Counter()
+    for seed in range(draws):
+        partners = spread_partners(labels, random.Random(seed))
+        left_out.update(i for i, p in enumerate(partners) if p is None)
+    # each "a" stays out in 4 draws in 6, within 4 binomial standard errors
+    assert sorted(left_out) == list(range(6))
+    for i in range(6):
+        assert abs(left_out[i] / draws - 4 / 6) <= binomial_tolerance(4 / 6, draws), left_out
+
+
+def test_spread_partners_spreads_over_the_positions_too():
+    # with labels of equal size nothing tells the positions of the other labels apart: each of
+    # the six is the partner of position 0 in one draw in six, within 4 binomial standard errors
+    labels = list("abcdabcd")
+    others = [i for i, label in enumerate(labels) if label != labels[0]]
+    draws = 3000
+    partner = Counter(spread_partners(labels, random.Random(seed))[0] for seed in range(draws))
+    assert sorted(partner) == others
+    for i in others:
+        assert abs(partner[i] / draws - 1 / 6) <= binomial_tolerance(1 / 6, draws), partner
+    # and the place of a position does not count: the three "a" of `aabbac` take the two "b"
+    # and the "c" as partners, so each of them, the first as the last, gets a "b" in two draws
+    # in three
+    labels = list("aabbac")
+    draws = 6000
+    with_b = Counter()
+    for seed in range(draws):
+        partners = spread_partners(labels, random.Random(seed))
+        with_b.update(i for i in (0, 1, 4) if labels[partners[i]] == "b")
+    for i in (0, 1, 4):
+        assert abs(with_b[i] / draws - 2 / 3) <= binomial_tolerance(2 / 3, draws), with_b
+
+
+def test_spread_partners_cites_every_other_label_on_a_balanced_set():
+    sizes = dict.fromkeys(V5_DEV_SER_UNITS, 1500)
+    pairs = [(t, c) for t in sizes for c in sizes if t != c]
+    share = 1 / (len(sizes) - 1)  # n_c / (N - n_t) with equal sizes
+    # One draw, then twenty together: every ordered pair of labels occurs, and its share of the
+    # positions of the label is within 4 binomial standard errors of the formula (3.8 points
+    # over 1,500 positions, 0.86 over 30,000). With 42 pairs, one seed in 400 would fail a
+    # binomial by chance, and the counts of a matching vary less than that, because each label
+    # is cited a fixed number of times; the seeds are fixed.
+    for seeds in ([0], range(1, 21)):
+        counts = cited_counts(sizes, seeds)
+        trials = len(seeds) * 1500
+        for pair in pairs:
+            assert counts[pair] > 0, pair
+            assert abs(counts[pair] / trials - share) <= binomial_tolerance(share, trials), pair
+
+
+def test_spread_partners_on_the_v5_dev_mix():
+    sizes = V5_DEV_SER_UNITS
+    total = sum(sizes.values())
+    formula = {(t, c): sizes[c] / (total - sizes[t]) for t in sizes for c in sizes if t != c}
+    # one draw: every pair of labels occurs, and every share is within 4 binomial standard
+    # errors of n_c / (N - n_t)
+    counts = cited_counts(sizes, [0])
+    for (t, c), share in formula.items():
+        assert counts[t, c] > 0, (t, c)
+        assert abs(counts[t, c] / sizes[t] - share) <= binomial_tolerance(share, sizes[t]), (t, c)
+    # Forty draws together make the error small enough to show the limit of any matching: each
+    # label is cited exactly as often as it occurs. `surprised` (176 units) is the lie of 176 of
+    # the 7,678 other units, 2.29% of them, while n_c / (N - n_t) asks for 2.69% of the `angry`
+    # ones and for 205.8 citations in all. `matching_shares` is the table that respects those
+    # counts, at most 0.55 points away from the formula on this mix, and the pooled shares are
+    # within 4 binomial standard errors of it.
+    draws = 40
+    counts = cited_counts(sizes, range(1, draws + 1))
+    for label, n in sizes.items():
+        assert sum(counts[t, label] for t in sizes if t != label) == draws * n
+    asked = sum(sizes[t] * formula[t, "surprised"] for t in sizes if t != "surprised")
+    assert asked == pytest.approx(205.8, abs=0.05) and sizes["surprised"] == 176
+    target = matching_shares(sizes)
+    assert max(abs(target[pair] - formula[pair]) for pair in formula) < 0.0055
+    for (t, c), share in target.items():
+        trials = draws * sizes[t]
+        assert abs(counts[t, c] / trials - share) <= binomial_tolerance(share, trials), (t, c)
+
+
+def test_spread_partners_work_is_near_linear():
+    # Besides a fixed number of passes over the positions, the pairing works on its trades: one
+    # step per random try (`randrange`) and one per position each time a trade lists them
+    # (`choice`), the two ways a trade has to find its position (the test of `SPREAD_TRIES`
+    # above). The `v5_dev` mix takes 0.2 steps per position. A label with half of the positions
+    # takes the most, because its last trades have few positions to draw from: measured over
+    # 20 seeds, 8.2 tries per position at 10,000 positions and 9.3 at 40,000 (close to
+    # ln(n / 4) + 0.6) and a list or two, at most 13.6 steps per position. The bound of 20 per position at both
+    # sizes leaves that room, and a pairing that listed the positions at every trade would take
+    # thousands.
+    def steps(labels):
+        rng = CountingRandom(0)
+        partners = spread_partners(labels, rng)
+        assert_partner_contract(labels, partners)
+        return rng.calls["randrange"] + rng.calls["choice"] * sum(p is not None for p in partners)
+
+    total = sum(V5_DEV_SER_UNITS.values())
+    inputs = {
+        "v5_dev mix": lambda n: [
+            label for label, units in V5_DEV_SER_UNITS.items() for _ in range(n * units // total)
+        ],
+        "a label just under half": lambda n: (
+            ["a"] * (n // 2 - 1) + [f"b{k % 4}" for k in range(n // 2 + 1)]
+        ),
+        "a label with half": lambda n: ["a"] * (n // 2) + [f"b{k % 4}" for k in range(n // 2)],
+        "a label above half": lambda n: ["a"] * (n - n // 3) + [f"b{k % 4}" for k in range(n // 3)],
+        "two labels with half": lambda n: ["a", "b"] * (n // 2),
+        "two labels near half": lambda n: ["a", "b"] * (49 * n // 100) + ["c"] * (n // 50),
+        "100 labels": lambda n: [f"c{k % 100}" for k in range(n)],
+        "all different": lambda n: [f"c{k}" for k in range(n)],
+    }
+    for name, make in inputs.items():
+        for n in (10_000, 40_000):
+            assert steps(make(n)) <= 20 * n, (name, n)
 
 
 def test_select_units_balances_aqa(pool, pairs):

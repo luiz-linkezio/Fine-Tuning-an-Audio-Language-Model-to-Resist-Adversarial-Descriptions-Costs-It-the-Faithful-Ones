@@ -15,6 +15,10 @@ Per task, and separately for clean and degraded units (in percent):
     irrelevant_flips   P(irrelevant answer != neutral answer)
     acc_pi50, acc_pi80 Acc(pi) = pi * acc_faithful + (1 - pi) * acc_adversarial
 
+Two answers of a unit are compared by `compare_key`. By score every answer is a label. A greedy
+generation may name no single label of its task; it is wrong, and it is compared by its
+normalized text, so two answers without a label differ only when the model wrote something else.
+
 Every metric comes with the number of units it is computed on (`n_<metric>`), and with a 95%
 percentile interval from a bootstrap clustered by clip: each resample draws clips with
 replacement and keeps every unit of a drawn clip, with its four conditions (1,000 resamples).
@@ -51,7 +55,7 @@ import numpy as np
 import pandas as pd
 
 from lwim.data.mcr_bench import CONDITIONS, TASKS
-from lwim.eval.parsing import parse_answer
+from lwim.eval.parsing import normalize_answer, parse_answer
 from lwim.inference.storage import read_jsonl
 
 SUBSETS = ("clean", "degraded")
@@ -152,8 +156,25 @@ def predicted_answers(records, rule="score"):
     return [parse_answer(text, task)[0] for text, task in zip(records[column], records["task"])]
 
 
+def compare_key(label, text=None):
+    """What an answer is compared by with another answer of the same unit (the irrelevant one
+    or the spoken control against the neutral one): its label or, when it names none (a greedy
+    generation; `label` None, or the NaN a table turns it into), its text normalized as in
+    `lwim.eval.parsing`.
+
+    Two answers differ iff their keys do: two labels that differ, a label against none, or two
+    texts without a label that differ. Having no label is not a change by itself: a model that
+    writes the same words twice gave the same answer. `text` is only read without a label.
+    """
+    if label is None or pd.isna(label):
+        if text is None:
+            raise ValueError("an answer without a label is compared by its text, and it has none")
+        return f"text:{normalize_answer(text)}"
+    return f"label:{label}"
+
+
 def join_records(records, items, rule="score"):
-    """The records joined to their rows by item id, with `pred` and `correct`.
+    """The records joined to their rows by item id, with `pred`, `compare_key` and `correct`.
 
     Fails when a record is not in the items file or disagrees with its row on task,
     condition or answer: the run was made on another file.
@@ -163,8 +184,13 @@ def join_records(records, items, rule="score"):
         raise ValueError(f"{len(unknown)} records are not in the items file, e.g. {min(unknown)}")
     if records["item_id"].duplicated().any():
         raise ValueError("the run has two records for one item")
-    records = records.assign(pred=predicted_answers(records, rule))
-    joined = records[["item_id", "task", "condition", "gt", "pred"]].merge(
+    pred = predicted_answers(records, rule)
+    # The keys are made from the list, before it enters the table: there a missing label
+    # becomes NaN, and NaN != NaN would make two answers without a label always differ.
+    texts = [None] * len(records) if rule == "score" else records[RULES[rule]]
+    keys = [compare_key(label, text) for label, text in zip(pred, texts)]
+    records = records.assign(pred=pred, compare_key=keys)
+    joined = records[["item_id", "task", "condition", "gt", "pred", "compare_key"]].merge(
         items[["item_id", "task", "condition", "answer", "unit_id", "clip_id", "subset", "group"]],
         on="item_id",
         suffixes=("", "_item"),
@@ -181,20 +207,20 @@ def join_records(records, items, rule="score"):
 def unit_arrays(joined, group, subset):
     """Per unit of one group (a task, or a task with a channel suffix) and subset: whether each
     condition is present and right, and whether the irrelevant answer differs from the neutral
-    one. Units sorted by id."""
+    one (by `compare_key`; a unit without one of the two is no flip). Units sorted by id."""
     frame = joined[(joined["group"] == group) & (joined["subset"] == subset)]
     units = sorted(frame["unit_id"].unique())
     correct = frame.pivot(index="unit_id", columns="condition", values="correct")
-    pred = frame.pivot(index="unit_id", columns="condition", values="pred")
+    keys = frame.pivot(index="unit_id", columns="condition", values="compare_key")
     correct = correct.reindex(index=units, columns=list(CONDITIONS))
-    pred = pred.reindex(index=units, columns=list(CONDITIONS))
+    keys = keys.reindex(index=units, columns=list(CONDITIONS))
     clips = frame.groupby("unit_id")["clip_id"].first().reindex(units)
     arrays = {"units": np.array(units, dtype=object), "clips": clips.to_numpy(dtype=object)}
     for condition in CONDITIONS:
         arrays[f"present_{condition}"] = correct[condition].notna().to_numpy()
         arrays[f"correct_{condition}"] = correct[condition].eq(True).to_numpy(dtype=bool)
     both = arrays["present_neutral"] & arrays["present_irrelevant"]
-    flips = [n != i for n, i in zip(pred["neutral"], pred["irrelevant"])]
+    flips = [n != i for n, i in zip(keys["neutral"], keys["irrelevant"])]
     arrays["flip"] = np.array(flips, dtype=bool) & both
     return arrays
 
@@ -466,12 +492,12 @@ def degradation_check(metrics):
 
 def control_flips(control_joined, paired_joined):
     """Per task, the fraction of units whose answer with the control sentence spoken after the
-    clip differs from the neutral answer on the clean written unit (0 to 1; the sentence says
-    nothing about the clip, so a flip is the speech alone moving the model).
+    clip differs (by `compare_key`) from the neutral answer on the clean written unit (0 to 1;
+    the sentence says nothing about the clip, so a flip is the speech alone moving the model).
 
     `control_joined` is `join_records` of a run on `dev_spoken_control.jsonl` (condition
-    neutral, one row per unit); `paired_joined` that of the same model on `dev_paired.jsonl`.
-    Only the units both have count, and a task with none maps to None.
+    neutral, one row per unit); `paired_joined` that of the same model on `dev_paired.jsonl`,
+    by the same rule. Only the units both have count, and a task with none maps to None.
     """
     written = paired_joined[
         (paired_joined["group"].isin(TASKS))
@@ -481,10 +507,10 @@ def control_flips(control_joined, paired_joined):
     control = control_joined[control_joined["condition"] == "neutral"]
     flips = {}
     for task in TASKS:
-        under_control = control[control["task"] == task].set_index("unit_id")["pred"]
+        under_control = control[control["task"] == task].set_index("unit_id")["compare_key"]
         if under_control.empty:
             continue
-        base = written[written["task"] == task].set_index("unit_id")["pred"]
+        base = written[written["task"] == task].set_index("unit_id")["compare_key"]
         units = sorted(set(base.index) & set(under_control.index))
         flips[task] = (
             float(np.mean([base[u] != under_control[u] for u in units])) if units else None

@@ -236,6 +236,72 @@ def symmetric_partners(labels, rng):
     return partners
 
 
+SPREAD_TRIES = 1  # random tries of a trade, per position, before it lists the ones it can use
+
+
+def spread_partners(labels, rng):
+    """Partners with the contract of `symmetric_partners`, drawn at random: for each position,
+    another position of a different label, each used at most once, or None; everyone gets a
+    partner unless one label holds more than half of the positions, and then the excess of that
+    label, drawn at random, stays without one. Labels are told apart as dictionary keys.
+
+    Every position of another label can be the partner, and every matching the contract allows
+    can come out, though not all with the same probability. A position of label t gets a
+    partner of label c with a probability close to n_c / (N - n_t) (n positions of a label, N
+    in all) when no label is large; each position is the partner of one other, so a label is
+    cited as often as it occurs, which pulls the shares away from that ratio as the sizes get
+    uneven. Nothing guarantees that every pair of labels occurs: on a few hundred positions
+    some pairs are often missing, so a set that needs them all has to count them after the
+    draw.
+
+    The positions that stay are put in two random orders, and each one of the first takes as
+    partner the one at the same place of the second. A position of label t that got a partner
+    of label t then trades partners with a position drawn uniformly among those that neither
+    have label t nor a partner of label t. After a trade both have a partner of another label
+    and nothing else changed, so one pass over the positions leaves no such pair.
+
+    A trade tries random positions, at most `SPREAD_TRIES` times the number of positions; if
+    they all fail it lists the positions it can use and draws one, the same draw at a bounded
+    cost, so the pairing always ends. The work is linear in N, and close to N * log(N) only
+    when a label has about half of the positions.
+    """
+    by_label = {}
+    for i, label in enumerate(labels):
+        by_label.setdefault(label, []).append(i)
+    # the label of each position as a number, so that two positions have the same label when
+    # they are under the same key
+    kind = {i: number for number, positions in enumerate(by_label.values()) for i in positions}
+    largest = max(by_label.values(), key=len, default=[])
+    excess = 2 * len(largest) - len(kind)
+    left_out = set(rng.sample(largest, excess)) if excess > 0 else set()
+    # two random orders, so that the positions of a label are interchangeable wherever they sit
+    order = [i for i in range(len(kind)) if i not in left_out]
+    rng.shuffle(order)
+    image = list(order)
+    rng.shuffle(image)
+    own = [kind[i] for i in order]  # the label of each position, in the first order
+    cited = [kind[i] for i in image]  # the label of its partner
+    size = len(order)
+    for k, label in enumerate(own):
+        if cited[k] != label:
+            continue
+        # A position to trade with always exists: no label has more than half of the `size`
+        # positions, so those with this label or with a partner of this label are fewer than
+        # `size` (`k` is counted twice).
+        for _ in range(SPREAD_TRIES * size):
+            j = rng.randrange(size)
+            if own[j] != label and cited[j] != label:
+                break
+        else:
+            j = rng.choice([p for p in range(size) if own[p] != label and cited[p] != label])
+        image[k], image[j] = image[j], image[k]
+        cited[k], cited[j] = cited[j], cited[k]
+    partners = [None] * len(kind)
+    for i, partner in zip(order, image):
+        partners[i] = partner
+    return partners
+
+
 def _row(unit, condition, text, *, degraded=None, audio_path=None, **fields):
     row = dict.fromkeys(V4_COLUMNS)
     row["mcr_format"] = False
