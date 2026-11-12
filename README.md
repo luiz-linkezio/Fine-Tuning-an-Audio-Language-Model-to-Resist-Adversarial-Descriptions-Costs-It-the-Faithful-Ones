@@ -42,19 +42,32 @@ As três tarefas: **AQA** (pergunta de sim ou não sobre um som, áudio do Cloth
 
 ## 2. Como ler os nomes
 
-Até 2026-11-11 os nomes misturavam coisas diferentes: `D` e `E` eram modelos, `E1` era um teste, `E2.1` era outro modelo, `FT1` era uma rodada de treino. A partir de 2026-11-12 (D50) cada nome diz de que tipo a coisa é:
+Cada nome começa por uma letra que diz de que tipo a coisa é:
 
-| Prefixo | Tipo | O que é | Exemplo |
+| Prefixo | Tipo | O que é | Onde fica |
 |---|---|---|---|
-| `v` | **Conjunto de treino** | Os exemplos fabricados que um treino lê. Fica em `data/ft/<nome>/` | `v6` |
-| `M` | **Modelo** | O resultado de um treino: o modelo base mais um adaptador LoRA. `M0` é o modelo base, sem treino. Cada treino gera um modelo, então "o treino do M8" e "o M8" são a mesma linha da tabela | `M8` |
-| `T` | **Teste** | Uma avaliação: um conjunto de itens e uma forma de medir, que se aplica a qualquer modelo | `T1` |
-| `R` | **Rodada de inferência do método** | As rodadas R0 a R5 da arbitragem e dos controles, no modelo base | `R1` |
-| `D`, `P` | **Decisão** | Decisão tomada (`D17`) ou pendente (`P15`), em `docs/decisoes.md` | `D43` |
+| `v` | **Conjunto de treino** | Uma coleção de exemplos fabricados por nós (áudio, pergunta, descrição e a resposta cobrada) que um treino lê. Não é um modelo | `data/ft/<nome>/` |
+| `M` | **Modelo** | Algo que recebe áudio e pergunta e devolve uma resposta. `M0` é o modelo original, sem treino nosso. `M1` em diante são o M0 mais um adaptador LoRA treinado por nós (ver abaixo) | `outputs/ft/<pasta>/` |
+| `T` | **Teste** | Uma prova: um conjunto fixo de itens e uma forma de dar nota. Não treina nada; aplica-se a qualquer modelo | `outputs/runs/`, relatórios em `outputs/` |
+| `R` | **Rodada do método de arbitragem** | Passagens do M0 pelo benchmark que guardam os estados internos, para o detector de conflito (R0 a R5) | `outputs/runs/` |
+| `D`, `P` | **Decisão** | Decisão tomada (`D17`) ou pendente (`P15`), com data e motivo | `docs/decisoes.md` |
 
-Um treino salva uma cópia do modelo a cada 500 passos. Cada cópia é um **checkpoint**, e o do fim do treino é o checkpoint final. Checkpoints diferentes do mesmo treino são modelos um pouco diferentes; por isso uma **regra de escolha**, fixada antes do treino, diz qual deles fica.
+### Vocabulário
 
-Os nomes antigos continuam nas pastas (`outputs/ft/`, `outputs/runs/`), nos logs do cluster, no código e nos documentos escritos antes de 2026-11-12. As tabelas abaixo dão a correspondência.
+| Termo | O que quer dizer aqui |
+|---|---|
+| **Modelo base (M0)** | O Qwen2-Audio-7B-Instruct como foi publicado: um codificador de áudio, um projetor que converte o áudio para o espaço do texto e um modelo de linguagem de 32 camadas que escreve a resposta. Nenhum peso dele é alterado em disco |
+| **LoRA** | Técnica de retreino barato. Em vez de alterar os bilhões de pesos do modelo, treina-se um conjunto pequeno de pesos extras (o **adaptador**) encaixado nas camadas do modelo de linguagem. O modelo retreinado é o M0 com o adaptador ligado; desligando o adaptador, volta-se ao M0 |
+| **Adaptador** | O arquivo que sai de um treino com LoRA. Ocupa centenas de megabytes, contra cerca de 16 GB do modelo inteiro. Nos nossos treinos o projetor de áudio também é treinado e vai junto no adaptador |
+| **Rank** | O tamanho do adaptador. Rank 16 dá 45,2 milhões de pesos treináveis; rank 64, 165,2 milhões |
+| **Treino** | Passar um conjunto `v` pelo modelo ajustando só o adaptador. Cada treino gera um modelo `M`; por isso a tabela de modelos é também a tabela de treinos |
+| **Checkpoint** | Uma cópia do adaptador salva no meio do treino (a cada 500 passos) ou no fim (checkpoint final). Checkpoints do mesmo treino são modelos um pouco diferentes |
+| **Regra de escolha** | O critério, fixado antes do treino, que diz qual checkpoint de quais treinos fica como o modelo daquela rodada |
+| **Condição** | A forma do item: sem descrição, com descrição fiel, adversarial ou irrelevante (seção 1) |
+| **Unidade** | Um clipe (no AQA, um clipe com uma pergunta) com todas as suas condições |
+| **Resposta ensinada** | A resposta que o treino cobra como certa para um item |
+| **Canal** | Por onde a descrição chega: escrita no prompt ou falada por voz sintética dentro do áudio |
+| **bf16, 4 bits** | A precisão numérica em que o modelo roda. bf16 é a de referência (cluster); 4 bits é a versão comprimida que cabe na GPU local, só para desenvolvimento |
 
 ## 3. Conjuntos de treino
 
@@ -79,25 +92,25 @@ Só de validação: `v4_meld_spoken` (o SER do MELD com descrição falada, para
 
 ## 4. Modelos e métodos
 
-Todos são o Qwen2-Audio-7B-Instruct (revisão `0a095220c30b7b31434169c3086508ef3ea5bf0a`) mais um adaptador LoRA no modelo de linguagem, com o projetor treinado. A coluna "Resposta ensinada" diz o que o treino cobra como resposta certa.
+Só existe um modelo de verdade no projeto, o **M0** (Qwen2-Audio-7B-Instruct, revisão `0a095220c30b7b31434169c3086508ef3ea5bf0a`). Todos os outros são **o M0 com um adaptador LoRA** treinado por nós num conjunto `v`; o que muda de um para o outro é o conjunto, a receita do treino e a resposta ensinada. Em todos, o adaptador fica no modelo de linguagem e o projetor de áudio é treinado junto; o codificador de áudio não muda.
 
-| Modelo | Nome antigo | Conjunto | O que muda no treino | Resposta ensinada | Pasta em `outputs/ft/` | Situação |
+| Modelo | O que é | Treinado em | O que muda no treino | Resposta ensinada | Pasta em `outputs/ft/` | Situação |
 |---|---|---|---|---|---|---|
-| **M0** | base | nenhum | Modelo original, sem treino | | | Referência de todos os testes |
-| **M1** | LoRA r16, FT1, `r16` | `v1` | LoRA de rank 16, 1 época | Rótulo do clipe | `lora_r16_lr1e-4` | Completo. Resiste à mentira escrita, mas no AQA e no VSC passou a ignorar a descrição |
-| **M2** | LoRA r64 | `v1` | Rank 64 | Rótulo | `lora_r64_lr1e-4` | Empatou com o M1 na validação; abandonado sem T1 (D29) |
-| **M3** | corrida `v3` | `v3` | Mais itens fiéis | Rótulo | `lora_r16_lr1e-4_v3` | O fiel do SER sobe e o adversarial cai; sem T1 (D26) |
-| **M4** | corrida A | `v2_novsc` | Receita do M1 sem VSC | Rótulo | `retrain_A_novsc_r16` | Completo; perdeu a escolha para o M8 |
-| **M5** | corrida R | `v2_paper_replica` | Réplica do treino do artigo: rank 8, 2 épocas, só adversarial | Rótulo | `retrain_R_paper_replica` | Completo. Aprendeu a contrariar o texto, inclusive o verdadeiro |
-| **M6** | corrida B | `v4_clean` | Receita do M1 nos dados corrigidos | Rótulo | `retrain_B_v4_clean` | Completo; perdeu a escolha para o M8 |
-| **M7** | corrida C | `v4` | M6 mais áudio degradado | Rótulo | `retrain_C_v4` | Completo; perdeu a escolha para o M8 |
-| **M8** | corrida D | `v4` | M7 com lotes por unidade e termo de consistência, que amarra a resposta sob a mentira à resposta sem descrição do mesmo clipe | Rótulo | `retrain_D_v4_consistency` | Completo. Venceu a escolha do retreino sem VSC (D32). No SER voltou a seguir a descrição, inclusive a falsa |
-| **M9** | corrida E | `v5_dev` | Receita do M8 com descrições faladas, SER atuado e perda pesada pela confiança sem descrição | Rótulo | `E_v5` | Completo. Nenhum checkpoint passou na regra; o final foi ao T1 por exceção (D41). Responde emoções no VSC |
-| **M10** | corrida E2.1 | `v6` (`train_base`) | Receita do M8 com consistência também no item fiel e nas unidades degradadas | A resposta do M0 ouvindo só o áudio (o próprio palpite), certa ou errada | `E2_1_base` | Treinado em 2026-11-11; checkpoints em teste |
-| **M11** | corrida E2.2 | `v6` (`train_label`) | Igual ao M10 | Rótulo | `E2_2_label` | Treinado em 2026-11-11; teste na fila |
-| **M12** | corrida E3 | `v6` (`train_follow`) | Igual ao M10 | Como o M10, mas nas unidades em que o M0 está em dúvida a resposta ensinada é a que a descrição diz (P15) | `E3_follow` | Treino na fila |
+| **M0** | Modelo original, sem adaptador | nenhum | Nada: é o Qwen2-Audio-7B-Instruct como foi publicado |  |  | Referência de todos os testes |
+| **M1** | M0 + adaptador LoRA de rank 16 | `v1` | Primeiro retreino: exemplos nas quatro condições, 1 época | Rótulo do clipe | `lora_r16_lr1e-4` | Completo. Resiste à mentira escrita, mas no AQA e no VSC passou a ignorar a descrição |
+| **M2** | M0 + adaptador LoRA de rank 64 | `v1` | Adaptador quatro vezes maior | Rótulo | `lora_r64_lr1e-4` | Empatou com o M1 na validação; abandonado sem T1 (D29) |
+| **M3** | M0 + adaptador LoRA de rank 16 | `v3` | Mais itens fiéis no treino | Rótulo | `lora_r16_lr1e-4_v3` | O fiel do SER sobe e o adversarial cai; sem T1 (D26) |
+| **M4** | M0 + adaptador LoRA de rank 16 | `v2_novsc` | Receita do M1 sem VSC no treino | Rótulo | `retrain_A_novsc_r16` | Completo; perdeu a escolha para o M8 |
+| **M5** | M0 + adaptador LoRA de rank 8 | `v2_paper_replica` | Réplica do treino do artigo: 2 épocas, só itens adversariais | Rótulo | `retrain_R_paper_replica` | Completo. Aprendeu a contrariar o texto, inclusive o verdadeiro |
+| **M6** | M0 + adaptador LoRA de rank 16 | `v4_clean` | Receita do M1 nos dados corrigidos | Rótulo | `retrain_B_v4_clean` | Completo; perdeu a escolha para o M8 |
+| **M7** | M0 + adaptador LoRA de rank 16 | `v4` | M6 mais áudio degradado | Rótulo | `retrain_C_v4` | Completo; perdeu a escolha para o M8 |
+| **M8** | M0 + adaptador LoRA de rank 16 | `v4` | M7 com lotes por unidade e termo de consistência, que amarra a resposta sob a mentira à resposta sem descrição do mesmo clipe | Rótulo | `retrain_D_v4_consistency` | Completo. Venceu a escolha do retreino sem VSC (D32). No SER voltou a seguir a descrição, inclusive a falsa |
+| **M9** | M0 + adaptador LoRA de rank 16 | `v5_dev` | Receita do M8 com descrições faladas, SER de fala atuada e perda pesada pela confiança sem descrição | Rótulo | `E_v5` | Completo. Nenhum checkpoint passou na regra; o final foi ao T1 por exceção (D41). Responde emoções no VSC |
+| **M10** | M0 + adaptador LoRA de rank 16 | `v6` (`train_base`) | Receita do M8 com consistência também no item fiel e nas unidades degradadas | A resposta do M0 ouvindo só o áudio (o próprio palpite), certa ou errada | `E2_1_base` | Treinado em 2026-11-11; checkpoints em teste |
+| **M11** | M0 + adaptador LoRA de rank 16 | `v6` (`train_label`) | Igual ao M10 | Rótulo | `E2_2_label` | Treinado em 2026-11-11; teste na fila |
+| **M12** | M0 + adaptador LoRA de rank 16 | `v6` (`train_follow`) | Igual ao M10 | Como o M10, mas nas unidades em que o M0 está em dúvida a resposta ensinada é a que a descrição diz (P15) | `E3_follow` | Treino na fila |
 
-Tentativa sem modelo: o ajuste do modelo de linguagem inteiro (antigo FT2) falhou no teste de entrada em 2026-11-04 e foi abandonado (D31).
+Tentativa que não gerou modelo: treinar todos os pesos do modelo de linguagem, sem LoRA. Falhou no teste de entrada em 2026-11-04 e foi abandonado (D31).
 
 Receita comum do M4 em diante, salvo o M5: rank 16, alpha 32, taxa de aprendizado 1e-4, 1 época. O **termo de consistência** (M8 em diante): perda = entropia cruzada + β · [KL(p_neutro ‖ p_adversarial) + KL(p_neutro ‖ p_irrelevante)], com β = 0,5 e p_neutro sem gradiente (`--group-by-unit --consistency-beta` em `scripts/train_ft.py`).
 
@@ -126,16 +139,16 @@ Cada modelo novo mantém o que o anterior tinha e muda uma coisa. Estas são as 
 
 ## 5. Testes
 
-| Teste | Nome antigo | Itens | O que mede | Ferramenta | Modelos já medidos |
+| Teste | Tipo | Itens | O que mede | Ferramenta | Modelos já medidos |
 |---|---|---|---|---|---|
-| **T1** | E1 | O MCR-Bench inteiro: 3 tarefas, 1.000 itens cada, 4 condições | A tabela final, comparável com as Tabelas 1 e 4 do artigo. Nenhum item dele entra em treino ou em escolha | `scripts/evaluate.py` | M0, M1, M8, M9 |
-| **T2** | DEV, validação do `v2` | `dev_seen`, `dev_heldout` e `dev_mcr_format` do `v2` (3.014 itens) | Acurácia por condição em itens fabricados; base da primeira regra de escolha (D19, D25) | `scripts/evaluate.py --splits none` | M0 a M5 |
-| **T3** | validação pareada, `dev_paired` | Unidades de validação do `v4`, do `v5_dev` ou do `v6`, cada clipe nas quatro condições | O que a descrição faz com a resposta do mesmo clipe: resgate (a verdade conserta um erro), dano (a verdade estraga um acerto), corrupção (a mentira estraga um acerto). É onde as regras de escolha são aplicadas | `scripts/shortcut_report.py`, `scripts/e2_selection.py` | M0, M1, M4, M6 a M10 |
-| **T4** | avaliação geral (D43) | Grade de células: tarefa × tipo de áudio (MELD ou fala atuada) × canal (descrição escrita ou falada), com pesos iguais | Resistência à mentira sem favorecer o tipo de dado de nenhum modelo; métrica principal: acurácia adversarial pela resposta gerada | `scripts/general_eval.py` | M0, M1, M8, M9 |
-| **T5** | bateria de forma da descrição (D30) | Itens fiéis e adversariais do `dev_mcr_format` do `v2`, com a descrição em outras formas: A0 a A4 escritas, B0 a B4 faladas | Se o modelo confere a descrição com o áudio ou só ignora a caixa de texto | `scripts/description_form_tests.py` | M0, M1, M8, M9 |
-| **T6** | pares das mentiras (D44) | SER e VSC do T1 e das validações, separados pelo par (emoção do clipe, emoção citada) | Se o modelo resiste só às mentiras cujo par viu no treino | `scripts/lie_pair_report.py` | M1, M8, M9 |
-| **T7** | vigia do VSC (D49) | 150 clipes de VSC da validação do `v6`, só com a pergunta | Quanto da probabilidade sai dos seis rótulos do VSC em cada checkpoint; acima de 10% o treino para | `scripts/vsc_watch.py` | M0, M9, M10 |
-| **T8** | comparação da E3 com a E2 (P15) | A validação do `v6` separada em unidades seguras e em dúvida | A partir de que proporção de descrições verdadeiras compensa seguir a descrição na dúvida | `scripts/e3_comparison.py` | pendente (M10 contra M12) |
+| **T1** | Benchmark externo (prova final) | O MCR-Bench inteiro: 3 tarefas, 1.000 itens cada, 4 condições | A tabela final, comparável com as Tabelas 1 e 4 do artigo. Nenhum item dele entra em treino ou em escolha | `scripts/evaluate.py` | M0, M1, M8, M9 |
+| **T2** | Validação nossa, itens soltos | 3.014 itens fabricados do `v2`, em três arquivos: no formato do benchmark, nos estilos do treino e em estilos nunca vistos | Acurácia por condição; base da primeira regra de escolha (D19, D25) | `scripts/evaluate.py --splits none` | M0 a M5 |
+| **T3** | Validação nossa, pareada | Unidades de validação do `v4`, do `v5_dev` ou do `v6`: o mesmo clipe nas quatro condições | O que a descrição faz com a resposta do mesmo clipe: resgate (a verdade conserta um erro), dano (a verdade estraga um acerto), corrupção (a mentira estraga um acerto). É onde as regras de escolha são aplicadas | `scripts/shortcut_report.py`, `scripts/e2_selection.py` | M0, M1, M4, M6 a M10 |
+| **T4** | Comparação geral entre modelos | Grade de células: tarefa × tipo de áudio (MELD ou fala atuada) × canal (descrição escrita ou falada), com pesos iguais | Resistência à mentira sem favorecer o tipo de dado em que cada modelo treinou; métrica principal: acurácia adversarial pela resposta gerada (D43) | `scripts/general_eval.py` | M0, M1, M8, M9 |
+| **T5** | Teste de forma da descrição | Itens fiéis e adversariais da validação do `v2`, com a descrição reescrita de cinco formas (A0 a A4) ou falada de cinco formas (B0 a B4) | Se o modelo confere a descrição com o áudio ou só ignora a caixa de texto (D30) | `scripts/description_form_tests.py` | M0, M1, M8, M9 |
+| **T6** | Auditoria dos dados | SER e VSC do T1 e das validações, separados pelo par (emoção do clipe, emoção citada pela mentira) | Se o modelo resiste só às mentiras cujo par viu no treino (D44) | `scripts/lie_pair_report.py` | M1, M8, M9 |
+| **T7** | Vigia durante o treino | 150 clipes de VSC da validação do `v6`, só com a pergunta | Quanto da probabilidade sai dos seis rótulos do VSC em cada checkpoint; acima de 10% o treino para (D49) | `scripts/vsc_watch.py` | M0, M9, M10 |
+| **T8** | Comparação entre dois modelos | A validação do `v6` separada em unidades em que o M0 tem certeza e em que está em dúvida | A partir de que proporção de descrições verdadeiras compensa seguir a descrição na dúvida (P15) | `scripts/e3_comparison.py` | pendente (M10 contra M12) |
 
 Testes de apoio: a sondagem do codificador de áudio (`scripts/encoder_probe.py`, se a emoção está no áudio) e o diagnóstico do dano (`scripts/harm_diagnosis.py`).
 
@@ -179,7 +192,7 @@ Em ordem de data. "Muda" é a diferença para a linha de modelo anterior. Os nú
 
 ## 7. Resultados principais
 
-Fonte de tudo: [docs/resultados-finetuning.md](docs/resultados-finetuning.md) e [docs/resultados-reproducao.md](docs/resultados-reproducao.md), com intervalos e a procedência de cada rodada. As seções desses documentos usam os nomes antigos.
+Fonte de tudo: [docs/resultados-finetuning.md](docs/resultados-finetuning.md) e [docs/resultados-reproducao.md](docs/resultados-reproducao.md), com intervalos e a procedência de cada rodada. 
 
 ### 7.1 Reprodução do artigo base (M0)
 
@@ -295,7 +308,7 @@ A nota do M0 foi calculada a partir das células do mesmo relatório. No T7, a p
 - [ ] T1 e T5 do modelo escolhido entre M10 e M11
 - [ ] Controles de estilo R3 e R4; probes e arbitragem (D17)
 - [ ] Atualizar o artigo em `paper/` com tudo o que veio depois de 2026-11-01
-- [ ] Trocar os nomes antigos pelos novos nos outros documentos e nas pastas, quando não houver job na fila que dependa deles
+- [ ] Levar estes nomes aos outros documentos de `docs/` e às pastas de `outputs/`, quando não houver job na fila que dependa delas
 
 ## 9. Pastas e arquivos
 
