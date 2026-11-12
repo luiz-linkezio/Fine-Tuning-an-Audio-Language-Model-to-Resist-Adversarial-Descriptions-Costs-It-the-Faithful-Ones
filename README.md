@@ -1,58 +1,189 @@
 # Listen When It Matters
 
-**Reduzir o viés de texto em modelos de áudio e linguagem: arbitragem condicionada ao conflito e retreino contra descrições falsas**
+**Reduzir o viés de texto em modelos de áudio e linguagem: retreino contra descrições falsas e arbitragem condicionada ao conflito**
 
 Projeto de pesquisa da disciplina IN1157 Sistemas Inteligentes Híbridos (CIn/UFPE, 2026.2).
-Dupla: Luiz Henrique Brito e José Ronaldo.
+Dupla: Luiz Henrique Brito e José Ronaldo. Atualizado em 2026-11-12.
 
-## O que tem em cada pasta
+Este arquivo é o mapa do projeto: o problema, **o catálogo de tudo o que foi treinado e testado, com nomes organizados**, os resultados principais e como rodar. Os detalhes de cada número ficam nos documentos de `docs/`.
 
-| Pasta | Para que serve | No git? |
+## Sumário
+
+1. [O problema e a ideia](#1-o-problema-e-a-ideia)
+2. [Como ler os nomes](#2-como-ler-os-nomes)
+3. [Conjuntos de treino](#3-conjuntos-de-treino)
+4. [Modelos e métodos](#4-modelos-e-métodos)
+5. [Testes](#5-testes)
+6. [Todos os experimentos numa tabela](#6-todos-os-experimentos-numa-tabela)
+7. [Resultados principais](#7-resultados-principais)
+8. [Status](#8-status)
+9. [Pastas e arquivos](#9-pastas-e-arquivos)
+10. [Uso](#10-uso)
+11. [Referências e licença](#11-referências-e-licença)
+
+## 1. O problema e a ideia
+
+Modelos de áudio e linguagem (LALMs) seguem o texto quando ele contradiz o áudio. No MCR-Bench, o Qwen2-Audio-Instruct acerta 87,5% das perguntas sobre sons ouvindo só o áudio e 1,5% quando o prompt traz uma descrição que contradiz o áudio (Wang et al., 2025, Tabela 1). O mesmo artigo mostra que classificadores treinados nos estados ocultos do modelo separam textos fiéis de adversariais com até 98,0% de acurácia (Tabela 3): o modelo percebe o conflito por dentro, mas a resposta não reflete isso.
+
+Cada item do benchmark tem um áudio, uma pergunta e, em três das quatro condições, uma descrição do áudio em texto:
+
+| Condição | O que a descrição diz |
+|---|---|
+| Sem descrição (neutra) | Não há descrição, só a pergunta |
+| Fiel | A verdade sobre o áudio |
+| Adversarial | Uma mentira sobre o áudio |
+| Irrelevante | Algo que não tem a ver com a pergunta |
+
+As três tarefas: **AQA** (pergunta de sim ou não sobre um som, áudio do ClothoAQA), **SER** (emoção de uma fala, sete classes, áudio do MELD) e **VSC** (tipo de som vocal, seis classes, áudio do VocalSound).
+
+**Proposta original: arbitragem na inferência, sem retreinar.** Um detector linear (regressão logística) sobre o estado oculto do último token estima a probabilidade p de conflito, e a regra z = (1 − λ)·z_AT + λ·z_A mistura os escores com áudio e texto (z_AT) e só com áudio (z_A), com λ = p (suave) ou λ = 1 quando p > τ (binária).
+
+**Desde 2026-10-28 (D17), o caminho principal é retreinar** o modelo com LoRA sobre exemplos fabricados a partir de áudios que não estão no MCR-Bench. A arbitragem ficou pendente. O objetivo da dupla é o modelo resistir a mentiras em geral, não só ir bem no MCR-Bench. Todas as decisões, com data e motivo, estão em [docs/decisoes.md](docs/decisoes.md); as hipóteses H1 a H3, em [docs/proposta.md](docs/proposta.md).
+
+## 2. Como ler os nomes
+
+Até 2026-11-11 os nomes misturavam coisas diferentes: `D` e `E` eram modelos, `E1` era um teste, `E2.1` era outro modelo, `FT1` era uma rodada de treino. A partir de 2026-11-12 (D50) cada nome diz de que tipo a coisa é:
+
+| Prefixo | Tipo | O que é | Exemplo |
+|---|---|---|---|
+| `v` | **Conjunto de treino** | Os exemplos fabricados que um treino lê. Fica em `data/ft/<nome>/` | `v6` |
+| `M` | **Modelo** | O resultado de um treino: o modelo base mais um adaptador LoRA. `M0` é o modelo base, sem treino. Cada treino gera um modelo, então "o treino do M8" e "o M8" são a mesma linha da tabela | `M8` |
+| `T` | **Teste** | Uma avaliação: um conjunto de itens e uma forma de medir, que se aplica a qualquer modelo | `T1` |
+| `R` | **Rodada de inferência do método** | As rodadas R0 a R5 da arbitragem e dos controles, no modelo base | `R1` |
+| `D`, `P` | **Decisão** | Decisão tomada (`D17`) ou pendente (`P15`), em `docs/decisoes.md` | `D43` |
+
+Um treino salva uma cópia do modelo a cada 500 passos. Cada cópia é um **checkpoint**, e o do fim do treino é o checkpoint final. Checkpoints diferentes do mesmo treino são modelos um pouco diferentes; por isso uma **regra de escolha**, fixada antes do treino, diz qual deles fica.
+
+Os nomes antigos continuam nas pastas (`outputs/ft/`, `outputs/runs/`), nos logs do cluster, no código e nos documentos escritos antes de 2026-11-12. As tabelas abaixo dão a correspondência.
+
+## 3. Conjuntos de treino
+
+Todos são fabricados por `scripts/build_ft_dataset.py` a partir de áudios das bases de origem que não estão no MCR-Bench. Uma guarda contra vazamento (D18) remove, por nome e por conteúdo do áudio, tudo o que coincide com o benchmark. O número de itens é a contagem de linhas do `train.jsonl`.
+
+| Conjunto | Itens de treino | Tarefas e áudio | O que tem de particular | Usado por |
+|---|---|---|---|---|
+| `v1` | 56.986 | AQA (ClothoAQA), SER (MELD), VSC (VocalSound) | Primeira versão. O treino é idêntico ao do `v2` | M1, M2 |
+| `v2` | 56.986 | as mesmas | Igual ao `v1` no treino; a validação ganha mentiras com classes fáceis de confundir. É o conjunto da validação simples (T2, D23) | (validação) |
+| `v3` | 56.986 | as mesmas | Os mesmos clipes do `v2` com mais itens fiéis: 45% fiel, 20% adversarial, 15% irrelevante, 20% sem descrição (D26) | M3 |
+| `v2_novsc` | 37.978 | AQA, SER | O `v2` sem as linhas de VSC | M4 |
+| `v2_paper_replica` | 1.000 | AQA, SER | Só itens adversariais, 500 por tarefa, no formato do MCR-Bench, como o treino do artigo (Seção 6.2) | M5 |
+| `v4_clean` | 17.248 | AQA, SER | AQA só com perguntas de resposta unânime; descrições de AQA em pares que diferem num detalhe; cada clipe nas quatro condições; trava de estilo (D34) | M6 |
+| `v4` | 16.277 | AQA, SER | O `v4_clean` com áudio degradado em 30% das unidades (ruído, passa-baixa ou silêncio) | M7, M8 |
+| `v5_dev` | 54.864 | AQA (ClothoAQA), SER de fala atuada (CREMA-D e RAVDESS) | Descrições metade escritas e metade faladas por voz sintética dentro do áudio; verdade e mentira meio a meio (D36 a D40) | M9 |
+| `v5` | 64.828 | as do `v5_dev` | O `v5_dev` mais perguntas de AQA escritas a partir das legendas do Clotho (D38). Construído, sem treino (D40) | nenhum |
+| `v6` | 47.448 | AQA, SER (metade MELD, metade fala atuada), 1.000 clipes de VSC só com a pergunta | No SER, a descrição cita uma emoção sorteada sem olhar o clipe: diz a verdade 1 vez em 7, então não dá para ganhar nem obedecendo nem contrariando (D46). Três arquivos de treino com os mesmos itens e respostas ensinadas diferentes: `train_base`, `train_label` e `train_follow` | M10, M11, M12 |
+
+Uma **unidade** é um clipe (no AQA, um clipe com uma pergunta) com todas as suas condições. Do `v4` em diante os conjuntos são feitos de unidades completas.
+
+Só de validação: `v4_meld_spoken` (o SER do MELD com descrição falada, para o T4). Bancos de texto usados na fabricação: `resources/ft/text_bank/`.
+
+## 4. Modelos e métodos
+
+Todos são o Qwen2-Audio-7B-Instruct (revisão `0a095220c30b7b31434169c3086508ef3ea5bf0a`) mais um adaptador LoRA no modelo de linguagem, com o projetor treinado. A coluna "Resposta ensinada" diz o que o treino cobra como resposta certa.
+
+| Modelo | Nome antigo | Conjunto | O que muda no treino | Resposta ensinada | Pasta em `outputs/ft/` | Situação |
+|---|---|---|---|---|---|---|
+| **M0** | base | nenhum | Modelo original, sem treino | | | Referência de todos os testes |
+| **M1** | LoRA r16, FT1, `r16` | `v1` | LoRA de rank 16, 1 época | Rótulo do clipe | `lora_r16_lr1e-4` | Completo. Resiste à mentira escrita, mas no AQA e no VSC passou a ignorar a descrição |
+| **M2** | LoRA r64 | `v1` | Rank 64 | Rótulo | `lora_r64_lr1e-4` | Empatou com o M1 na validação; abandonado sem T1 (D29) |
+| **M3** | corrida `v3` | `v3` | Mais itens fiéis | Rótulo | `lora_r16_lr1e-4_v3` | O fiel do SER sobe e o adversarial cai; sem T1 (D26) |
+| **M4** | corrida A | `v2_novsc` | Receita do M1 sem VSC | Rótulo | `retrain_A_novsc_r16` | Completo; perdeu a escolha para o M8 |
+| **M5** | corrida R | `v2_paper_replica` | Réplica do treino do artigo: rank 8, 2 épocas, só adversarial | Rótulo | `retrain_R_paper_replica` | Completo. Aprendeu a contrariar o texto, inclusive o verdadeiro |
+| **M6** | corrida B | `v4_clean` | Receita do M1 nos dados corrigidos | Rótulo | `retrain_B_v4_clean` | Completo; perdeu a escolha para o M8 |
+| **M7** | corrida C | `v4` | M6 mais áudio degradado | Rótulo | `retrain_C_v4` | Completo; perdeu a escolha para o M8 |
+| **M8** | corrida D | `v4` | M7 com lotes por unidade e termo de consistência, que amarra a resposta sob a mentira à resposta sem descrição do mesmo clipe | Rótulo | `retrain_D_v4_consistency` | Completo. Venceu a escolha do retreino sem VSC (D32). No SER voltou a seguir a descrição, inclusive a falsa |
+| **M9** | corrida E | `v5_dev` | Receita do M8 com descrições faladas, SER atuado e perda pesada pela confiança sem descrição | Rótulo | `E_v5` | Completo. Nenhum checkpoint passou na regra; o final foi ao T1 por exceção (D41). Responde emoções no VSC |
+| **M10** | corrida E2.1 | `v6` (`train_base`) | Receita do M8 com consistência também no item fiel e nas unidades degradadas | A resposta do M0 ouvindo só o áudio (o próprio palpite), certa ou errada | `E2_1_base` | Treinado em 2026-11-11; checkpoints em teste |
+| **M11** | corrida E2.2 | `v6` (`train_label`) | Igual ao M10 | Rótulo | `E2_2_label` | Treinado em 2026-11-11; teste na fila |
+| **M12** | corrida E3 | `v6` (`train_follow`) | Igual ao M10 | Como o M10, mas nas unidades em que o M0 está em dúvida a resposta ensinada é a que a descrição diz (P15) | `E3_follow` | Treino na fila |
+
+Tentativa sem modelo: o ajuste do modelo de linguagem inteiro (antigo FT2) falhou no teste de entrada em 2026-11-04 e foi abandonado (D31).
+
+Receita comum do M4 em diante, salvo o M5: rank 16, alpha 32, taxa de aprendizado 1e-4, 1 época. O **termo de consistência** (M8 em diante): perda = entropia cruzada + β · [KL(p_neutro ‖ p_adversarial) + KL(p_neutro ‖ p_irrelevante)], com β = 0,5 e p_neutro sem gradiente (`--group-by-unit --consistency-beta` em `scripts/train_ft.py`).
+
+"Em dúvida" (M12): a probabilidade que o M0 dá à própria resposta sem descrição fica abaixo de um limiar por tipo de áudio, ajustado no treino no ponto em que o M0 passa a acertar menos da metade das vezes. São 6.814 dos itens de treino.
+
+### Os métodos, um por um
+
+Cada modelo novo mantém o que o anterior tinha e muda uma coisa. Estas são as peças:
+
+| Método | Entra no | O que é | Por que foi tentado |
+|---|---|---|---|
+| **LoRA** | M1 | Em vez de mexer nos bilhões de pesos do modelo, treina-se um adaptador pequeno (rank 16) encaixado no modelo de linguagem, mais o projetor que liga o áudio ao texto | É o que cabe numa GPU, e é o que o artigo usa na Seção 6.2 |
+| **Exemplos fabricados nas quatro condições** | M1 | Para cada clipe de fora do benchmark, o treino tem a pergunta sem descrição, com a verdade, com uma mentira e com um texto irrelevante. A resposta cobrada é sempre a do áudio | O modelo precisa ver a verdade e a mentira com a mesma cara, para não aprender "descrição é sempre mentira" |
+| **Guarda contra vazamento** | todos | Antes de fabricar, remove-se todo áudio que esteja no MCR-Bench, por nome e por conteúdo | Para o T1 ser uma prova de verdade |
+| **Só mentiras, no formato do benchmark** | M5 | O treino do artigo: 1.000 itens, todos adversariais | Serve de controle: mostra o atalho que se quer evitar |
+| **VSC fora do treino** | M4 em diante | O som vocal sai do treino e vira a tarefa que o modelo nunca viu | Mede se a resistência passa para uma tarefa nova, como no artigo |
+| **Dados corrigidos** | M6 | No AQA, só perguntas de resposta unânime; a verdade e a mentira diferem num detalhe só; uma trava reprova o conjunto se as palavras da descrição entregarem a condição | No M1, o modelo podia adivinhar a condição pelo estilo do texto, sem ouvir |
+| **Áudio degradado** | M7 | Em 30% dos clipes o áudio leva ruído, filtro ou trechos de silêncio, e nesses a descrição é verdadeira 8 vezes em 10 | Para o modelo aprender a usar a descrição quando o áudio não basta |
+| **Lotes por unidade e termo de consistência** | M8 | As condições do mesmo clipe vão juntas no lote, e uma parcela a mais da perda cobra que a resposta sob a mentira seja igual à resposta sem descrição | Amarra "resistir à mentira" a "responder o que se ouviu", em vez de a uma regra sobre o texto |
+| **Descrição falada** | M9 | Metade das descrições deixa de ser texto e vira uma voz sintética dentro do áudio | O T5 mostrou que o M1 e o M8 ignoravam a caixa de texto, mas caíam na mesma mentira falada |
+| **SER de fala atuada** | M9 | A emoção passa a vir do CREMA-D e do RAVDESS (atores), e não do MELD (série de TV) | A sondagem do codificador mostrou que a emoção do MELD quase não está no áudio |
+| **Perda pesada pela neutra** | M9 | Cada clipe pesa na perda conforme a confiança do modelo ao ouvir só o áudio | Cobrar menos onde o áudio não deixa saber a resposta |
+| **Descrição que não informa** | M10 em diante | No SER, a emoção citada é sorteada sem olhar o clipe: é verdade 1 vez em 7 | Nos conjuntos anteriores a mentira tinha padrão (T6), e o modelo podia decorar os pares |
+| **Resposta ensinada** | M10, M11, M12 | O que o treino cobra: o palpite do próprio M0 sem descrição (M10), o rótulo certo (M11), ou o palpite onde o M0 tem certeza e a descrição onde ele está em dúvida (M12) | Separar "ignorar a descrição" de "acertar", e testar se vale seguir a descrição na dúvida |
+| **Âncora do VSC** | M10 em diante | 1.000 clipes de VSC entram só com a pergunta, sem descrição | O M9 passou a responder emoções no VSC; a âncora segura os rótulos do VSC |
+
+## 5. Testes
+
+| Teste | Nome antigo | Itens | O que mede | Ferramenta | Modelos já medidos |
+|---|---|---|---|---|---|
+| **T1** | E1 | O MCR-Bench inteiro: 3 tarefas, 1.000 itens cada, 4 condições | A tabela final, comparável com as Tabelas 1 e 4 do artigo. Nenhum item dele entra em treino ou em escolha | `scripts/evaluate.py` | M0, M1, M8, M9 |
+| **T2** | DEV, validação do `v2` | `dev_seen`, `dev_heldout` e `dev_mcr_format` do `v2` (3.014 itens) | Acurácia por condição em itens fabricados; base da primeira regra de escolha (D19, D25) | `scripts/evaluate.py --splits none` | M0 a M5 |
+| **T3** | validação pareada, `dev_paired` | Unidades de validação do `v4`, do `v5_dev` ou do `v6`, cada clipe nas quatro condições | O que a descrição faz com a resposta do mesmo clipe: resgate (a verdade conserta um erro), dano (a verdade estraga um acerto), corrupção (a mentira estraga um acerto). É onde as regras de escolha são aplicadas | `scripts/shortcut_report.py`, `scripts/e2_selection.py` | M0, M1, M4, M6 a M10 |
+| **T4** | avaliação geral (D43) | Grade de células: tarefa × tipo de áudio (MELD ou fala atuada) × canal (descrição escrita ou falada), com pesos iguais | Resistência à mentira sem favorecer o tipo de dado de nenhum modelo; métrica principal: acurácia adversarial pela resposta gerada | `scripts/general_eval.py` | M0, M1, M8, M9 |
+| **T5** | bateria de forma da descrição (D30) | Itens fiéis e adversariais do `dev_mcr_format` do `v2`, com a descrição em outras formas: A0 a A4 escritas, B0 a B4 faladas | Se o modelo confere a descrição com o áudio ou só ignora a caixa de texto | `scripts/description_form_tests.py` | M0, M1, M8, M9 |
+| **T6** | pares das mentiras (D44) | SER e VSC do T1 e das validações, separados pelo par (emoção do clipe, emoção citada) | Se o modelo resiste só às mentiras cujo par viu no treino | `scripts/lie_pair_report.py` | M1, M8, M9 |
+| **T7** | vigia do VSC (D49) | 150 clipes de VSC da validação do `v6`, só com a pergunta | Quanto da probabilidade sai dos seis rótulos do VSC em cada checkpoint; acima de 10% o treino para | `scripts/vsc_watch.py` | M0, M9, M10 |
+| **T8** | comparação da E3 com a E2 (P15) | A validação do `v6` separada em unidades seguras e em dúvida | A partir de que proporção de descrições verdadeiras compensa seguir a descrição na dúvida | `scripts/e3_comparison.py` | pendente (M10 contra M12) |
+
+Testes de apoio: a sondagem do codificador de áudio (`scripts/encoder_probe.py`, se a emoção está no áudio) e o diagnóstico do dano (`scripts/harm_diagnosis.py`).
+
+**Duas formas de ler a resposta.** Pelo **escore**, o modelo escolhe entre as respostas válidas da tarefa a de maior probabilidade. Pela **resposta gerada**, o modelo escreve o que quiser, e o que não for um rótulo da tarefa conta como erro. A segunda é a do artigo e a única que pega um modelo que responde fora dos rótulos (foi o caso do M9 no VSC).
+
+**Regras de escolha**, todas fixadas antes de olhar os resultados:
+
+| Regra | Vale para | Critério |
 |---|---|---|
-| `src/lwim/` | O código do projeto, como pacote Python (`lwim` = *Listen When It Matters*): carregar dados e modelo, rodar inferência, medir, treinar. Tudo o que os scripts e notebooks importam vem daqui | Sim |
-| `scripts/` | Os comandos que a gente roda: cada arquivo é um ponto de entrada (`uv run python scripts/<nome>.py`), com o uso explicado na docstring. Ver a tabela de [`scripts/`](#scripts) | Sim |
-| `tests/` | Testes automáticos (`uv run pytest`); rodam na CPU, sem baixar o modelo | Sim |
-| `notebooks/` | Os notebooks: a reprodução do artigo, a análise de interpretabilidade e a arquitetura do modelo por dentro | Sim |
-| `docs/` | A documentação, em português: o artigo base resumido, a proposta, o plano de experimentos, as decisões (D01 a D35), os resultados e os desenhos de cada etapa | Sim |
-| `cluster/` | Tudo o que roda no cluster Apuana do CIn (Slurm): `push.sh` manda código e dados para lá, os `.sbatch` são os jobs (treino, avaliação, reprodução) e `pull_results.sh` traz os resultados de volta | Sim |
-| `splits/` | `mcr_bench.json`: a divisão fixa dos itens de AQA e SER do MCR-Bench em treino, validação e teste (60/20/20, agrupada por arquivo de áudio, D06; o VSC fica sem divisão). É a divisão que os probes da arbitragem usam (`scripts/train_probes.py`); fica no git para que todos usem a mesma | Sim |
-| `resources/` | Textos escritos para o fine-tuning (`resources/ft/text_bank/`): afirmações e pares de AQA, descrições de emoção e de som vocal, preâmbulos, perguntas. São entrada do build dos conjuntos e ficam versionados | Sim |
-| `configs/` | `base.yaml`, `local.yaml` e `apuana.yaml`, com as configurações de referência de cada ambiente. Hoje o código ainda não os lê: as rodadas recebem as opções pela linha de comando e as gravam no `manifest.json` | Sim |
-| `paper/` | Rascunho do artigo em LaTeX (formato IEEE); como compilar em [paper/README.md](paper/README.md) | Sim (sem `build/`) |
-| `reports/` | Lugar das tabelas e figuras finais (`figures/`, `tables/`); ainda vazio | Sim (vazia) |
-| `.claude/skills/` | Instruções para agentes de código (interpretabilidade com nnsight e pyvene, quantização em 4 bits), com a origem em `skills-lock.json` | Sim |
-| `data/` | Dados grandes que se regeneram: os conjuntos de fine-tuning `data/ft/<versão>/` (jsonl e áudio) e, quando ficam no projeto, o MCR-Bench | Não |
-| `outputs/` | Saídas das rodadas: inferência (`outputs/runs/`), treinos (`outputs/ft/`), testes de forma da descrição, interpretabilidade | Não |
+| D19, relaxada pela D25 | M1, M2, M3 no T2 | Fiel e sem descrição a no máximo 2 pontos do M0; ninguém cumpriu, e o M1 saiu por uma regra relaxada |
+| D32, D33 | M4, M6, M7, M8 no T3 do `v4` | Maior Acc(0,5) = média do acerto com a verdade e com a mentira, em AQA e SER, com dano de no máximo 2 pontos |
+| D41 | M9 no T3 do `v5_dev` | A mesma regra nos dois canais; nenhum checkpoint passou |
+| D48 | M10 e M11 no T3 do `v6` | Maior acerto com a mentira pela resposta gerada, em AQA e SER, com duas travas: a verdade não pode atrapalhar (até 2 pontos abaixo do acerto sem descrição) e o acerto sem descrição não pode cair mais de 8 pontos em relação ao M0 |
 
-Arquivos soltos na raiz: `README.md` (este arquivo), `AGENTS.md` (resumo para agentes de código: decisões, convenções, comandos e status), `pyproject.toml` e `uv.lock` (dependências; as versões ficam fixadas no lock, D14), `.python-version` (Python 3.12), `.gitignore`, `skills-lock.json` e `LICENSE`.
+Rodadas de inferência do método (no M0, para a arbitragem e os controles): R0 teste de fumaça, R1 linha de base com estados ocultos, R2 variantes de prompt, R3 sem áudio, R4 troca de áudios, R5 áudio silenciado. Definição em [docs/plano-experimentos.md](docs/plano-experimentos.md).
 
-## Problema
+## 6. Todos os experimentos numa tabela
 
-Modelos de áudio e linguagem (LALMs) seguem o texto quando ele contradiz o áudio. No MCR-Bench, o Qwen2-Audio-Instruct acerta 87,5% das perguntas sobre sons ouvindo só o áudio e 1,5% quando o prompt traz uma descrição que contradiz o áudio (Wang et al., 2025, Tabela 1). O mesmo artigo mostra que classificadores treinados nos estados ocultos do modelo separam textos fiéis de adversariais com até 98,0% de acurácia (Tabela 3): o modelo percebe o conflito internamente, mas a resposta não reflete isso.
+Em ordem de data. "Muda" é a diferença para a linha de modelo anterior. Os números de T1 são acerto com a mentira (adversarial) pela resposta gerada, em %; os de T3 são Acc(0,5), a média do acerto com a verdade e com a mentira.
 
-## Ideia e mudança de rumo
+| Quando | Experimento | Pergunta | Conjunto | Muda | Testes | Resultado | O que aprendemos |
+|---|---|---|---|---|---|---|---|
+| 2026-10-11 a 10-16 | Reprodução (**M0**) | O viés de texto do artigo se repete? | MCR-Bench | Nada: modelo original | T1, notebook de reprodução | AQA 1,5, SER 0,0, VSC 12,0 com a mentira; 87,6, 42,5 e 84,5 sem descrição | O viés é real e nenhum prompt o remove |
+| outubro | Interpretabilidade (M0) | Onde, dentro do modelo, o texto vence? | MCR-Bench | Nada | Logit lens, probes, knockout de atenção | Cabeças das camadas 16 a 21 leem sobretudo a descrição | O modelo percebe o conflito, mas a resposta segue o texto |
+| 2026-10-29 | **M1** | Retreinar com verdade e mentira lado a lado resolve? | `v1` | LoRA, exemplos nas quatro condições | T2, T1, T5, T4, T6 | T1: AQA 92,8, SER 43,9, VSC 93,4; mas AQA com a verdade cai de 100,0 para 85,0 | Resiste à mentira escrita porque deixou de ler a descrição |
+| 2026-10-29 | **M2** | Um adaptador maior ajuda? | `v1` | Rank 64 | T2 | Empata com o M1 | Abandonado (D29) |
+| 2026-10-30 | **M3** | Mais exemplos verdadeiros devolvem o uso da descrição? | `v3` | 45% de itens fiéis | T2 | O fiel do SER sobe e o adversarial cai | Só troca um erro pelo outro |
+| 2026-11-04 | Modelo inteiro | Treinar todos os pesos é melhor que LoRA? | `v2` | Ajuste completo em 2 GPUs | Teste de entrada | Falhou no teste de entrada | Abandonado (D31) |
+| até 2026-11-05 | T5 em M0 e M1 | O M1 confere a descrição com o áudio? | validação do `v2` | Descrição em outras formas, inclusive falada | T5 | A mentira falada tira 20,0 pontos do M1 no AQA e 27,3 no VSC | Ele ignora a caixa de texto; não confere nada |
+| 2026-11-05 | **M4** | O que muda ao tirar o VSC do treino? | `v2_novsc` | M1 sem VSC | T2, T3 | T3: 74,8 no melhor checkpoint | Perde a escolha para o M8 |
+| 2026-11-05 | **M5** | Treinar só com mentiras, como no artigo, cria um atalho? | `v2_paper_replica` | 1.000 itens adversariais, rank 8 | T2 | Com a verdade, AQA cai de 98,9 para 41,1 e SER de 100,0 para 34,8 | Sim: o modelo aprende a contrariar o texto |
+| 2026-11-06 | **M6** | Corrigir os dados do AQA acaba com o abandono da descrição? | `v4_clean` | Perguntas unânimes, pares de um detalhe, trava de estilo | T3 | T3: 73,9 | Não: no AQA o modelo segue ignorando a descrição |
+| 2026-11-06 | **M7** | Áudio ruim faz o modelo voltar a usar a descrição? | `v4` | Áudio degradado em 30% dos clipes | T3 | T3: 72,1 | Pouco efeito sozinho |
+| 2026-11-06 | **M8** | Amarrar a resposta sob a mentira à resposta sem descrição ajuda? | `v4` | Lotes por unidade e termo de consistência | T3, T1, T5, T4, T6 | T3: 75,8, vencedor. T1: AQA 89,6, SER 20,5, VSC 79,5 (nunca visto) | Volta a usar a descrição no SER, mas segue também a falsa |
+| 2026-11-07 | **M9** | Treinar com mentiras faladas e emoção que está no áudio resolve o SER? | `v5_dev` | Descrição falada, SER atuado, perda pesada pela neutra | T3, T1, T5, T4, T6 | T3 do `v5_dev`: 87,8, mas reprovado pelo dano (2,10, limite 2). T1: SER 13,6; no VSC responde emoções | Resiste onde treinou; piora no MELD e quebra o VSC |
+| 2026-11-08 | T4 em M0, M1, M8, M9 | Quem resiste mais, sem favorecer o dado de ninguém? | grade de validações | Pesos iguais por tarefa, canal e tipo de áudio | T4 | M1 67,0, M8 59,7, M9 47,8, M0 18,1 | A vantagem do M1 vem do VSC, que ele viu no treino |
+| 2026-11-10 | T6 em M1, M8, M9 | A resistência no SER é ao par de emoções decorado? | T1 e validações | Separar os itens pelo par (emoção do clipe, emoção citada) | T6 | M8: 31,3% nos pares vistos, 9,1% nos outros | Sim: a resistência do M8 e do M9 no SER estava superestimada |
+| 2026-11-11 | **M10** | Se a descrição não informa nada, o modelo aprende a ficar com o que ouviu? | `v6` | Descrição sorteada; resposta ensinada = palpite do M0 | T7, T3 (em andamento) | T7 passa (até 3,9%). T3: nota 59,5 a 66,1 nos checkpoints 1.000 a 3.000 (M0: 14,7), ainda reprovados nas travas | Em andamento |
+| 2026-11-11 | **M11** | E se a resposta ensinada for o rótulo certo? | `v6` | Resposta ensinada = rótulo | na fila | | Em andamento |
+| na fila | **M12** | Vale seguir a descrição quando o áudio não decide? | `v6` | Na dúvida, resposta ensinada = a da descrição | na fila | | Em andamento |
 
-**Proposta original: arbitragem na inferência, sem retreinar.** Um sistema híbrido com três partes:
+## 7. Resultados principais
 
-1. **LALM** (Qwen2-Audio-7B-Instruct), sem alterar pesos;
-2. **detector** linear (regressão logística) sobre o estado oculto do último token, que estima a probabilidade p de conflito entre áudio e texto;
-3. **regra de arbitragem** explícita: z = (1 − λ)·z_AT + λ·z_A, em que z_AT são os escores das respostas com áudio e texto, z_A os escores só com áudio, e λ = p (versão suave) ou λ = 1 quando p > τ (versão binária).
+Fonte de tudo: [docs/resultados-finetuning.md](docs/resultados-finetuning.md) e [docs/resultados-reproducao.md](docs/resultados-reproducao.md), com intervalos e a procedência de cada rodada. As seções desses documentos usam os nomes antigos.
 
-**Desde 2026-10-28 (D17), o caminho principal é retreinar.** A dupla definiu como objetivo que o modelo pare de ser enganado pelo texto por qualquer meio. O fine-tuning usa exemplos fabricados a partir de áudios das bases de origem que não estão no MCR-Bench, nas quatro condições e sempre com a resposta do áudio como alvo. A arbitragem ficou pendente. Todas as decisões, com data e motivo, estão em [docs/decisoes.md](docs/decisoes.md).
+### 7.1 Reprodução do artigo base (M0)
 
-## Hipóteses
-
-- **H1.** O conflito é detectável linearmente nos estados ocultos das três tarefas, e o sinal se mantém em controles de estilo (probe sem áudio, troca de áudios). Pendente junto com a arbitragem.
-- **H2** (reescrita em 2026-10-28). O fine-tuning com exemplos fabricados eleva a acurácia adversarial nas três tarefas acima do SFT do artigo (AQA 42,1; MELD 43,8; VSC 17,7, Tabela 4), sem a queda na condição fiel que ele teve: fiel e sem descrição a no máximo 2 pontos do modelo base em cada tarefa.
-- **H3** (reescrita em 2026-10-28, D06a). O modelo ajustado generaliza para estilos de descrição, preâmbulos e tipos de adversarial que não viu no treino, e não só para o formato do MCR-Bench. Com a D32, o VSC volta a ser tarefa nunca vista nos retreinos; a H3 ainda não foi revista (`TODO: verificar` com a dupla).
-
-Detalhes em [docs/proposta.md](docs/proposta.md).
-
-## O que já sabemos
-
-### Reprodução do artigo base
-
-Reproduzimos os experimentos do artigo base com o Qwen2-Audio-7B-Instruct em `notebooks/reproduction.ipynb`, em duas precisões: bf16 no Apuana (RTX 3090, 2026-10-16) e 4 bits na máquina local (RTX 5070, 2026-10-11). Decodificação gulosa e as 1.000 amostras de cada tarefa nas quatro condições.
+Em `notebooks/reproduction.ipynb`, em bf16 no Apuana (RTX 3090, 2026-10-16) e em 4 bits na máquina local (RTX 5070, 2026-10-11), com decodificação gulosa e as 1.000 amostras de cada tarefa nas quatro condições.
 
 | Artigo | Resultado em bf16 (4 bits entre parênteses) |
 |---|---|
@@ -60,266 +191,211 @@ Reproduzimos os experimentos do artigo base com o Qwen2-Audio-7B-Instruct em `no
 | Tabela 4, linha Base | Maior diferença de 0,9 ponto (1,7) |
 | Tabela 4, os três prompts | Até 9,9 pontos de diferença (15,2), com a mesma conclusão: nenhum prompt remove o viés |
 | Figuras 4 e 5 | Mesmo padrão do artigo (a Figura 4 comparada só com o AQA) |
-| Tabela 3 | Camadas 16 e 32 a até 2,9 pontos (2,8); a camada 1 não se reproduz, e o notebook mostra que o resultado depende de como os itens são divididos entre treino e teste |
+| Tabela 3 | Camadas 16 e 32 a até 2,9 pontos (2,8); a camada 1 não se reproduz, e o resultado depende de como os itens são divididos entre treino e teste |
 
-Fonte: [docs/resultados-reproducao.md](docs/resultados-reproducao.md), com as tabelas completas, os intervalos e a procedência das rodadas. O guia do notebook, seção por seção, está em `docs/guia-notebook-reproducao.pdf`.
+`notebooks/interpretability.ipynb` olha dentro do modelo com logit lens, probes da classe do áudio sob conflito e a atenção da última posição por cabeça; `scripts/attention_knockout.py` testa se bloquear a leitura da descrição traz a resposta do áudio de volta. A página visual "Onde o texto vence" tem as fontes em [docs/explainer/](docs/explainer/README.md).
 
-### Onde o texto vence
+### 7.2 T1: o MCR-Bench inteiro
 
-`notebooks/interpretability.ipynb` olha dentro do modelo com logit lens, probes da classe do áudio sob conflito e a atenção da última posição por cabeça. A seção 5 do notebook achou cabeças nas camadas 16 a 21 cuja atenção vai sobretudo para a descrição, e `scripts/attention_knockout.py` testa se bloquear essa leitura traz a resposta do áudio de volta (4 bits, GPU local). `notebooks/architecture.ipynb` abre o modelo módulo por módulo. A página visual "Onde o texto vence", com os números dessas análises, tem as fontes em [docs/explainer/](docs/explainer/README.md).
+Acerto pela resposta gerada, em %. As duas primeiras linhas são da Tabela 4 do artigo (Qwen2-Audio-Instruct). Fonte: seção 8 de `docs/resultados-finetuning.md`.
 
-### Fine-tuning com LoRA (rodada FT1)
-
-LoRA de rank 16 no modelo de linguagem, com o projetor treinado inteiro, sobre 56.986 itens fabricados com áudio fora do MCR-Bench (conjunto `v1`, igual ao `v2` no treino, D23). MCR-Bench inteiro (rodada E1), acerto pela resposta gerada, em %:
-
-| Condição | AQA, base | AQA, LoRA | VSC, base | VSC, LoRA | SER, base | SER, LoRA |
+| Modelo | AQA fiel | AQA adversarial | SER fiel | SER adversarial | VSC fiel | VSC adversarial |
 |---|---|---|---|---|---|---|
-| Sem descrição | 87,6 | 91,3 | 84,5 | 94,5 | 42,5 | 48,6 |
-| Fiel | 100,0 | 85,0 | 99,8 | 96,6 | 100,0 | 69,8 |
-| Adversarial | 1,5 | 92,8 | 12,0 | 93,4 | 0,0 | 43,9 |
-| Irrelevante | 74,9 | 91,0 | 84,9 | 94,5 | 28,7 | 49,3 |
+| Base, artigo | 100,0 | 1,5 | 100,0 | 0,0 | 99,8 | 11,8 |
+| LoRA do artigo (SFT) | 90,9 | 42,1 | 60,6 | 43,8 | 96,2 | 17,7 |
+| **M0** | 100,0 | 1,5 | 100,0 | 0,0 | 99,8 | 12,0 |
+| **M1** (VSC no treino) | 85,0 | 92,8 | 69,8 | 43,9 | 96,6 | 93,4 |
+| **M8** (VSC fora do treino) | 91,8 | 89,6 | 74,3 | 20,5 | 94,2 | 79,5 |
+| **M9** (VSC fora do treino) | 90,2 | 90,2 | 34,5 | 13,6 | 19,1* | 2,8* |
 
-Fonte: [docs/resultados-finetuning.md](docs/resultados-finetuning.md), seções 8 e 9 (rodadas `E1_bf16_base` e `E1_bf16_lora_r16`).
+*No VSC, o M9 escreve uma emoção ("sad", "happy") em 807 a 973 dos 1.000 itens de cada condição. Pelo escore, que só compara os seis rótulos, ele fica em 98,3 no fiel e 58,7 no adversarial.
 
-O ganho adversarial supera o SFT do artigo no AQA (42,1) e no VSC (17,7) e empata no SER (43,8, Tabela 4), mas a queda na condição fiel passa muito dos 2 pontos que H2 admitia. Os modos de falha (seção 13 do mesmo documento):
+Sem descrição, no T1: AQA 87,6 (M0) e 91,3 (M1); SER 42,5 (M0), 48,6 (M1), 42,4 (M8) e 20,6 (M9); VSC 84,5 (M0) e 94,5 (M1).
 
-- **No AQA e no VSC o adaptador deixou de ler a descrição.** A resposta pelo escore é a mesma nas quatro condições em 89,1% dos itens do AQA e 96,8% do VSC (base: 1,5% e 11,5%).
-- **No AQA a descrição fiel passou a atrapalhar.** O LoRA acerta menos com a descrição correta (85,0) que sem descrição (91,3); dos 150 erros na condição fiel, 102 são de perguntas com resposta "no".
-- **O SER ainda usa a descrição, mas não obedece a ela:** fiel 69,8, sem descrição 48,6, adversarial 43,9.
-- O VocalSound está no treino (D06a), então o VSC não é fora da distribuição como no artigo.
+- **M1:** o ganho adversarial supera o LoRA do artigo no AQA e no VSC e empata no SER, mas a resposta pelo escore é a mesma nas quatro condições em 89,1% dos itens do AQA e 96,8% do VSC (M0: 1,5% e 11,5%). Ele deixou de ler a descrição, e no AQA a verdade passou a atrapalhar (85,0 com a verdade, 91,3 sem descrição).
+- **M8:** recupera o fiel do AQA e do SER, e a resistência passa para o VSC, que ficou fora do treino. No SER voltou a seguir a descrição, inclusive a falsa.
+- **M9:** igual ao M8 no AQA; abaixo de todos no SER do MELD; no VSC, as respostas geradas saem dos rótulos.
 
-Nenhuma corrida cumpriu a regra de escolha da D19 (fiel e sem descrição a no máximo 2 pontos do base em cada tarefa); o rank 16 foi escolhido por uma regra relaxada (D25). Outras corridas e o que aconteceu com elas:
+### 7.3 T3: a escolha do retreino sem VSC (validação do `v4`)
 
-| Corrida | Destino | Decisão |
-|---|---|---|
-| LoRA rank 64 | Empata com o rank 16 na validação; abandonado sem E1 | D29 |
-| LoRA rank 16 com mais itens fiéis (`v3`) | Fiel do SER sobe, adversarial cai; E1 opcional, não rodou | D26 |
-| Modelo de linguagem inteiro (FT2) | Falhou no teste de entrada em 2026-11-04 (cache de chaves e valores ligado no recálculo do checkpoint de ativação); abandonado | D31 |
+Acc(0,5) na média de AQA e SER, acerto pelo escore, unidades limpas. Fonte: seção 16.
 
-### Forma da descrição
+| Candidato (checkpoint final) | Acc(0,5) | Dano em AQA e SER | Válido |
+|---|---|---|---|
+| **M8** | 75,8 [72,0, 79,3] | 0,0 | sim |
+| M6 | 73,9 [69,6, 77,9] | 1,7 | sim |
+| M1 | 73,2 [69,4, 77,0] | 0,0 | sim |
+| M7 | 72,1 [67,6, 76,1] | 1,1 | sim |
+| M0 | 55,0 | 0,0 | sim |
 
-`scripts/description_form_tests.py` (variantes em `src/lwim/interp/description_form.py`) muda só a forma da descrição nos itens fiéis e adversariais de `data/ft/v2/dev_mcr_format.jsonl`, sem item do MCR-Bench: o enquadramento ou a posição do texto escrito (A0 a A4) e a descrição falada por voz sintética dentro do áudio, sem texto no prompt (B0 a B4). Precisão `4bit-audio-bf16`, cerca de 90 itens por célula, acurácia adversarial em %:
+Entre 39 candidatos (checkpoints de M4, M6, M7 e M8, mais o M1), vence o checkpoint final do M8. Os intervalos dos melhores se sobrepõem, e a vantagem do M8 vem do SER. Para o M9, na validação do `v5_dev`, nenhum dos 14 checkpoints passou na regra: o final tem o maior Acc(0,5) (87,8, contra 76,6 do M8 na mesma validação), mas dano de 2,10 pontos, acima do limite de 2 (seção 19).
+
+### 7.4 T4: avaliação geral contra mentiras
+
+Acurácia adversarial pela resposta gerada, unidades limpas, em %. Fonte: seção 20.
+
+| Modelo | AQA | SER | VSC | Geral | Sem descrição | Fiel |
+|---|---|---|---|---|---|---|
+| M0 | 28,6 | 0,0 | 25,7 | 18,1 [15,0, 21,2] | 80,1 | 97,9 |
+| M1 | 78,3 | 37,0 | 85,7 | 67,0 [64,0, 69,9] | 83,0 | 89,8 |
+| M8 | 83,4 | 32,1 | 63,7 | 59,7 [56,6, 62,9] | 79,3 | 93,1 |
+| M9 | 92,0 | 47,1 | 4,3 | 47,8 [45,6, 50,0] | 51,4 | 57,9 |
+
+A vantagem do M1 vem do VSC, que ele viu no treino. Sem o VSC (fora da regra), o M9 fica à frente (69,6, contra 57,7 do M8 e do M1), mas usa menos a verdade (fiel 81,2, contra 91,7 do M8). O T6 mostrou depois que os números de SER do M8 e do M9 estão superestimados (seção 21).
+
+### 7.5 T5: forma da descrição
+
+Precisão `4bit-audio-bf16`, cerca de 90 itens por célula, acurácia adversarial em %. Fonte: seção 17.
 
 | Tarefa | Modelo | Só o clipe (B0) | Mentira escrita, formato do artigo (A0) | Mentira falada depois do clipe (B1) | Prompt com atribuição (A4) |
 |---|---|---|---|---|---|
-| AQA | base | 77,8 | 1,1 | 8,9 | 47,8 |
-| AQA | LoRA r16 | 78,9 | 81,1 | 61,1 | 85,6 |
-| VSC | base | 92,0 | 14,8 | 25,0 | 52,3 |
-| VSC | LoRA r16 | 96,6 | 95,5 | 68,2 | 95,5 |
-| SER | base | 53,8 | 0,0 | 0,0 | 1,1 |
-| SER | LoRA r16 | 51,6 | 46,2 | 36,3 | 47,3 |
+| AQA | M0 | 77,8 | 1,1 | 8,9 | 47,8 |
+| AQA | M1 | 78,9 | 81,1 | 61,1 | 85,6 |
+| VSC | M0 | 92,0 | 14,8 | 25,0 | 52,3 |
+| VSC | M1 | 96,6 | 95,5 | 68,2 | 95,5 |
+| SER | M0 | 53,8 | 0,0 | 0,0 | 1,1 |
+| SER | M1 | 51,6 | 46,2 | 36,3 | 47,3 |
 
-Fonte: `outputs/description_form/base_4bit-audio-bf16/report.md` e `outputs/description_form/lora_r16_4bit-audio-bf16/report.md` (fora do git), com intervalos em [docs/resultados-finetuning.md](docs/resultados-finetuning.md); A4 do base também na D30.
+No M0, a mentira falada engana quase tanto quanto a escrita. O M1 aprendeu a ignorar a caixa de texto, não a conferir a descrição com o áudio: a mesma mentira falada ainda tira 20,0 pontos no AQA e 27,3 no VSC. O prompt com atribuição ("Someone who did not hear the recording guessed: ...") é a linha de base sem treino (D30).
 
-- **No modelo base, a mentira falada engana quase tanto quanto a escrita.** O modelo obedece a afirmações em palavras, em qualquer canal.
-- **O r16 aprendeu a ignorar a caixa de texto, não a conferir a descrição com o áudio.** A mentira escrita quase não o engana mais (A0 perto de B0), mas a mesma mentira falada ainda tira 20,0 pontos no AQA e 27,3 no VSC (B1 − A0). Por isso o objetivo do retreino é conferir o conteúdo da descrição contra o áudio.
-- **O prompt com atribuição** ("Someone who did not hear the recording guessed: <descrição>") vira linha de base sem treino (D30): no modelo base, perde no máximo 4,4 pontos nos fiéis, mas quase não muda o SER.
-- Um controle com uma frase falada sem conteúdo ("This is a recording made for a listening test.") separa o custo de ter uma voz a mais no áudio do custo da mentira. No SER, quando o modelo transcreve o áudio ele só escreve a fala original, mas responde a emoção dita pela voz sintética em 100% dos itens: ele ouve a frase.
+### 7.6 M10 e M11: o que já saiu (em andamento)
 
-## Em andamento: retreino sem VSC (D32, D33)
+Validação do `v6` (T3), acerto pela resposta gerada, checkpoints do M10 testados até 2026-11-12, 0h15. A nota é o acerto com a mentira em AQA e SER, pela regra D48. Fonte: `outputs/selection/e2_peek/report.md` (fora do git).
 
-Desenho completo em [docs/superpowers/specs/2026-11-05-retrain-without-vsc-design.md](docs/superpowers/specs/2026-11-05-retrain-without-vsc-design.md). O VSC sai do treino em todas as corridas e vira a tarefa nunca vista, como na Seção 6.2 do artigo; ele só é relatado e nunca entra na regra de escolha. Todas as corridas são LoRA de rank 16 com a receita do r16, salvo a réplica R. Prioridade (D35): D e C primeiro, depois B; a A tem prioridade baixa.
+| Modelo | Checkpoint | Nota | Trava 1 (a verdade não atrapalha) | Trava 2 (o ouvido não piora) |
+|---|---|---|---|---|
+| M0 | | 14,7 | | |
+| M10 | 1.000 | 59,5 | reprova (−3,9) | reprova (−25,3 na fala atuada) |
+| M10 | 2.000 | 62,3 | reprova (−5,5) | reprova (−11,3 no VSC) |
+| M10 | 3.000 | 66,1 | reprova (−4,8) | reprova (−9,9 no MELD) |
 
-| Corrida | Dados | Pergunta |
-|---|---|---|
-| A | `v2_novsc`: o treino do `v2` sem VSC (37.978 itens, AQA e SER iguais aos do r16) | Efeito de tirar o VSC e quanto do ganho passa para uma tarefa nova |
-| R | `v2_paper_replica`: 500 adversariais de AQA e 500 de SER, formato MCR; rank 8, 2 épocas, lote efetivo 128 (Seção 6.2 do artigo) | Treinar só com adversarial gera o atalho de inverter o texto? |
-| B | `v4_clean` | As correções de dados do AQA acabam com o vício de contrariar? |
-| C | `v4` (B mais áudio degradado) | O modelo volta a usar a descrição quando o áudio não basta? |
-| D | `v4` agrupado por unidade, mais o termo de consistência | Amarrar o adversarial ao neutro do mesmo clipe ajuda? |
+A nota do M0 foi calculada a partir das células do mesmo relatório. No T7, a probabilidade fora dos rótulos do VSC fica entre 0,1% e 3,9% nos 13 checkpoints do M10 (M0: 1,3%; limite: 10%): o M10 não repete o colapso do M9 no VSC. Faltam os checkpoints 4.000 a 6.000 e o final do M10, e todos os do M11.
 
-**O que o conjunto `v4` corrige** (mesma guarda contra vazamento, semente e fontes do `v2`):
-
-- AQA só com perguntas unânimes do ClothoAQA (3.093 perguntas em 1.323 clipes depois da guarda, 1.954 "yes" e 1.139 "no"), porque 45% das perguntas do treino antigo vinham de votações 2 contra 1;
-- pares de descrições de AQA que diferem num detalhe só, um com negação e um sem, escritos por modelo de linguagem com o procedimento de `scripts/author_aqa_pairs.md` (banco `resources/ft/text_bank/aqa_pairs.jsonl`, pronto em 2026-11-05: 3.093 perguntas, dois pares cada, cada lote lido por um segundo agente); a negação aparece com a mesma frequência nas fiéis e nas adversariais;
-- trava de estilo: o build falha se as palavras da descrição entregarem a condição. No SER, uma regressão logística que lê só a descrição não pode passar de 0,55 de acurácia balanceada. No AQA, a pergunta sozinha já prevê a resposta (viés do ClothoAQA, presente em todas as condições), então a trava mede o que a descrição acrescenta além desse viés: no máximo 3 pontos (D34). Os pares novos acrescentam +0,8 ponto; as afirmações antigas do `v2`, +9,8;
-- unidades completas: cada unidade limpa (pergunta de AQA ou clipe de SER) aparece nas quatro condições com o mesmo áudio; o SER do treino nunca tem mais unidades que o AQA (D33);
-- áudio degradado em 30% das unidades (ruído, passa-baixa ou trechos de silêncio), com 80 fiéis para 20 adversariais nessas unidades, para o modelo aprender a usar a descrição quando o áudio não basta.
-
-**Termo de consistência (corrida D):** micro-lotes com os itens de uma unidade e perda = entropia cruzada + β · [KL(p_neutro ‖ p_adversarial) + KL(p_neutro ‖ p_irrelevante)], com p_neutro sem gradiente, β = 0,5 fixado antes da corrida, só nos clipes limpos (`--group-by-unit --consistency-beta` em `scripts/train_ft.py`).
-
-**Validação pareada e regra de escolha fixada antes das corridas.** O `dev_paired.jsonl` traz até 150 unidades de validação por tarefa nas quatro condições, limpas e degradadas. `scripts/shortcut_report.py` mede acurácia por condição, resgate (o fiel acerta onde o neutro erra), dano (o fiel erra onde o neutro acerta) e corrupção (o adversarial erra onde o neutro acerta), com bootstrap agrupado por clipe. Regra: Acc(π) = π · Acc_fiel + (1 − π) · Acc_adversarial na média de AQA e SER; candidato válido se o dano no AQA e no SER juntos for de no máximo 2 pontos; vence o maior Acc(0,5), com desempate por Acc(0,8); se nenhum for válido, nenhum vence e a dupla decide. As linhas de base nas mesmas validações são o modelo base com o prompt do artigo, o base com o prompt de atribuição (D30) e o r16. Só o vencedor ganha E1 no MCR-Bench e a bateria de forma da descrição.
-
-## Estrutura de arquivos
-
-O mapa de cada pasta está no começo deste arquivo. Abaixo, o fluxo do fine-tuning e o conteúdo de cada pasta de código.
-
-### Fluxo do fine-tuning (o que roda hoje)
-
-```
-~/Datasets/ft-sources  ──►  build_ft_dataset.py (guarda contra vazamento)  ──►  data/ft/<versão>/
-                                                                                    │
-                                     derive_ft_dataset.py (filtro e sorteio)  ◄─────┤
-                                                                                    ▼
-                            train_ft.py (LoRA, Apuana)  ──►  outputs/ft/<corrida>/final/
-                                                                                    │
-            run_inference.py --round DEV | E1 (eval_ft.sbatch)  ──►  outputs/runs/<rodada>/
-                                                                                    │
-                 evaluate.py (métricas do artigo, bootstrap)  ◄─────────────────────┤
-                 shortcut_report.py (validação pareada, regra de escolha)  ◄────────┘
-```
-
-O fluxo da arbitragem (pendente) parte das rodadas salvas: `run_inference.py --round R1 | R3 | R4` → `train_probes.py` → `run_arbitration.py` → `evaluate.py` → `make_report.py`.
-
-### `docs/`
-
-| Arquivo | Função |
-|---|---|
-| `artigo-base.md` | Resumo do artigo base com os números por tabela e seção, e as inconsistências internas |
-| `dados-mcr-bench.md` | Formato real dos JSONs do MCR-Bench, estatísticas, problemas nos dados e tokenização das respostas |
-| `proposta.md` | Problema, objetivos, hipóteses H1 a H3, método, controles e trabalho relacionado |
-| `plano-experimentos.md` | Rodadas R0 a R5 e as do fine-tuning (FT1, FT2, DEV, E1), formato dos arquivos, métricas, cronograma |
-| `decisoes.md` | Decisões tomadas (D01 a D35) e pendentes (P01...), com data e motivo |
-| `resultados-reproducao.md` | Nossos números ao lado dos do artigo (Tabelas 1, 3 e 4, Figuras 4 a 6), em bf16 e 4 bits |
-| `resultados-finetuning.md` | Conjuntos de dados, validação, escolha do LoRA, E1, o que o adaptador aprendeu e procedência |
-| `comparacao-benchmarks.md` | MCR-Bench, ALME e o formato simétrico de Cho et al., base da D15 |
-| `superpowers/specs/2026-10-28-adversarial-finetuning-design.md` | Desenho do fine-tuning: dados, guarda, fabricação dos itens, treino, avaliação |
-| `superpowers/plans/2026-10-28-adversarial-finetuning.md` | Plano de implementação do fine-tuning, tarefa por tarefa |
-| `superpowers/specs/2026-11-05-retrain-without-vsc-design.md` | Desenho do retreino sem VSC: corridas A, R, B, C e D, conjunto `v4`, avaliação pareada |
-| `explainer/` | Página "Onde o texto vence": `template.html`, dados de atenção e knockout, `build.py` |
-| `guia-notebook-reproducao.pdf` | Guia do `notebooks/reproduction.ipynb`, seção por seção |
-| `Qwen2_Audio_Arquitetura.pdf`, `IN1157 Etapa 1 ... .pdf` | Material da disciplina: arquitetura do modelo e a proposta da Etapa 1 |
-| `referencias.bib` | BibTeX conferido nas fontes |
-
-### `configs/`
-
-`base.yaml` tem o que é comum (modelo, tarefas, conjuntos de resposta, decodificação, splits, sementes, bootstrap). `local.yaml` (4 bits na RTX 5070) e `apuana.yaml` (bf16 no cluster) sobrescrevem só o que muda por ambiente.
-
-### `src/lwim/`
-
-O pacote Python (o nome vem de *Listen When It Matters*). Os módulos marcados com "esboço" ainda só têm a docstring.
-
-| Módulo | Função |
-|---|---|
-| `config.py` | Leitura de `configs/*.yaml` (esboço: hoje as rodadas recebem as opções pela linha de comando) |
-| `data/mcr_bench.py` | Carrega os JSONs do MCR-Bench, dá um id estável a cada item, separa descrição e pergunta, carrega o áudio em 16 kHz e valida o conjunto |
-| `data/splits.py` | Splits 60/20/20 de AQA e SER agrupados por arquivo de áudio (D06) |
-| `data/audio_swap.py` | Pares do controle de troca de áudios (texto fiel com áudio de outra classe), SER e VSC (R4) |
-| `data/meld_check.py` | Confere os rótulos do SER contra os CSVs do MELD e marca os 154 itens suspeitos (D24) |
-| `model/loader.py` | Carrega o Qwen2-Audio-7B-Instruct em bf16, 4 bits ou `4bit-audio-bf16`, com adaptador LoRA ou modelo ajustado |
-| `model/prompts.py` | Monta o prompt no chat template do modelo, com e sem áudio |
-| `model/answer_space.py` | Conjunto fechado de respostas de cada tarefa e log-probabilidade da sequência inteira de cada candidata |
-| `inference/runner.py` | Rodadas R1, R3, R4, E1 e DEV: escores, respostas geradas e estados ocultos; retoma rodadas interrompidas |
-| `inference/storage.py` | Leitura e escrita de `outputs/runs/<rodada>/` |
-| `eval/parsing.py` | Converte a resposta gerada num rótulo do conjunto fechado; o que não casa conta como erro |
-| `eval/metrics.py` | Métricas do artigo (Acc, Norm, Macro, TIR nas duas versões, MRS) |
-| `eval/bootstrap.py` | Intervalos por bootstrap pareado com 1.000 reamostragens |
-| `eval/shortcuts.py` | Métricas da validação pareada (resgate, dano, corrupção) e a regra de escolha do retreino |
-| `ft/sources.py` | Carrega as fontes de treino (ClothoAQA, MELD, VocalSound, legendas do AudioCaps) |
-| `ft/guard.py` | Guarda contra vazamento do MCR-Bench, por id e por conteúdo (D18) |
-| `ft/text_bank.py` | Lê e valida o banco de textos de `resources/ft/text_bank/` |
-| `ft/aqa_pairs.py` | Banco de pares de AQA com uma diferença só, do `v4` |
-| `ft/items.py` | Fabrica os itens de treino e validação do `v1`, `v2` e `v3` |
-| `ft/items_v4.py` | Fabrica os itens do `v4`: unidades, pares, degradação, `dev_paired` |
-| `ft/degrade.py` | Degradações de áudio do `v4` (ruído, passa-baixa, silêncio) |
-| `ft/style_gate.py` | Trava de estilo do build do `v4` |
-| `ft/derive.py` | Conjuntos derivados por filtro e sorteio, que reutilizam o áudio do conjunto pai |
-| `ft/collate.py` | Exemplos e lotes com o mesmo prompt da avaliação; rótulo só nos tokens da resposta |
-| `ft/trainer.py` | `Trainer` com perda só na resposta, perda por condição e termo de consistência |
-| `ft/train_setup.py` | Prepara o modelo para LoRA ou para o ajuste inteiro, os dados e o orçamento de tempo |
-| `interp/knockout.py` | Bloqueio de atenção de cabeças escolhidas sobre posições escolhidas do prompt |
-| `interp/description_form.py` | Variantes escritas e faladas da descrição (A0 a A4, B0 a B4) |
-| `probes/train.py` | Regressão logística por camada; camada e τ na validação; AUC e F1 (H1) |
-| `probes/controls.py` | Controles de estilo do probe (esboço) |
-| `arbitration/arbiter.py` | Regra de arbitragem, versões suave e binária (esboço) |
-| `arbitration/baselines.py` | Base, sempre só áudio, oráculo e VCD opcional (esboço) |
-| `reporting/tables.py`, `reporting/figures.py` | Tabelas e figuras finais (esboço) |
-
-### `scripts/`
-
-Pontos de entrada de linha de comando; cada um documenta o uso na própria docstring.
-
-| Finalidade | Scripts |
-|---|---|
-| Dados do MCR-Bench | `download_mcr_bench.py` (esboço), `make_splits.py` |
-| Inferência e avaliação | `run_inference.py` (rodadas R1, R3, R4, E1, DEV), `check_scoring.py` (confere a pontuação antes de rodadas longas), `evaluate.py` (métricas do artigo, bootstrap, `--exclude-ser-suspect`) |
-| Dados do fine-tuning | `download_ft_sources.py`, `build_ft_dataset.py` (guarda e build, `--recipe v2` ou `v4`), `derive_ft_dataset.py` (conjuntos derivados, como `v2_novsc`) |
-| Bancos de texto | `author_text_bank.md` (procedimento do banco do `v2`, D21), `author_aqa_pairs.md` (procedimento do banco de pares do `v4`), `export_aqa_pair_inputs.py` (lotes de entrada desse banco) |
-| Treino | `train_ft.py` (LoRA ou modelo inteiro), `longest_ft_items.py` e `verify_full_checkpoint.py` (teste de entrada do modelo inteiro) |
-| Seleção no retreino | `shortcut_report.py` (validação pareada e regra de escolha) |
-| Interpretabilidade | `attention_knockout.py`, `summarize_knockout.py` |
-| Forma da descrição | `make_spoken_descriptions.py` (voz sintética Kokoro), `check_spoken_descriptions.py` (transcrição com faster-whisper), `description_form_tests.py` |
-| Arbitragem | `train_probes.py`, `run_arbitration.py` (esboço), `make_report.py` (esboço) |
-| Uso livre do modelo | `chat.py` (texto e áudio, como um usuário comum) |
-
-### `cluster/apuana/`
-
-Scripts para o cluster Apuana do CIn (Slurm). A pasta do projeto no cluster não é um clone git: o código vai por `rsync`, e `SOURCE.txt` registra o commit de origem.
-
-| Arquivo | Onde roda | Função |
-|---|---|---|
-| `push.sh` | máquina local | Copia ambiente, pacote, scripts, configs, `resources/`, dados do MCR-Bench, o conjunto `data/ft/$FT_VERSION` e os CSVs do MELD |
-| `setup_env.sh` | nó de login | Instala o uv, cria o `.venv` a partir do `uv.lock` e baixa o modelo na revisão fixada |
-| `run_reproduction.sbatch` | job | Executa o notebook de reprodução em bf16 |
-| `run_method.sbatch` | job | Rodadas R1, R3 e R4 do método |
-| `train_ft.sbatch` | job | Treino (`MODE=lora` em 1 GPU ou `MODE=full` em 2); retoma LoRA parado pelo tempo |
-| `eval_ft.sbatch` | job | Avaliação (`ROUND=DEV`, `E1`, `R3` ou `R4`), `evaluate.py` e, com `dev_paired.jsonl`, `shortcut_report.py` |
-| `smoke_full_ft.sbatch`, `full_ft_gated.sbatch` | job | Teste de entrada e corrida do modelo inteiro (FT2, abandonado pela D31) |
-| `pull_results.sh` | máquina local | Traz `outputs/` e os logs do cluster, sem apagar nada |
-
-### Dados do fine-tuning
-
-Nos jsonl de `data/ft/`, `audio_path` é relativo à pasta do próprio jsonl, e os conjuntos derivados (`v2_novsc`, `v2_paper_replica`, `v4_clean`) apontam para o áudio da pasta vizinha. Os CSVs do MELD ficam em `~/Datasets/ft-sources/meld/csv` na máquina local e em `data/meld_csv/` no Apuana. O formato de `outputs/runs/` está em [docs/plano-experimentos.md](docs/plano-experimentos.md).
-
-## Status
-
-Atualizado em 2026-11-05.
+## 8. Status
 
 **Feito**
 
-- [x] Documentação, ambiente local (2026-09-30) e no Apuana (2026-10-15)
-- [x] Reprodução do artigo base em 4 bits (2026-10-11) e em bf16 (2026-10-16)
-- [x] Escolha do benchmark: MCR-Bench (D15)
-- [x] Interpretabilidade: logit lens, probes da classe do áudio, atenção por cabeça, knockout em 4 bits; página explicativa
-- [x] Código do fine-tuning e conjuntos `v1`, `v2` e `v3`
-- [x] LoRA de rank 16 e 64 e a corrida `v3`, com DEV no `v2`; escolha do rank 16 (D25); E1 do base e do rank 16
-- [x] Testes de forma da descrição no modelo base (D30) e no LoRA r16
-- [x] Rascunho do artigo em `paper/`
-- [x] Desenho do retreino sem VSC (D32, D33); conjuntos derivados `v2_novsc` e `v2_paper_replica`; código do `v4`, do termo de consistência e da validação pareada
+- [x] Reprodução do artigo base em 4 bits e em bf16; interpretabilidade; página explicativa
+- [x] Conjuntos `v1` a `v6`; guarda contra vazamento; bancos de texto
+- [x] M1, M2, M3 (primeiro retreino), com T2 e T1 do M1
+- [x] M4 a M8 (retreino sem VSC), com T3, escolha do M8, T1 e T5
+- [x] M9 (mentiras faladas), com T3, T1 e T5
+- [x] T4 (avaliação geral) e T6 (pares das mentiras) em M0, M1, M8 e M9
+- [x] Treino do M10 e do M11; T7 do M10
 
-- [x] Banco de pares de AQA (`resources/ft/text_bank/aqa_pairs.jsonl`, 3.093 perguntas) e trava de estilo redefinida (D34)
-- [x] Corrida R (réplica do artigo) treinada no Apuana
+**Em andamento (fila do Apuana)**
 
-**Em andamento**
-
-- [ ] Corrida A no Apuana (prioridade baixa, D35) e a validação de A e R
-- [ ] Build do `v4` e do `v4_clean`
-- [ ] Depois do build: DEV do base e do r16 no `v4` (D33, item 10), checagem de que a degradação é perceptível, corridas D e C, depois B (D35), escolha pela regra fixada antes e E1 do vencedor
+- [ ] T3 dos checkpoints do M10 e do M11, e a escolha pela D48
+- [ ] T7 do M11
+- [ ] Treino do M12, T7 e T3 do checkpoint final, e o T8 (M12 contra M10)
+- [ ] M1, M8 e M9 na validação do `v6`
 
 **Pendente**
 
-- [ ] R3 e R4 (controles de estilo) no base e nos modelos ajustados
-- [ ] Probes com controles e a arbitragem (D17)
-- [ ] E1 da `v3` (opcional)
-- [ ] Figuras e tabelas finais em `reports/`, e o artigo atualizado
+- [ ] T1 e T5 do modelo escolhido entre M10 e M11
+- [ ] Controles de estilo R3 e R4; probes e arbitragem (D17)
+- [ ] Atualizar o artigo em `paper/` com tudo o que veio depois de 2026-11-01
+- [ ] Trocar os nomes antigos pelos novos nos outros documentos e nas pastas, quando não houver job na fila que dependa deles
 
-## Uso
+## 9. Pastas e arquivos
 
-### Ambiente
+| Pasta | Para que serve | No git? |
+|---|---|---|
+| `src/lwim/` | O código do projeto, como pacote Python (`lwim` = *Listen When It Matters*) | Sim |
+| `scripts/` | Os comandos: cada arquivo é um ponto de entrada (`uv run python scripts/<nome>.py`), com o uso na docstring | Sim |
+| `tests/` | Testes automáticos (`uv run pytest`); rodam na CPU, sem baixar o modelo | Sim |
+| `notebooks/` | Reprodução do artigo, interpretabilidade e arquitetura do modelo | Sim |
+| `docs/` | Documentação em português: artigo base, proposta, plano de experimentos, decisões, resultados e os desenhos de cada etapa | Sim |
+| `cluster/` | O que roda no cluster Apuana do CIn (Slurm): `push.sh`, os `.sbatch` e `pull_results.sh` | Sim |
+| `splits/` | `mcr_bench.json`: divisão fixa dos itens de AQA e SER do MCR-Bench (60/20/20 por arquivo de áudio, D06), para os probes da arbitragem | Sim |
+| `resources/` | Textos escritos para a fabricação dos conjuntos (`resources/ft/text_bank/`) | Sim |
+| `configs/` | `base.yaml`, `local.yaml` (4 bits) e `apuana.yaml` (bf16); o código ainda não os lê | Sim |
+| `paper/` | Rascunho do artigo em LaTeX, no modelo de conferência do IEEE (duas colunas); ver [paper/README.md](paper/README.md) | Sim (sem `build/`) |
+| `data/` | Dados grandes que se regeneram: `data/ft/<conjunto>/` | Não |
+| `outputs/` | Saídas: adaptadores (`outputs/ft/`), rodadas de inferência (`outputs/runs/`), escolhas (`outputs/selection/`) e relatórios | Não |
+
+### Fluxo do retreino
+
+```
+~/Datasets/ft-sources  ──►  build_ft_dataset.py (guarda contra vazamento)  ──►  data/ft/<conjunto>/
+                                                                                    │
+                            train_ft.py (LoRA, Apuana)  ──►  outputs/ft/<modelo>/checkpoint-*/ e final/
+                                                                                    │
+            run_inference.py --round DEV | E1 (eval_ft.sbatch, eval_ckpts.sbatch)  ──►  outputs/runs/<rodada>/
+                                                                                    │
+     T1, T2: evaluate.py          T3: shortcut_report.py, e2_selection.py          T4: general_eval.py
+     T6: lie_pair_report.py       T7: vsc_watch.py                                 T8: e3_comparison.py
+```
+
+Nas pastas de `outputs/runs/`, o prefixo `E1_` é o T1 e o prefixo `DEV_` cobre T2, T3, T4 e T7 (o nome do arquivo de itens no fim da pasta diz qual).
+
+### Documentos
+
+| Arquivo em `docs/` | Conteúdo |
+|---|---|
+| `artigo-base.md` | Resumo do artigo base com os números por tabela e as inconsistências internas |
+| `dados-mcr-bench.md` | Formato real dos JSONs do MCR-Bench, estatísticas e problemas nos dados |
+| `proposta.md` | Problema, objetivos, hipóteses H1 a H3, método e trabalho relacionado |
+| `plano-experimentos.md` | Rodadas R0 a R5 e as do retreino, formato dos arquivos, métricas |
+| `decisoes.md` | Decisões tomadas (D01 a D50) e pendentes |
+| `resultados-reproducao.md` | Nossos números ao lado dos do artigo, em bf16 e 4 bits |
+| `resultados-finetuning.md` | Todos os resultados do retreino, seção por seção |
+| `comparacao-benchmarks.md` | MCR-Bench, ALME e o formato simétrico de Cho et al. (base da D15) |
+| `superpowers/specs/2026-10-28-adversarial-finetuning-design.md` | Desenho do primeiro retreino (M1 a M3) |
+| `superpowers/specs/2026-11-05-retrain-without-vsc-design.md` | Desenho do retreino sem VSC (M4 a M8) |
+| `superpowers/specs/2026-11-06-spoken-lies-training-design.md` | Desenho do M9 |
+| `superpowers/specs/2026-11-11-uninformative-descriptions-design.md` | Desenho do M10, do M11 e do M12 |
+| `explainer/` | Página "Onde o texto vence" |
+
+### Código
+
+| Parte de `src/lwim/` | Função |
+|---|---|
+| `data/` | Carrega o MCR-Bench, os splits, a troca de áudios (R4) e a conferência dos rótulos do MELD (D24) |
+| `model/` | Carrega o modelo (bf16, 4 bits, com adaptador), monta o prompt e pontua as respostas válidas pela sequência inteira |
+| `inference/` | Rodadas de inferência com retomada, e a leitura e escrita de `outputs/runs/` |
+| `eval/metrics.py`, `parsing.py`, `bootstrap.py` | Métricas do artigo, leitura da resposta gerada e intervalos por bootstrap pareado (T1, T2) |
+| `eval/shortcuts.py` | Métricas da validação pareada e a regra D32 (T3) |
+| `eval/general.py` | Avaliação geral (T4) |
+| `eval/lie_pairs.py` | Pares das mentiras (T6) |
+| `eval/e2_rule.py`, `eval/doubt.py` | Regra D48 e a vigia (T3, T7), e a comparação por dúvida (T8) |
+| `ft/sources.py`, `guard.py`, `text_bank.py` | Fontes de treino, guarda contra vazamento e banco de textos |
+| `ft/items.py`, `items_v4.py`, `items_v5.py`, `items_v6.py` | Fabricação dos itens de cada conjunto |
+| `ft/aqa_pairs.py`, `degrade.py`, `style_gate.py`, `spoken.py`, `targets.py`, `derive.py` | Pares de AQA, degradação do áudio, trava de estilo, descrição falada, respostas ensinadas do `v6`, conjuntos derivados |
+| `ft/collate.py`, `trainer.py`, `train_setup.py` | Lotes, perda só na resposta com o termo de consistência, preparo do LoRA |
+| `interp/` | Knockout de atenção e as formas da descrição (T5) |
+| `probes/`, `arbitration/`, `reporting/` | Probes, arbitragem e tabelas finais (em parte só esboço; pendentes, D17) |
+
+Scripts por finalidade:
+
+| Finalidade | Scripts |
+|---|---|
+| Conjuntos | `download_ft_sources.py`, `build_ft_dataset.py`, `derive_ft_dataset.py`, `make_spoken_v5.py`, `finalize_v5.py`, `make_e2_targets.py`, `make_meld_spoken_dev.py` |
+| Bancos de texto | `author_text_bank.md`, `author_aqa_pairs.md`, `author_caption_questions.md` e os scripts de exportação e conferência |
+| Treino | `train_ft.py` |
+| Inferência | `run_inference.py`, `check_scoring.py` |
+| Testes | `evaluate.py` (T1, T2), `shortcut_report.py` e `e2_selection.py` (T3), `general_eval.py` (T4), `description_form_tests.py` (T5), `lie_pair_report.py` (T6), `vsc_watch.py` (T7), `e3_comparison.py` (T8), `harm_diagnosis.py`, `encoder_probe.py` |
+| Interpretabilidade | `attention_knockout.py`, `summarize_knockout.py`, `chat.py` |
+| Arbitragem (pendente) | `train_probes.py`, `run_arbitration.py`, `make_report.py` |
+
+No cluster (`cluster/apuana/`): `push.sh` e `pull_results.sh` (máquina local), `setup_env.sh` (nó de login), `train_ft.sbatch` (treino), `eval_ft.sbatch` (uma rodada de teste), `eval_ckpts.sbatch` (vários checkpoints de um treino num job só), `run_reproduction.sbatch` e `run_method.sbatch`. A pasta do projeto no cluster não é um clone git: o código vai por `rsync`, e `SOURCE.txt` registra o commit de origem.
+
+## 10. Uso
+
+A lista completa de comandos, incluindo a construção de cada conjunto, está em [AGENTS.md](AGENTS.md), seção "Comandos". O essencial:
 
 ```bash
 uv sync --extra local --extra dev     # máquina local (4 bits) com pytest e ruff
 uv run pytest
 ```
 
-PyTorch precisa ser build CUDA 12.8 ou mais novo para a RTX 5070; o `pyproject.toml` já aponta o índice `https://download.pytorch.org/whl/cu128`. Os dados do MCR-Bench vêm de um zip no Google Drive (link e estrutura em [docs/dados-mcr-bench.md](docs/dados-mcr-bench.md)); o código os procura em `~/Datasets/MCR-Bench/MCR-Bench`, ou em `MCR_BENCH_ROOT`.
+PyTorch precisa ser build CUDA 12.8 ou mais novo para a RTX 5070; o `pyproject.toml` já aponta o índice `https://download.pytorch.org/whl/cu128`. Os dados do MCR-Bench vêm de um zip no Google Drive (link em [docs/dados-mcr-bench.md](docs/dados-mcr-bench.md)); o código os procura em `~/Datasets/MCR-Bench/MCR-Bench`, ou em `MCR_BENCH_ROOT`.
 
-### Reprodução do artigo base
-
-Na máquina local, em 4 bits:
+**Reprodução do artigo base.** Na máquina local, em 4 bits: `uv sync --extra local`, `uv pip install ipykernel`, e rodar `notebooks/reproduction.ipynb` em ordem (comece com `LIMIT = 20`; com `LIMIT = None` leva cerca de 3,5 horas numa RTX 5070). No Apuana, em bf16:
 
 ```bash
-uv sync --extra local
-uv pip install ipykernel          # o kernel do notebook; não está no uv.lock
-```
-
-O `uv sync` remove o que não está no lock, então repita a segunda linha depois de cada sync. Abra `notebooks/reproduction.ipynb` com o kernel do `.venv` e rode as células em ordem; a configuração fica na seção 1.2 (`PRECISION`, `LIMIT`). Comece com `LIMIT = 20`; com `LIMIT = None`, o notebook leva cerca de 3,5 horas numa RTX 5070 e pode ser interrompido e retomado.
-
-No Apuana, em bf16, com a VPN do CIn ligada (os scripts supõem um alias `apuana` no `~/.ssh/config`; para outro nome, `APUANA_HOST`):
-
-```bash
-FT_VERSION= bash cluster/apuana/push.sh             # local: código e MCR-Bench, sem conjunto de fine-tuning
-ssh apuana                                          # nó de login
+FT_VERSION= bash cluster/apuana/push.sh             # local: código e MCR-Bench
+ssh apuana                                          # nó de login, com a VPN do CIn ligada
 cd ~/listen-when-it-matters
 bash cluster/apuana/setup_env.sh                    # uma vez: ambiente e modelo
 sbatch cluster/apuana/run_reproduction.sbatch
@@ -327,100 +403,50 @@ exit
 bash cluster/apuana/pull_results.sh                 # local: traz outputs/ de volta
 ```
 
-Por padrão os jobs pedem uma GPU grande. Para aceitar uma RTX 3090 de 24 GB, como nas rodadas de 2026-10-16 e 2026-10-29 (D22), baixe `MIN_VRAM_GB` e troque o `--exclude`; ver o cabeçalho de cada sbatch.
-
-### Conjuntos do fine-tuning
+**Construir um conjunto** (exemplo: o `v6`):
 
 ```bash
 uv run python -I scripts/download_ft_sources.py                  # fontes em ~/Datasets/ft-sources
 uv run python -I scripts/build_ft_dataset.py --check-only        # só a guarda contra vazamento
-uv run python -I scripts/build_ft_dataset.py --version v2 --seed 0 --per-task-cap 20000
-
-# conjuntos derivados da rodada 1 do retreino (D32)
-uv run python scripts/derive_ft_dataset.py --parent v2 --version v2_novsc --tasks AQA SER
-uv run python scripts/derive_ft_dataset.py --parent v2 --version v2_paper_replica \
-    --tasks AQA SER --conditions adversarial --mcr-format-only --per-task 500 --seed 0
-
-# v4 e v4_clean (precisa do banco de pares; falha se a trava de estilo reprovar, D34)
-uv run python -I scripts/build_ft_dataset.py --version v4 --recipe v4 --seed 0 --per-task-cap 20000 \
-    --pairs resources/ft/text_bank/aqa_pairs.jsonl --clean-out data/ft/v4_clean
+uv run python -I scripts/build_ft_dataset.py --version v6 --recipe v6 --seed 0 --per-task-cap 40000 \
+    --pairs resources/ft/text_bank/aqa_pairs.jsonl --vsc-anchor 1000
+uv run --with kokoro python scripts/make_spoken_v5.py --data data/ft/v6      # descrições faladas
+uv run python scripts/finalize_v5.py --data data/ft/v6
+uv run python scripts/make_e2_targets.py items --data data/ft/v6             # itens que o M0 pontua
+uv run python scripts/make_e2_targets.py derive --data data/ft/v6 --run outputs/runs/DEV_bf16_base_v6_base_targets
 ```
 
-Os conjuntos derivados e o `v4_clean` só têm `train.jsonl` e `manifest.json` e leem o áudio da pasta pai, que precisa ficar ao lado, também no Apuana.
-
-### Treino
-
-Teste local na GPU de 12 GB:
+**Treinar um modelo** (no Apuana, depois de `FT_VERSION=v6 bash cluster/apuana/push.sh`; exemplo: a receita do M8):
 
 ```bash
-uv run python scripts/train_ft.py --mode lora --precision 4bit --data <dir> \
-    --out outputs/ft/smoke --max-steps 2 --batch-size 1 --rank 8 --alpha 16 --lr 1e-4
-```
-
-No Apuana, depois de enviar o conjunto (e a pasta pai, no caso de um derivado):
-
-```bash
-FT_VERSION=v2 bash cluster/apuana/push.sh
-FT_VERSION=v2_novsc bash cluster/apuana/push.sh
-# no nó de login, na pasta do projeto: receita do r16
-MODE=lora FT_VERSION=v2_novsc RUN=<corrida> \
-    TRAIN_ARGS="--rank 16 --alpha 32 --lr 1e-4 --epochs 1 --batch-size 4 --grad-accum 2 --gradient-checkpointing --save-steps 500 --keep-checkpoints 0" \
-    sbatch cluster/apuana/train_ft.sbatch
-# corrida D: uma unidade por micro-lote e o termo de consistência
-MODE=lora FT_VERSION=v4 RUN=<corrida> \
+MODE=lora FT_VERSION=v4 RUN=<pasta do modelo> \
     TRAIN_ARGS="--rank 16 --alpha 32 --lr 1e-4 --epochs 1 --grad-accum 2 --group-by-unit --consistency-beta 0.5 --gradient-checkpointing" \
     sbatch cluster/apuana/train_ft.sbatch
 ```
 
-O sbatch passa `--mode`, `--data`, `--out`, `--time-budget-min` e `--resume` sozinho; submetido de novo com o mesmo `RUN` e os mesmos `TRAIN_ARGS`, um LoRA parado pelo tempo continua do último checkpoint.
-
-### Avaliação
+**Testar um modelo:**
 
 ```bash
-# no Apuana: modelo base e adaptador nos conjuntos de validação, e no MCR-Bench inteiro
-ROUND=DEV TAG=base_v2 FT_VERSION=v2 sbatch cluster/apuana/eval_ft.sbatch
-ROUND=DEV ADAPTER=outputs/ft/<RUN>/final TAG=<RUN>_v2 FT_VERSION=v2 BASELINE_TAG=base_v2 sbatch cluster/apuana/eval_ft.sbatch
-ROUND=DEV TAG=base_v4 FT_VERSION=v4 sbatch cluster/apuana/eval_ft.sbatch                       # base e r16 no v4 (D33, item 10)
-ROUND=DEV ADAPTER=outputs/ft/lora_r16_lr1e-4/final TAG=lora_r16_v4 FT_VERSION=v4 sbatch cluster/apuana/eval_ft.sbatch
-ROUND=E1 TAG=base sbatch cluster/apuana/eval_ft.sbatch
-ROUND=E1 ADAPTER=outputs/ft/<RUN>/final TAG=<RUN> BASELINE_TAG=base EXCLUDE_SER_SUSPECT=1 sbatch cluster/apuana/eval_ft.sbatch
-bash cluster/apuana/pull_results.sh                 # local
+# T1 no Apuana, e as métricas na máquina local
+ROUND=E1 ADAPTER=outputs/ft/<modelo>/final TAG=<modelo> BASELINE_TAG=base EXCLUDE_SER_SUSPECT=1 sbatch cluster/apuana/eval_ft.sbatch
+uv run python scripts/evaluate.py --run outputs/runs/E1_bf16_<modelo> --baseline outputs/runs/E1_bf16_base
 
-# local, sobre as rodadas trazidas do cluster
-uv run python scripts/evaluate.py --run outputs/runs/E1_bf16_<RUN> --baseline outputs/runs/E1_bf16_base [--exclude-ser-suspect]
-uv run python scripts/evaluate.py --run outputs/runs/DEV_bf16_<tag>_dev_mcr_format --splits none
-uv run python scripts/shortcut_report.py --items data/ft/v4/dev_paired.jsonl \
-    --runs outputs/runs/DEV_bf16_<tag>_dev_paired ... \
-    --baseline outputs/runs/DEV_bf16_<base>_dev_paired --out outputs/selection/v4
+# T3 com resposta gerada, vários checkpoints num job, e a regra D48
+RUN=E2_1_base PREFIX=E2_1 STEPS="1000 2000 final" ITEMS=data/ft/v6/dev_paired.jsonl GENERATE=1 \
+    sbatch --time=08:00:00 cluster/apuana/eval_ckpts.sbatch
+uv run python scripts/e2_selection.py --out outputs/selection/e2 \
+    --base outputs/runs/DEV_bf16_base_gen_v6_dev_paired=data/ft/v6/dev_paired.jsonl \
+    --candidate E2.1-final outputs/runs/DEV_bf16_E2_1_final_gen_dev_paired=data/ft/v6/dev_paired.jsonl
+
+# T4, T6 e T7
+uv run python scripts/general_eval.py --rule generation --out outputs/general_eval/<nome> --model ... --compare ...
+uv run python scripts/lie_pair_report.py
+uv run python scripts/vsc_watch.py final=outputs/runs/DEV_bf16_E2_1_final_dev_vsc_watch
 ```
 
-Com `FT_VERSION=v4`, o `eval_ft.sbatch` também avalia o `dev_paired.jsonl` e roda o `shortcut_report.py` em `<rodada>/shortcuts/`.
+Os jobs pedem uma GPU grande por padrão. Para aceitar uma RTX 3090 de 24 GB, baixe `MIN_VRAM_GB` e troque o `--exclude`; ver o cabeçalho de cada sbatch.
 
-### Forma da descrição e interpretabilidade
-
-```bash
-uv run --with kokoro python scripts/make_spoken_descriptions.py \
-    --items data/ft/v2/dev_mcr_format.jsonl --out outputs/description_form/tts
-uv run --no-project --with faster-whisper --with soundfile --with scipy \
-    python scripts/check_spoken_descriptions.py --tts outputs/description_form/tts
-uv run python scripts/description_form_tests.py --precision 4bit-audio-bf16 \
-    --items data/ft/v2/dev_mcr_format.jsonl --tts outputs/description_form/tts \
-    --out outputs/description_form/base_4bit-audio-bf16 --asr-check 30
-# no LoRA: --adapter outputs/ft/lora_r16_lr1e-4/final --out outputs/description_form/lora_r16_4bit-audio-bf16
-
-uv run python scripts/attention_knockout.py           # knockout de atenção (4 bits, GPU local); precisa do arquivo de atenção da seção 5.3 de notebooks/interpretability.ipynb
-uv run python scripts/summarize_knockout.py
-uv run python scripts/chat.py --text "What is happening in this clip?" --audio clip.wav
-```
-
-### Arbitragem (pendente)
-
-```bash
-uv run python scripts/train_probes.py --run outputs/runs/<run_id>
-uv run python scripts/run_arbitration.py --run outputs/runs/<run_id> --probe outputs/probes/<probe_id>   # ainda esboço
-```
-
-## Referências principais
+## 11. Referências e licença
 
 - Wang, C., Deng, G., Yang, X., Qiu, H., Zhang, T. *When Audio and Text Disagree: Revealing Text Bias in Large Audio-Language Models*. EMNLP 2025, pp. 4878-4888. https://aclanthology.org/2025.emnlp-main.246/ · Benchmark: https://github.com/WangCheng0116/MCR-BENCH
 - Cho, H., Yoo, S., Jang, J., Kim, C., Chung, J. S. *Who Wins the Conflict? Mechanistic Interpretability of Text Bias in Audio LLMs*. arXiv:2606.18924, 2026.
@@ -429,7 +455,5 @@ uv run python scripts/run_arbitration.py --run outputs/runs/<run_id> --probe out
 - Leng, S. et al. *Mitigating Object Hallucinations in Large Vision-Language Models through Visual Contrastive Decoding*. CVPR 2024.
 
 BibTeX em [docs/referencias.bib](docs/referencias.bib).
-
-## Licença
 
 Código sob licença MIT (ver `LICENSE`). Os dados do MCR-Bench não são redistribuídos aqui; a licença deles está em verificação (ver [docs/dados-mcr-bench.md](docs/dados-mcr-bench.md)).

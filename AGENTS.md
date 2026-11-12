@@ -44,6 +44,8 @@ Artigo base: Wang et al., *When Audio and Text Disagree: Revealing Text Bias in 
 
 Leia `docs/decisoes.md` antes de mudar qualquer coisa de método.
 
+**Nomes (D50, 2026-11-12).** O `README.md` é o catálogo: conjuntos de treino `v1` a `v6`, modelos `M0` a `M12`, testes `T1` a `T8`. Correspondência com os nomes antigos, que seguem nas pastas, nos logs, no código e no resto deste arquivo: M0 = base, M1 = LoRA r16, M2 = r64, M3 = corrida `v3`, M4 = A, M5 = R, M6 = B, M7 = C, M8 = D, M9 = E, M10 = E2.1, M11 = E2.2, M12 = E3; T1 = E1, T2 = DEV no `v2`, T3 = validação pareada, T4 = avaliação geral (D43), T5 = forma da descrição, T6 = pares das mentiras (D44), T7 = vigia do VSC (D49), T8 = comparação da E3 com a E2 (P15). Em texto novo, usar os nomes novos.
+
 ## Decisões já tomadas (resumo; detalhes em docs/decisoes.md)
 
 - Modelo: Qwen2-Audio-7B-Instruct, revisão HF `0a095220c30b7b31434169c3086508ef3ea5bf0a`.
