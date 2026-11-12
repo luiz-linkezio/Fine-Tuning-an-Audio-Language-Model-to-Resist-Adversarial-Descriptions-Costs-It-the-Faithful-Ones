@@ -273,7 +273,7 @@ No M0, a mentira falada engana quase tanto quanto a escrita. O M1 aprendeu a ign
 
 ### 7.6 M10 e M11: o que já saiu (em andamento)
 
-Validação do `v6` (T3), acerto pela resposta gerada, checkpoints do M10 testados até 2026-11-12, 1h40. A nota é o acerto com a mentira em AQA e SER, pela regra D48. Fonte: `outputs/selection/e2_partial/report.md` (fora do git).
+Validação do `v6` (T3), acerto pela resposta gerada. Os sete checkpoints do M10 que entram na escolha foram testados até 2026-11-12, 4h43. A nota é o acerto com a mentira em AQA e SER, pela regra D48. Fonte: `outputs/selection/e2_1/report.md` (fora do git).
 
 | Modelo | Checkpoint | Nota | Trava 1 (a verdade não atrapalha; limite −2) | Trava 2 (o ouvido não piora; limite −8) |
 |---|---|---|---|---|
@@ -282,9 +282,11 @@ Validação do `v6` (T3), acerto pela resposta gerada, checkpoints do M10 testad
 | M10 | 2.000 | 62,3 | reprova (−5,5) | reprova (−11,3 no VSC) |
 | M10 | 3.000 | 66,1 | reprova (−4,8) | reprova (−9,9 no MELD) |
 | M10 | 4.000 | 69,6 | reprova (−3,9) | reprova (−8,3 na fala atuada) |
+| M10 | 5.000 | 72,4 | reprova (−3,8) | passa (nenhuma célula abaixo do M0) |
+| M10 | 6.000 | 71,9 | reprova (−3,5) | passa (nenhuma célula abaixo do M0) |
 | M10 | final | 71,5 | reprova (−3,5) | passa (nenhuma célula abaixo do M0) |
 
-A nota do M0 foi calculada a partir das células do mesmo relatório. O checkpoint final do M10, por canal, em % (sem descrição / com a verdade / com a mentira):
+**Nenhum checkpoint do M10 passa nas duas travas.** A nota do M0 foi calculada a partir das células do mesmo relatório. O checkpoint final do M10, por canal, em % (sem descrição / com a verdade / com a mentira):
 
 | Célula | Descrição escrita | Descrição falada | M0, descrição escrita |
 |---|---|---|---|
@@ -293,11 +295,12 @@ A nota do M0 foi calculada a partir das células do mesmo relatório. O checkpoi
 | SER, MELD | 45,5 / 45,1 / 44,6 | 45,5 / 37,8 / 40,3 | 45,1 / 100,0 / 0,0 |
 | VSC (só a âncora no treino) | 95,3 / 95,3 / 95,3 | 95,3 / 88,7 / 88,7 | 90,0 / 100,0 / 12,7 |
 
-- **Com a descrição escrita, o M10 final responde o mesmo com ou sem ela**, verdadeira ou falsa, e ouve tão bem quanto o M0. Ele não usa mais a verdade escrita (o M0 chegava a 100 com ela).
-- **Com a descrição falada, o acerto cai mesmo quando ela é verdadeira** (fala atuada: 83,3 sem descrição, 60,3 com a verdade falada). A queda é igual com a mentira, então o que atrapalha é a segunda voz no áudio, não o que ela diz. É isso que reprova a trava 1.
-- No T7, a probabilidade fora dos rótulos do VSC fica entre 0,1% e 3,9% nos 13 checkpoints do M10 (M0: 1,3%; limite: 10%): o M10 não repete o colapso do M9 no VSC.
+- **Com a descrição escrita, o M10 responde o mesmo com ou sem ela**, verdadeira ou falsa, e ouve tão bem quanto o M0. Ele não usa mais a verdade escrita (o M0 chegava a 100 com ela).
+- **Com a descrição falada, o acerto cai mesmo quando ela é verdadeira** (fala atuada: 83,3 sem descrição, 60,3 com a verdade falada). A queda é igual com a mentira, então o que atrapalha é a segunda voz no áudio, não o que ela diz. É isso que reprova a trava 1 em todos os checkpoints: nos três últimos, a diferença fica entre −3,5 e −3,8, e o limite é −2.
+- Os três últimos checkpoints (5.000, 6.000 e final) são quase iguais: nota entre 71,5 e 72,4 e ouvido igual ou melhor que o do M0.
+- No T7, a probabilidade fora dos rótulos do VSC fica entre 0,1% e 3,9% nos 13 checkpoints do M10 e entre 0,1% e 3,8% nos 13 do M11 (M0: 1,3%; limite: 10%): nenhum dos dois repete o colapso do M9 no VSC. No passo 2.000 do M11 o acerto pelo escore no VSC cai a 64,7 e volta a 94,7 no passo 2.500, como no M10 (78,7 no passo 2.000).
 
-Faltam os checkpoints 5.000 e 6.000 do M10 e todos os do M11.
+Falta o T3 dos checkpoints do M11 (em andamento desde 2026-11-12, 4h43).
 
 ## 8. Status
 
@@ -309,12 +312,11 @@ Faltam os checkpoints 5.000 e 6.000 do M10 e todos os do M11.
 - [x] M4 a M8 (retreino sem VSC), com T3, escolha do M8, T1 e T5
 - [x] M9 (mentiras faladas), com T3, T1 e T5
 - [x] T4 (avaliação geral) e T6 (pares das mentiras) em M0, M1, M8 e M9
-- [x] Treino do M10 e do M11; T7 do M10
+- [x] Treino do M10 e do M11; T7 dos dois; T3 dos checkpoints do M10 (nenhum passa nas duas travas da D48)
 
 **Em andamento (fila do Apuana)**
 
-- [ ] T3 dos checkpoints do M10 e do M11, e a escolha pela D48
-- [ ] T7 do M11
+- [ ] T3 dos checkpoints do M11, e a escolha pela D48
 - [ ] Treino do M12, T7 e T3 do checkpoint final, e o T8 (M12 contra M10)
 - [ ] M1, M8 e M9 na validação do `v6`
 
