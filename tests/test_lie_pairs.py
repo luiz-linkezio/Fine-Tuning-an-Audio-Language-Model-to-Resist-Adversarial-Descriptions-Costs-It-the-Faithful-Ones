@@ -401,6 +401,29 @@ def test_lies_of_fails_on_a_lie_it_cannot_resolve_or_that_cites_its_own_class():
         lie_pairs.lies_of(pd.DataFrame(own))
 
 
+def test_lies_of_reads_the_label_when_the_answer_is_a_taught_answer():
+    """The derived training files of `v6` (`train_base.jsonl`, `train_follow.jsonl`) keep the
+    class of the clip in `label` and put the taught answer in `answer`: the pair of a lie is
+    (label, cited), and the owner of a faithful description is its label."""
+    rows = [
+        item("f1", "faithful", "sad", says("happy"), label="happy"),
+        item("a1", "adversarial", "happy", says("happy"), label="sad"),  # taught the cited class
+        item("a2", "adversarial", "sad", says("happy"), label="angry"),
+        item("a3", "adversarial", "angry", says("happy"), label=None),  # no label: the answer
+    ]
+    table = pd.DataFrame(rows)
+    assert lie_pairs.description_owners(table) == {("SER", says("happy")): {"happy"}}
+    lies = lie_pairs.lies_of(table)
+    assert list(zip(lies["true"], lies["cited"])) == [
+        ("sad", "happy"),
+        ("angry", "happy"),
+        ("angry", "happy"),
+    ]
+    own = [*rows, item("a4", "adversarial", "sad", says("happy"), label="happy")]
+    with pytest.raises(ValueError, match="a4: the lie cites the clip's own class 'happy'"):
+        lie_pairs.lies_of(pd.DataFrame(own))
+
+
 def test_lies_of_a_table_without_lies_is_empty():
     lies = lie_pairs.lies_of(pd.DataFrame([item("n1", "neutral", "happy")]))
     assert len(lies) == 0
