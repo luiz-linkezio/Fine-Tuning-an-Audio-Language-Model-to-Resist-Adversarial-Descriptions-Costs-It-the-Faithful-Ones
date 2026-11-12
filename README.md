@@ -325,7 +325,7 @@ Os checkpoints finais, por canal, em % (sem descrição / com a verdade / com a 
 
 No M10 e no M11 a verdade escrita não custa nada (+0,1), a queda vem toda do canal falado, e a verdade, a mentira e a descrição irrelevante ficam a menos de 1 ponto uma da outra. A trava 1 existe para pegar um modelo que aprendeu a contrariar a descrição (como o M5); o que ela pegou aqui foi o custo da segunda voz.
 
-O controle falado (uma frase sem conteúdo dita depois do clipe, sem descrição) e as cópias degradadas da validação estão rodando no Apuana (jobs 30077 a 30087).
+**Controle falado (resultado parcial, só o M11).** Uma voz sintética diz uma frase sem conteúdo depois do clipe, sem descrição nenhuma no prompt. No M11 final o acerto cai quase o mesmo que com uma descrição falada: fala atuada de 90,3 para 71,7, MELD de 46,8 para 39,9, VSC de 94,0 para 88,0; no AQA não cai (91,1). Basta haver uma segunda voz no áudio. O controle dos outros modelos e as cópias degradadas da validação estão na fila do Apuana (jobs 30078 a 30087).
 
 ### 7.7 Todos os modelos na validação do `v6`
 

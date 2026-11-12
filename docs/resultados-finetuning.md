@@ -1098,7 +1098,18 @@ O mesmo vale nos 14 checkpoints:
 | M11 | 6.000 | −3,0 | +0,2 | −6,2 | +0,4 |
 | M11 | final | −3,0 | +0,1 | −6,1 | +0,7 |
 
-O controle falado (uma frase sem conteúdo dita depois do clipe, sem descrição nenhuma) e as cópias degradadas da validação estão em andamento para o M0, o M10, o M11 e o M12 (jobs 30077 a 30084), e o controle falado também para o M1, o M8 e o M9 (30085 a 30087).
+**Controle falado (resultado parcial, só o M11).** No controle, uma voz sintética diz uma frase sem conteúdo ("This is a recording made for a listening test.") depois do clipe, e o prompt não traz descrição nenhuma. No checkpoint final do M11 (job 30077), o acerto cai quase o mesmo que com uma descrição falada:
+
+| Tipo de áudio | Unidades | Sem descrição | Com a frase de controle | Diferença | Unidades em que a frase muda a resposta | Com a verdade falada | Com a mentira falada | Com a irrelevante falada |
+|---|---|---|---|---|---|---|---|---|
+| AQA | 79 | 91,1 | 91,1 | +0,0 | 2,5% | 91,1 | 89,9 | 89,9 |
+| SER, fala atuada | 300 | 90,3 | 71,7 | −18,7 | 27,3% | 70,3 | 68,0 | 69,3 |
+| SER, MELD | 233 | 46,8 | 39,9 | −6,9 | 23,2% | 42,5 | 42,9 | 41,2 |
+| VSC | 150 | 94,0 | 88,0 | −6,0 | 7,3% | 85,3 | 85,3 | 86,0 |
+
+A queda não depende de haver descrição: basta uma segunda voz no áudio. Ela também não vem de corte do clipe: no SER e no VSC nenhum clipe é cortado para caber a fala (`data/ft/v6/trim_report.json`). Na fala atuada ela aparece com a fala antes ou depois do clipe e com as duas vozes de avaliação (de 66,2 a 73,3 nas quatro combinações). O treino do `v6` já tem metade das unidades de SER no canal falado, com oito vozes diferentes das da validação, e mesmo assim a queda fica.
+
+O controle falado dos outros modelos (M0, M1, M8, M9, M10 e M12) e as cópias degradadas da validação (M0, M10, M11 e M12) estão na fila do Apuana (jobs 30078 a 30087).
 
 ### 22.5 Os outros modelos pela mesma regra (referência)
 
