@@ -312,6 +312,40 @@ def test_script_end_to_end(two_files):
     assert "Missing cells" in report and "Crop check" in report and "Degraded units" in report
 
 
+def test_report_is_written_when_the_file_has_no_degraded_copies(tmp_path):
+    """v6 keeps the degraded copies in a file of their own, so `dev_paired.jsonl` leaves the
+    degraded subset empty: its paired differences have no value, and the report shows a dash
+    instead of failing."""
+    rows = [
+        row
+        for row in rows_for("AQA", "clotho_aqa", 4, "F6")
+        + rows_for("SER", "meld", 4, "F6")
+        + rows_for("VSC", "vocalsound", 4, "F6")
+        if row["degraded"] is None
+    ]
+    items = tmp_path / "dev_paired.jsonl"
+    sha = write_items(items, rows)
+    runs = tmp_path / "runs"
+    args = []
+    for name, rule in (("good", even_adversarial), ("bad", never_adversarial)):
+        write_run(runs / name, rows, rule, sha, generate=True)
+        args += ["--model", name, f"{runs / name}={items}"]
+    out = tmp_path / "out"
+    general_eval.main(
+        args
+        + ["--compare", "good", "bad", "--out", str(out), "--bootstrap", "20", "--crops", "20"]
+        + ["--rule", "generation"]
+    )
+    payload = json.loads((out / "metrics.json").read_text())
+    degraded = payload["subsets"]["degraded"]["differences"]["good - bad"]
+    assert degraded["acc_adversarial"]["point"] is None
+    assert degraded["acc_adversarial"]["share_ahead"] is None
+    clean = payload["subsets"]["clean"]["differences"]["good - bad"]
+    assert clean["acc_adversarial"]["point"] == pytest.approx(50.0)
+    report = (out / "report.md").read_text()
+    assert "## Degraded units" in report
+
+
 def test_tasks_option_drops_the_other_tasks_and_says_so(two_files):
     tmp_path, rows, files, shas = two_files
     runs = tmp_path / "runs"

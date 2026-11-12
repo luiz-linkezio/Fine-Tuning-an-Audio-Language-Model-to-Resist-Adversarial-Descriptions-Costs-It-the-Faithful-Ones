@@ -41,7 +41,7 @@ como está.
 | `sections/analysis.tex` | Logit lens (Fig. 1), probes de classe do áudio, knockout (Tabela IV), probe de conflito preliminar |
 | `sections/finetuning.tex` | Dados, guarda contra vazamento, fabricação dos itens, treino, regra de escolha (Fig. 2) |
 | `sections/results.tex` | Validação (Tabela V), MCR-Bench inteiro (Tabela VI), o que o adaptador aprendeu |
-| `sections/followup.tex` | Rodadas seguintes: tabela de todos os modelos (M1 a M12), mentira falada (T5), retreino sem VSC e termo de consistência (M4 a M8), mentiras faladas e fala atuada (M9), MCR-Bench de M0, M1, M8 e M9, avaliação geral (T4), pares das mentiras (T6) e a rodada em andamento (M10 a M12) |
+| `sections/followup.tex` | Rodadas seguintes: tabela de todos os modelos (M1 a M12), mentira falada (T5), retreino sem VSC e termo de consistência (M4 a M8), mentiras faladas e fala atuada (M9), MCR-Bench de M0, M1, M8 e M9, avaliação geral (T4), pares das mentiras (T6) e a rodada das descrições que não informam (M10 a M12), com a validação do `v6` (tabela dos checkpoints finais) e a comparação do M12 com o M10 (T8) |
 | `sections/discussion.tex`, `sections/conclusion.tex` | Discussão, limitações e próximos passos |
 | `references.bib` | Entradas de `docs/referencias.bib` mais as conferidas na fonte em 2026-11-01 |
 
@@ -58,13 +58,14 @@ como está.
 | Treino dos LoRA | `outputs/ft/lora_r{16,64}_lr1e-4/train_args.json` e `train_log.jsonl` (jobs 18285 e 18286); a corrida com a mistura 0,45/0,20 (job 18307) só tem os pesos no cluster |
 | Tabela V (validação) | `outputs/runs/DEV_bf16_{base,lora_r16,lora_r64,lora_r16v3}_v2_*/metrics.md` (acerto pelo escore) |
 | Tabela VI e Seção VII-C | `outputs/runs/E1_bf16_base/metrics.md` e `outputs/runs/E1_bf16_lora_r16/metrics.md` (acerto pela resposta gerada; os números pelo escore estão marcados no texto) |
-| `sections/followup.tex` | `docs/resultados-finetuning.md`, seções 8 (MCR-Bench de M8 e M9), 16 (escolha do M8), 17 (forma da descrição), 18 (sondagem do codificador), 19 (M9), 20 (avaliação geral) e 21 (pares das mentiras); para o M10, `outputs/selection/e2_peek/report.md` e a vigia do job 29815 |
+| `sections/followup.tex` | `docs/resultados-finetuning.md`, seções 8 (MCR-Bench de M8 e M9), 16 (escolha do M8), 17 (forma da descrição), 18 (sondagem do codificador), 19 (M9), 20 (avaliação geral), 21 (pares das mentiras) e 22 (M10 a M12; saídas em `outputs/selection/e2`, `outputs/selection/e2_reference`, `outputs/general_eval/v6` e `outputs/e3_comparison`) |
 | SER sem os 154 itens suspeitos | `outputs/runs/E1_bf16_*/metrics_no_ser_suspect.md` (D24) |
 
 ## Pendente antes de entregar
 
-- Preencher o `\todo` de `sections/followup.tex`: os outros checkpoints do M10, o M11, a escolha
-  pela D48, o MCR-Bench do escolhido e a comparação do M12 com o M10.
-- O resumo passou de 250 palavras com as rodadas novas: encurtar.
+- Preencher o `\todo` de `sections/followup.tex`: decidir o que vai ao MCR-Bench (P16), incluir o
+  MCR-Bench do modelo escolhido, o controle falado e as cópias degradadas da validação do `v6`.
 - Incluir os controles R3 e R4 quando existirem.
 - Leitura final da dupla.
+
+O resumo foi encurtado em 2026-11-12 para 249 palavras. A orientação do IEEE para autores pede de 150 a 250 palavras (TODO: verificar se a disciplina pede outro limite).

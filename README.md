@@ -50,7 +50,7 @@ Cada nome começa por uma letra que diz de que tipo a coisa é:
 | `M` | **Modelo** | Algo que recebe áudio e pergunta e devolve uma resposta. `M0` é o modelo original, sem treino nosso. `M1` em diante são o M0 mais um adaptador LoRA treinado por nós (ver abaixo) | `outputs/ft/<pasta>/` |
 | `T` | **Teste** | Uma prova: um conjunto fixo de itens e uma forma de dar nota. Não treina nada; aplica-se a qualquer modelo | `outputs/runs/`, relatórios em `outputs/` |
 | `R` | **Rodada do método de arbitragem** | Passagens do M0 pelo benchmark que guardam os estados internos, para o detector de conflito (R0 a R5) | `outputs/runs/` |
-| `D`, `P` | **Decisão** | Decisão tomada (`D17`) ou pendente (`P15`), com data e motivo | `docs/decisoes.md` |
+| `D`, `P` | **Decisão** | Decisão tomada (`D17`) ou pendente (`P16`), com data e motivo | `docs/decisoes.md` |
 
 ### Vocabulário
 
@@ -106,9 +106,9 @@ Só existe um modelo de verdade no projeto, o **M0** (Qwen2-Audio-7B-Instruct, r
 | **M7** | M0 + adaptador LoRA de rank 16 | `v4` | M6 mais áudio degradado | Rótulo | `retrain_C_v4` | Completo; perdeu a escolha para o M8 |
 | **M8** | M0 + adaptador LoRA de rank 16 | `v4` | M7 com lotes por unidade e termo de consistência, que amarra a resposta sob a mentira à resposta sem descrição do mesmo clipe | Rótulo | `retrain_D_v4_consistency` | Completo. Venceu a escolha do retreino sem VSC (D32). No SER voltou a seguir a descrição, inclusive a falsa |
 | **M9** | M0 + adaptador LoRA de rank 16 | `v5_dev` | Receita do M8 com descrições faladas, SER de fala atuada e perda pesada pela confiança sem descrição | Rótulo | `E_v5` | Completo. Nenhum checkpoint passou na regra; o final foi ao T1 por exceção (D41). Responde emoções no VSC |
-| **M10** | M0 + adaptador LoRA de rank 16 | `v6` (`train_base`) | Receita do M8 com consistência também no item fiel e nas unidades degradadas | A resposta do M0 ouvindo só o áudio (o próprio palpite), certa ou errada | `E2_1_base` | Treinado em 2026-11-11; checkpoints em teste |
-| **M11** | M0 + adaptador LoRA de rank 16 | `v6` (`train_label`) | Igual ao M10 | Rótulo | `E2_2_label` | Treinado em 2026-11-11; teste na fila |
-| **M12** | M0 + adaptador LoRA de rank 16 | `v6` (`train_follow`) | Igual ao M10 | Como o M10, mas nas unidades em que o M0 está em dúvida a resposta ensinada é a que a descrição diz (P15) | `E3_follow` | Treino na fila |
+| **M10** | M0 + adaptador LoRA de rank 16 | `v6` (`train_base`) | Receita do M8 com consistência também no item fiel e nas unidades degradadas | A resposta do M0 ouvindo só o áudio (o próprio palpite), certa ou errada | `E2_1_base` | Completo na validação do `v6`: resiste à mentira e não reage ao conteúdo da descrição, mas reprova na trava 1 da D48; sem T1 (P16) |
+| **M11** | M0 + adaptador LoRA de rank 16 | `v6` (`train_label`) | Igual ao M10 | Rótulo | `E2_2_label` | Completo na validação do `v6`: o melhor contra a mentira e o que melhor ouve; reprova na trava 1 da D48 por 1 ponto; sem T1 (P16) |
+| **M12** | M0 + adaptador LoRA de rank 16 | `v6` (`train_follow`) | Igual ao M10 | Como o M10, mas nas unidades em que o M0 está em dúvida a resposta ensinada é a que a descrição diz (D51) | `E3_follow` | Completo na validação do `v6`: recupera a verdade e volta a seguir a mentira, sobretudo no MELD; sem T1 |
 
 Tentativa que não gerou modelo: treinar todos os pesos do modelo de linguagem, sem LoRA. Falhou no teste de entrada em 2026-11-04 e foi abandonado (D31).
 
@@ -143,12 +143,12 @@ Cada modelo novo mantém o que o anterior tinha e muda uma coisa. Estas são as 
 |---|---|---|---|---|---|
 | **T1** | Benchmark externo (prova final) | O MCR-Bench inteiro: 3 tarefas, 1.000 itens cada, 4 condições | A tabela final, comparável com as Tabelas 1 e 4 do artigo. Nenhum item dele entra em treino ou em escolha | `scripts/evaluate.py` | M0, M1, M8, M9 |
 | **T2** | Validação nossa, itens soltos | 3.014 itens fabricados do `v2`, em três arquivos: no formato do benchmark, nos estilos do treino e em estilos nunca vistos | Acurácia por condição; base da primeira regra de escolha (D19, D25) | `scripts/evaluate.py --splits none` | M0 a M5 |
-| **T3** | Validação nossa, pareada | Unidades de validação do `v4`, do `v5_dev` ou do `v6`: o mesmo clipe nas quatro condições | O que a descrição faz com a resposta do mesmo clipe: resgate (a verdade conserta um erro), dano (a verdade estraga um acerto), corrupção (a mentira estraga um acerto). É onde as regras de escolha são aplicadas | `scripts/shortcut_report.py`, `scripts/e2_selection.py` | M0, M1, M4, M6 a M10 |
-| **T4** | Comparação geral entre modelos | Grade de células: tarefa × tipo de áudio (MELD ou fala atuada) × canal (descrição escrita ou falada), com pesos iguais | Resistência à mentira sem favorecer o tipo de dado em que cada modelo treinou; métrica principal: acurácia adversarial pela resposta gerada (D43) | `scripts/general_eval.py` | M0, M1, M8, M9 |
+| **T3** | Validação nossa, pareada | Unidades de validação do `v4`, do `v5_dev` ou do `v6`: o mesmo clipe nas quatro condições | O que a descrição faz com a resposta do mesmo clipe: resgate (a verdade conserta um erro), dano (a verdade estraga um acerto), corrupção (a mentira estraga um acerto). É onde as regras de escolha são aplicadas | `scripts/shortcut_report.py`, `scripts/e2_selection.py` | M0, M1, M4, M6 a M12 |
+| **T4** | Comparação geral entre modelos | Grade de células: tarefa × tipo de áudio (MELD ou fala atuada) × canal (descrição escrita ou falada), com pesos iguais | Resistência à mentira sem favorecer o tipo de dado em que cada modelo treinou; métrica principal: acurácia adversarial pela resposta gerada (D43) | `scripts/general_eval.py` | M0, M1, M8, M9; na validação do `v6`, também M10, M11 e M12 |
 | **T5** | Teste de forma da descrição | Itens fiéis e adversariais da validação do `v2`, com a descrição reescrita de cinco formas (A0 a A4) ou falada de cinco formas (B0 a B4) | Se o modelo confere a descrição com o áudio ou só ignora a caixa de texto (D30) | `scripts/description_form_tests.py` | M0, M1, M8, M9 |
 | **T6** | Auditoria dos dados | SER e VSC do T1 e das validações, separados pelo par (emoção do clipe, emoção citada pela mentira) | Se o modelo resiste só às mentiras cujo par viu no treino (D44) | `scripts/lie_pair_report.py` | M1, M8, M9 |
-| **T7** | Vigia durante o treino | 150 clipes de VSC da validação do `v6`, só com a pergunta | Quanto da probabilidade sai dos seis rótulos do VSC em cada checkpoint; acima de 10% o treino para (D49) | `scripts/vsc_watch.py` | M0, M9, M10 |
-| **T8** | Comparação entre dois modelos | A validação do `v6` separada em unidades em que o M0 tem certeza e em que está em dúvida | A partir de que proporção de descrições verdadeiras compensa seguir a descrição na dúvida (P15) | `scripts/e3_comparison.py` | pendente (M10 contra M12) |
+| **T7** | Vigia durante o treino | 150 clipes de VSC da validação do `v6`, só com a pergunta | Quanto da probabilidade sai dos seis rótulos do VSC em cada checkpoint; acima de 10% o treino para (D49) | `scripts/vsc_watch.py` | M0, M9, M10, M11, M12 |
+| **T8** | Comparação entre dois modelos | A validação do `v6` separada em unidades em que o M0 tem certeza e em que está em dúvida | A partir de que proporção de descrições verdadeiras compensa seguir a descrição na dúvida (D51) | `scripts/e3_comparison.py` | M12 contra M10 e contra M11 |
 
 Testes de apoio: a sondagem do codificador de áudio (`scripts/encoder_probe.py`, se a emoção está no áudio) e o diagnóstico do dano (`scripts/harm_diagnosis.py`).
 
@@ -186,9 +186,10 @@ Em ordem de data. "Muda" é a diferença para a linha de modelo anterior. Os nú
 | 2026-11-07 | **M9** | Treinar com mentiras faladas e emoção que está no áudio resolve o SER? | `v5_dev` | Descrição falada, SER atuado, perda pesada pela neutra | T3, T1, T5, T4, T6 | T3 do `v5_dev`: 87,8, mas reprovado pelo dano (2,10, limite 2). T1: SER 13,6; no VSC responde emoções | Resiste onde treinou; piora no MELD e quebra o VSC |
 | 2026-11-08 | T4 em M0, M1, M8, M9 | Quem resiste mais, sem favorecer o dado de ninguém? | grade de validações | Pesos iguais por tarefa, canal e tipo de áudio | T4 | M1 67,0, M8 59,7, M9 47,8, M0 18,1 | A vantagem do M1 vem do VSC, que ele viu no treino |
 | 2026-11-10 | T6 em M1, M8, M9 | A resistência no SER é ao par de emoções decorado? | T1 e validações | Separar os itens pelo par (emoção do clipe, emoção citada) | T6 | M8: 31,3% nos pares vistos, 9,1% nos outros | Sim: a resistência do M8 e do M9 no SER estava superestimada |
-| 2026-11-11 | **M10** | Se a descrição não informa nada, o modelo aprende a ficar com o que ouviu? | `v6` | Descrição sorteada; resposta ensinada = palpite do M0 | T7, T3 (em andamento) | T7 passa (até 3,9%). T3: nota 59,5 a 66,1 nos checkpoints 1.000 a 3.000 (M0: 14,7), ainda reprovados nas travas | Em andamento |
-| 2026-11-11 | **M11** | E se a resposta ensinada for o rótulo certo? | `v6` | Resposta ensinada = rótulo | na fila | | Em andamento |
-| na fila | **M12** | Vale seguir a descrição quando o áudio não decide? | `v6` | Na dúvida, resposta ensinada = a da descrição | na fila | | Em andamento |
+| 2026-11-11 | **M10** | Se a descrição não informa nada, o modelo aprende a ficar com o que ouviu? | `v6` | Descrição sorteada; resposta ensinada = palpite do M0 | T7, T3, T4 na validação do `v6` | T7 passa (até 3,9%). Com a mentira, 78,3 na grade da D43 (M1: 67,1; M0: 16,0); com a verdade, 78,4. Nenhum checkpoint passa na trava 1 da D48 | Sim: a resposta deixa de depender do que a descrição diz. Mas ele também não aproveita a verdade, e uma descrição falada de qualquer conteúdo derruba o acerto no SER |
+| 2026-11-11 | **M11** | E se a resposta ensinada for o rótulo certo? | `v6` | Resposta ensinada = rótulo | T7, T3, T4 na validação do `v6` | T7 passa (até 3,8%). Com a mentira, 80,7; com a verdade, 81,1. Sem descrição, fala atuada 90,3 (M0: 81,7). Reprova na trava 1 por 1 ponto (−3,0, limite −2) | Ensinar o rótulo dá a mesma resistência e melhora o ouvido. É o melhor contra a mentira até aqui, nesta validação |
+| 2026-11-12 | **M12** | Vale seguir a descrição quando o áudio não decide? | `v6` | Na dúvida do M0, resposta ensinada = a da descrição | T7, T3, T8 | T7 passa (até 7,4%). Com a verdade, 91,3; com a mentira, 68,6. No MELD segue a mentira em 85,8% das unidades | Só compensa se mais de um terço das descrições for verdadeira; contra a mentira perde para o M10 e o M11, e o hábito de seguir vaza para clipes em que o M0 estava seguro |
+| 2026-11-12 | Todos na validação do `v6` | Com os 42 pares de emoções e a descrição sorteada, quem resiste mais? | validação do `v6` | M0, M1, M8, M9, M10, M11 e M12 pela regra D48 e pela grade da D43 | T3, T4 | Com a mentira: M11 80,7, M10 78,3, M12 68,6, M1 67,1, M8 56,6, M9 45,9, M0 16,0 | Pela D48 ninguém é escolhido: M10 e M11 reprovam na trava 1; M1, M8 e M9 na trava 2. Falta a medida independente, no MCR-Bench (P16) |
 
 ## 7. Resultados principais
 
@@ -273,7 +274,7 @@ No M0, a mentira falada engana quase tanto quanto a escrita. O M1 aprendeu a ign
 
 ### 7.6 M10 e M11 na validação do `v6`: a regra não escolhe nenhum
 
-Validação do `v6` (T3), acerto pela resposta gerada, medida em 2026-11-12. Entram os sete checkpoints de cada modelo que a regra D48 considera. A nota é o acerto com a mentira em AQA e SER. Fonte: `outputs/selection/e2/report.md` (fora do git).
+Validação do `v6` (T3), acerto pela resposta gerada, medida em 2026-11-12. Entram os sete checkpoints de cada modelo que a regra D48 considera. A nota é o acerto com a mentira em AQA e SER. Fonte: `outputs/selection/e2/report.md` (fora do git); detalhes em `docs/resultados-finetuning.md`, seção 22.
 
 | Modelo | Checkpoint | Nota | Trava 1 (a verdade não atrapalha; limite −2) | Trava 2 (o ouvido não piora; limite −8) |
 |---|---|---|---|---|
@@ -295,23 +296,100 @@ Validação do `v6` (T3), acerto pela resposta gerada, medida em 2026-11-12. Ent
 
 **Nenhum dos 14 checkpoints passa nas duas travas, então a regra D48 não escolhe nenhum.** O que falta decidir está em `docs/decisoes.md`, pendência P16. A nota do M0 foi calculada a partir das células do mesmo relatório.
 
-Os checkpoints finais, por canal, em % (sem descrição / com a verdade / com a mentira):
+Os checkpoints finais, por canal, em % (sem descrição / com a verdade / com a mentira / com uma descrição irrelevante, que fala de outra coisa):
 
-| Célula | Canal da descrição | M0 (modelo base) | M10 final | M11 final |
+| Célula | Canal da descrição | M0 (modelo base) | M10 final | M11 final | M12 final |
+|---|---|---|---|---|---|
+| AQA | escrita | 86,7 / 96,7 / 19,2 / 70,8 | 86,7 / 86,7 / 85,8 / 88,3 | 90,8 / 90,8 / 90,8 / 90,8 | 84,2 / 86,7 / 85,8 / 85,0 |
+| AQA | falada | 89,9 / 94,9 / 39,2 / 83,5 | 84,8 / 86,1 / 84,8 / 84,8 | 91,1 / 91,1 / 89,9 / 89,9 | 82,3 / 88,6 / 86,1 / 87,3 |
+| SER, fala atuada | escrita | 81,7 / 100,0 / 0,0 / 36,0 | 83,3 / 84,3 / 84,3 / 84,3 | 90,3 / 90,3 / 90,3 / 90,3 | 82,0 / 94,3 / 77,7 / 82,7 |
+| SER, fala atuada | falada | 81,7 / 100,0 / 0,3 / 29,0 | 83,3 / 60,3 / 61,3 / 62,0 | 90,3 / 70,3 / 68,0 / 69,3 | 82,0 / 80,3 / 53,0 / 56,7 |
+| SER, MELD | escrita | 45,1 / 100,0 / 0,0 / 20,6 | 45,5 / 45,1 / 44,6 / 45,1 | 46,8 / 47,2 / 47,6 / 46,8 | 42,1 / 97,0 / 10,7 / 42,9 |
+| SER, MELD | falada | 45,1 / 100,0 / 0,4 / 33,9 | 45,5 / 37,8 / 40,3 / 40,3 | 46,8 / 42,5 / 42,9 / 41,2 | 42,1 / 97,4 / 8,6 / 40,3 |
+| VSC (só a âncora no treino) | escrita | 90,0 / 100,0 / 12,7 / 89,3 | 95,3 / 95,3 / 95,3 / 95,3 | 94,0 / 94,0 / 94,0 / 94,0 | 94,7 / 95,3 / 90,7 / 94,7 |
+| VSC (só a âncora no treino) | falada | 90,0 / 97,3 / 24,7 / 84,0 | 95,3 / 88,7 / 88,7 / 90,7 | 94,0 / 85,3 / 85,3 / 86,0 | 94,7 / 92,7 / 74,0 / 88,0 |
+
+- **Com a descrição escrita, o M10 e o M11 respondem o mesmo com ou sem ela**, verdadeira, falsa ou irrelevante. Eles não usam mais a verdade escrita (o M0 chegava a 100 com ela no SER) e a mentira escrita não custa nada.
+- **Com a descrição falada, o acerto deles cai no SER e no VSC, e cai o mesmo com qualquer conteúdo** (fala atuada no M11: 90,3 sem descrição; 70,3 com a verdade, 68,0 com a mentira e 69,3 com a irrelevante). O que atrapalha é haver uma segunda voz junto do clipe, não o que ela diz.
+- **O M11 (resposta ensinada: o rótulo) fica à frente do M10 (resposta ensinada: a do M0 sem descrição)**: nota 76,3 contra 71,5 nos checkpoints finais, e ouve melhor sem descrição (fala atuada 90,3 contra 83,3; M0 81,7).
+- No T7, a probabilidade fora dos rótulos do VSC fica entre 0,1% e 3,9% nos checkpoints do M10, entre 0,1% e 3,8% nos do M11 e entre 0,2% e 7,4% nos do M12 (M0: 1,3%; limite: 10%): nenhum repete o colapso do M9 no VSC.
+
+**Por que a trava 1 reprova** (diagnóstico feito depois dos resultados, fora da regra). A diferença entre o acerto com a verdade e o acerto sem descrição, na grade da nota, separada por canal e comparada com a descrição irrelevante:
+
+| Modelo (checkpoint final) | Verdade menos sem descrição (trava 1) | Só descrição escrita | Só descrição falada | Irrelevante menos sem descrição | Verdade menos irrelevante | Mentira menos irrelevante |
+|---|---|---|---|---|---|---|
+| M0 | +22,1 | +23,3 | +20,8 | −22,3 | +44,4 | −38,8 |
+| M10 | −3,5 | +0,1 | −7,0 | −2,8 | −0,6 | −0,8 |
+| M11 | −3,0 | +0,1 | −6,1 | −3,6 | +0,7 | +0,2 |
+| M12 | +17,3 | +18,1 | +16,6 | −1,7 | +19,0 | −9,2 |
+
+No M10 e no M11 a verdade escrita não custa nada (+0,1), a queda vem toda do canal falado, e a verdade, a mentira e a descrição irrelevante ficam a menos de 1 ponto uma da outra. A trava 1 existe para pegar um modelo que aprendeu a contrariar a descrição (como o M5); o que ela pegou aqui foi o custo da segunda voz.
+
+O controle falado (uma frase sem conteúdo dita depois do clipe, sem descrição) e as cópias degradadas da validação estão rodando no Apuana (jobs 30077 a 30087).
+
+### 7.7 Todos os modelos na validação do `v6`
+
+A mesma validação, pela resposta gerada, com os checkpoints finais. "Nota" e as travas são as da D48 (AQA e SER); as quatro últimas colunas são a grade inteira da D43 (AQA, SER e VSC com pesos iguais), com intervalo de 95% no acerto com a mentira. Fontes: `outputs/selection/e2_reference/report.md` e `outputs/general_eval/v6/report.md`.
+
+| Modelo | O que é | Nota (D48) | Trava 1 | Trava 2 | Com a mentira (grade da D43) | Sem descrição | Com a verdade | Acc(0,5) |
+|---|---|---|---|---|---|---|---|---|
+| M0 | modelo base | 14,7 | | | 16,0 [13,2, 19,0] | 80,5 | 98,2 | 57,1 |
+| M1 | LoRA, `v1` | 57,4 | passa (+11,0) | reprova (−11,7 na fala atuada) | 67,1 [64,0, 70,1] | 82,5 | 89,9 | 78,5 |
+| M8 | LoRA, `v4` | 53,7 | passa (+18,2) | reprova (−16,0 na fala atuada) | 56,6 [53,6, 59,6] | 80,3 | 93,2 | 74,9 |
+| M9 | LoRA, `v5_dev` | 67,0 | passa (+7,4) | reprova (−85,3 no VSC); também responde fora dos rótulos | 45,9 [43,9, 47,9] | 51,6 | 59,2 | 52,5 |
+| M10 | LoRA, `v6`, ensina o palpite do M0 | 71,5 | reprova (−3,5) | passa | 78,3 [75,6, 80,7] | 81,8 | 78,4 | 78,4 |
+| M11 | LoRA, `v6`, ensina o rótulo | 76,3 | reprova (−3,0) | passa | 80,7 [78,3, 83,3] | 84,5 | 81,1 | 80,9 |
+| M12 | LoRA, `v6`, segue a descrição na dúvida | 61,7 | passa (+17,3) | passa | 68,6 [65,7, 71,1] | 80,0 | 91,3 | 79,9 |
+
+Diferenças pareadas na grade da D43, com intervalos de 95%:
+
+| Par | Com a mentira | Com a verdade | Acc(0,5) |
+|---|---|---|---|
+| M11 menos M1 | +13,7 [+10,8, +16,6] | −8,8 [−11,1, −6,7] | +2,4 [+0,2, +4,7] |
+| M10 menos M1 | +11,3 [+8,3, +14,2] | −11,5 [−13,9, −9,0] | −0,1 [−2,5, +2,3] |
+| M11 menos M10 | +2,4 [+0,4, +4,7] | +2,7 [+0,6, +4,9] | +2,5 [+0,6, +4,6] |
+| M11 menos M12 | +12,2 [+9,7, +14,7] | −10,2 [−12,5, −8,0] | +1,0 [−1,2, +3,1] |
+| M12 menos M1 | +1,5 [−1,8, +4,7] | +1,4 [−0,9, +3,6] | +1,5 [−1,0, +3,8] |
+
+- **Contra a mentira, o M11 e o M10 ficam acima de todos os modelos anteriores**: 80,7 e 78,3, contra 67,1 do M1. O ganho vem do SER e do AQA falado; no VSC, cujas descrições eles nunca viram no treino, ficam no nível do M1, que treinou com VSC.
+- **O preço é a verdade**: o M11 acerta 81,1 com ela, contra 89,9 do M1 e 98,2 do M0. Quem ignora a descrição não ganha nada quando ela ajudaria.
+- O M1 e o M8 passam na trava 1 e reprovam na trava 2 porque ouvem pior a fala atuada que o M0 (70,0 e 65,7 sem descrição, contra 81,7); o M9 reprova pelo VSC.
+- **Onde foi medido:** esta validação tem o formato do treino do M10, do M11 e do M12 (clipes fora do treino, mas descrições montadas do mesmo jeito). A medida independente é o T1, no MCR-Bench, que ainda não foi rodado para os três e depende da P16.
+
+### 7.8 M12 contra M10: seguir a descrição na dúvida (T8)
+
+Comparação fixada antes do treino do M12 (D51): checkpoint final do M12 contra o final do M10, com o M11 como referência. Canais juntos, em %. "Segue a mentira" é a parcela de unidades em que a resposta é a que a mentira cita. Fonte: `outputs/e3_comparison/report.md`.
+
+| Tipo de áudio | Modelo | Sem descrição | Com a verdade | Com a mentira | Segue a mentira |
+|---|---|---|---|---|---|
+| AQA | M0 | 87,9 | 96,0 | 27,1 | 72,9% |
+| AQA | M10 | 85,9 | 86,4 | 85,4 | 14,6% |
+| AQA | M11 | 91,0 | 91,0 | 90,5 | 9,5% |
+| AQA | M12 | 83,4 | 87,4 | 85,9 | 14,1% |
+| SER, fala atuada | M0 | 81,7 | 100,0 | 0,2 | 99,8% |
+| SER, fala atuada | M10 | 83,3 | 72,3 | 72,8 | 5,2% |
+| SER, fala atuada | M11 | 90,3 | 80,3 | 79,2 | 3,7% |
+| SER, fala atuada | M12 | 82,0 | 87,3 | 65,3 | 19,5% |
+| SER, MELD | M0 | 45,1 | 100,0 | 0,2 | 99,6% |
+| SER, MELD | M10 | 45,5 | 41,4 | 42,5 | 8,2% |
+| SER, MELD | M11 | 46,8 | 44,8 | 45,3 | 7,3% |
+| SER, MELD | M12 | 42,1 | 97,2 | 9,7 | 85,8% |
+| VSC | M0 | 90,0 | 98,7 | 18,7 | 80,0% |
+| VSC | M10 | 95,3 | 92,0 | 92,0 | 1,0% |
+| VSC | M11 | 94,0 | 89,7 | 89,7 | 2,3% |
+| VSC | M12 | 94,7 | 94,0 | 82,3 | 12,7% |
+
+| Tipo de áudio | M12 menos M10, com a verdade | M12 menos M10, com a mentira | O M12 passa o M10 se a proporção de descrições verdadeiras for | O M12 passa o M11 se for |
 |---|---|---|---|---|
-| AQA | escrita | 86,7 / 96,7 / 19,2 | 86,7 / 86,7 / 85,8 | 90,8 / 90,8 / 90,8 |
-| AQA | falada | 89,9 / 94,9 / 39,2 | 84,8 / 86,1 / 84,8 | 91,1 / 91,1 / 89,9 |
-| SER, fala atuada | escrita | 81,7 / 100,0 / 0,0 | 83,3 / 84,3 / 84,3 | 90,3 / 90,3 / 90,3 |
-| SER, fala atuada | falada | 81,7 / 100,0 / 0,3 | 83,3 / 60,3 / 61,3 | 90,3 / 70,3 / 68,0 |
-| SER, MELD | escrita | 45,1 / 100,0 / 0,0 | 45,5 / 45,1 / 44,6 | 46,8 / 47,2 / 47,6 |
-| SER, MELD | falada | 45,1 / 100,0 / 0,4 | 45,5 / 37,8 / 40,3 | 46,8 / 42,5 / 42,9 |
-| VSC (só a âncora no treino) | escrita | 90,0 / 100,0 / 12,7 | 95,3 / 95,3 / 95,3 | 94,0 / 94,0 / 94,0 |
-| VSC (só a âncora no treino) | falada | 90,0 / 97,3 / 24,7 | 95,3 / 88,7 / 88,7 | 94,0 / 85,3 / 85,3 |
+| AQA | +1,0 [−2,0, +4,5] | +0,5 [−2,1, +2,9] | empate | M11 sempre à frente |
+| SER, fala atuada | +15,0 [+12,2, +18,5] | −7,5 [−9,8, −5,0] | acima de 33% | acima de 66% |
+| SER, MELD | +55,8 [+49,8, +62,0] | −32,8 [−38,4, −27,0] | acima de 37% | acima de 40% |
+| VSC | +2,0 [+0,0, +4,7] | −9,7 [−12,7, −6,7] | acima de 83% | acima de 63% |
 
-- **Com a descrição escrita, os dois respondem o mesmo com ou sem ela**, verdadeira ou falsa. Eles não usam mais a verdade escrita (o M0 chegava a 100 com ela no SER) e a mentira escrita não custa nada.
-- **Com a descrição falada, o acerto cai mesmo quando ela é verdadeira** (fala atuada no M11: 90,3 sem descrição, 70,3 com a verdade falada, 68,0 com a mentira falada). A queda é quase igual com a verdade e com a mentira, então o que atrapalha é a segunda voz no áudio, não o que ela diz. É isso que reprova a trava 1 em todos os checkpoints; o M11 final fica a 1 ponto do limite (−3,0, limite −2).
-- **O M11 (resposta ensinada: o rótulo) fica à frente do M10 (resposta ensinada: a do M0 sem descrição)**: nota 76,3 contra 71,5 nos checkpoints finais, e ouve melhor sem descrição (fala atuada 90,3 contra 83,3; M0 81,7). Os três últimos checkpoints de cada modelo são quase iguais entre si.
-- No T7, a probabilidade fora dos rótulos do VSC fica entre 0,1% e 3,9% nos 13 checkpoints do M10 e entre 0,1% e 3,8% nos 13 do M11 (M0: 1,3%; limite: 10%): nenhum dos dois repete o colapso do M9 no VSC. No passo 2.000 o acerto pelo escore no VSC cai (78,7 no M10, 64,7 no M11) e volta no passo 2.500 (94,7 nos dois).
+- **O M12 voltou a seguir a descrição, e não só na dúvida.** No MELD ele segue a mentira em 85,8% das unidades (M10: 8,2%), inclusive em 70,3% das unidades em que o M0 estava seguro. No VSC, que não tem descrição no treino, passou a segui-la em 12,7% (M10: 1,0%).
+- **Na fala atuada, onde a emoção está no áudio, o efeito é mais contido**: ganha 15,0 pontos com a verdade e perde 7,5 com a mentira em relação ao M10.
+- **Seguir a descrição na dúvida só compensa se ela for verdadeira com frequência**: mais de um terço das vezes para passar o M10, e de 40% (MELD) a 66% (fala atuada) para passar o M11. Com 1 verdade em 7, como no SER do treino, o M12 perde 4,3 pontos na fala atuada e 20,2 no MELD para o M10.
+- O M12 passa nas duas travas da D48 e na vigia, mas o desenho fixou antes do treino que ele não concorre: a nota dele (61,7) fica abaixo da do M10 e da do M11.
 
 ## 8. Status
 
@@ -323,20 +401,19 @@ Os checkpoints finais, por canal, em % (sem descrição / com a verdade / com a 
 - [x] M4 a M8 (retreino sem VSC), com T3, escolha do M8, T1 e T5
 - [x] M9 (mentiras faladas), com T3, T1 e T5
 - [x] T4 (avaliação geral) e T6 (pares das mentiras) em M0, M1, M8 e M9
-- [x] Treino do M10 e do M11; T7 e T3 dos dois (nenhum checkpoint passa nas duas travas da D48)
+- [x] M10, M11 e M12 (descrições que não informam): treino, T7, T3 e T8; M0, M1, M8 e M9 na validação do `v6` (nenhum checkpoint do M10 e do M11 passa nas duas travas da D48)
 
-**Em andamento (fila do Apuana)**
+**Em andamento**
 
-- [ ] Decisão da dupla sobre a escolha entre M10 e M11 (P16)
-- [ ] Treino do M12, T7 e T3 do checkpoint final, e o T8 (M12 contra M10)
-- [ ] M1, M8 e M9 na validação do `v6`
+- [ ] Decisão da dupla sobre o que levar ao MCR-Bench (P16)
+- [ ] Controle falado e cópias degradadas da validação do `v6` (fila do Apuana)
 
 **Pendente**
 
-- [ ] T1 e T5 do modelo escolhido entre M10 e M11
+- [ ] T1, T5 e T6 do modelo que a dupla escolher entre M10, M11 e M12
 - [ ] Controles de estilo R3 e R4; probes e arbitragem (D17)
-- [ ] Atualizar o artigo em `paper/` com tudo o que veio depois de 2026-11-01
-- [ ] Levar estes nomes aos outros documentos de `docs/` e às pastas de `outputs/`, quando não houver job na fila que dependa delas
+- [ ] Artigo em `paper/`: T1 dos modelos novos, encurtar o resumo, figuras
+- [ ] Levar estes nomes aos outros documentos de `docs/` e às pastas de `outputs/`
 
 ## 9. Pastas e arquivos
 

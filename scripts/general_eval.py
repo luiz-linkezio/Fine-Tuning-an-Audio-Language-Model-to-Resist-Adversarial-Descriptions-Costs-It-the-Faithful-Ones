@@ -216,6 +216,11 @@ def signed(entry):
     return text if low is None else f"{text} [{low:+.1f}, {high:+.1f}]"
 
 
+def share(value):
+    """A share of the resamples in percent; a dash when the subset has no unit to resample."""
+    return "-" if value is None else f"{100 * value:.1f}%"
+
+
 def table(header, rows):
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     return lines + ["| " + " | ".join(str(cell) for cell in row) + " |" for row in rows]
@@ -273,7 +278,7 @@ def subset_lines(subset, report, models):
             [
                 [pair]
                 + [signed(diff[m]) for m, _ in REPORT_METRICS]
-                + [f"{100 * diff[general.PRIMARY]['share_ahead']:.1f}%"]
+                + [share(diff[general.PRIMARY]["share_ahead"])]
                 for pair, diff in report["differences"].items()
             ],
         )
