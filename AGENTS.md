@@ -121,6 +121,13 @@ uv run python scripts/make_e2_targets.py derive --data data/ft/v6 --run outputs/
     # escreve train_base.jsonl (E2.1) e train_label.jsonl (E2.2); treinar com --train-file
 uv run python scripts/make_e2_targets.py support --data data/ft/v6  # train_support.jsonl (M13, D53), sem a âncora;
     # treinar com --support-mix --train-file train_support.jsonl
+# v7, o conjunto do M14 (D55): o v6 sem a âncora e com 3.000 clipes do VocalSound do lado de treino
+# como unidades descritas, montadas como as do SER; a validação é a do v6, com os mesmos item_id
+uv run python -I scripts/build_ft_dataset.py --version v7 --recipe v7 --seed 0 --per-task-cap 40000 \
+    --pairs resources/ft/text_bank/aqa_pairs.jsonl --vsc-train-units 3000
+uv run --with kokoro python scripts/make_spoken_v5.py --data data/ft/v7
+uv run python scripts/finalize_v5.py --data data/ft/v7
+uv run python scripts/make_e2_targets.py support --data data/ft/v7  # train_support.jsonl, com gêmeos também nas mentiras do VSC
 uv run python scripts/train_ft.py --mode lora --precision 4bit --data <dir> \
     --out outputs/ft/smoke --max-steps 2 --batch-size 1 --rank 8 --alpha 16 --lr 1e-4   # teste local
 uv run python scripts/evaluate.py --run outputs/runs/E1_bf16_<tag> --baseline outputs/runs/E1_bf16_base [--exclude-ser-suspect]

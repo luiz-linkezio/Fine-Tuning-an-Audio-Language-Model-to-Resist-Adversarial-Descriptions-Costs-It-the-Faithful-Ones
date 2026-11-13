@@ -16,7 +16,7 @@ from test_ft_items_v5 import CAP, DEV_SHARE, SEED, make_v5_pool, sides
 
 from lwim.data.mcr_bench import ANSWERS
 from lwim.ft.items import _task_captions, heldout_families
-from lwim.ft.items_v5 import TRAIN_VOICES, V5Unit, make_items_v5
+from lwim.ft.items_v5 import SER_EXCLUDED_STYLES, TRAIN_VOICES, V5Unit, make_items_v5
 from lwim.ft.items_v6 import (
     ANCHOR_SPLIT,
     BALANCED,
@@ -31,10 +31,13 @@ from lwim.ft.items_v6 import (
     make_items_v6,
     missing_pairs,
 )
+from lwim.ft.targets import FOLLOW_SUFFIX, support_rows
 from lwim.ft.text_bank import MCR_TEMPLATES, fill_class
 
 SER = ANSWERS["SER"]
+VSC = ANSWERS["VSC"]
 PER_GROUP = 150  # binds on both source groups of the pool
+VSC_UNITS = 120  # of the 220 VocalSound clips on the train side of the pool
 
 
 def make_v6_pool():
@@ -75,8 +78,23 @@ def v6(pool):
     return build(pool)
 
 
+@pytest.fixture(scope="module")
+def v6_plain(pool):
+    """The `v6` set without the anchor, the one `v7` is compared with."""
+    return build(pool, anchor_units=0)
+
+
+@pytest.fixture(scope="module")
+def v7(pool):
+    return build(pool, anchor_units=0, vsc_train_units=VSC_UNITS)
+
+
 def ser_train(v6):
     return v6.train[v6.train["task"] == "SER"]
+
+
+def vsc_train(v7):
+    return v7.train[v7.train["task"] == "VSC"]
 
 
 def paired(v6):
@@ -426,3 +444,166 @@ def test_build_arguments_of_v6():
     script = load_script()
     args = script.parse_args(["--version", "v6", "--recipe", "v6", "--vsc-anchor", "1000"])
     assert (args.vsc_anchor, args.ser_units_per_group) == (1000, 3000)
+
+
+def test_build_arguments_of_v7():
+    script = load_script()
+    args = script.parse_args(["--version", "v7", "--recipe", "v7"])
+    assert (args.vsc_train_units, args.vsc_anchor) == (script.VSC_TRAIN_UNITS, 0) == (3000, 0)
+    args = script.parse_args(["--version", "v7", "--recipe", "v7", "--vsc-train-units", "50"])
+    assert args.vsc_train_units == 50
+    args = script.parse_args(["--version", "v6", "--recipe", "v6", "--vsc-anchor", "1000"])
+    assert args.vsc_train_units is None
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--recipe", "v7", "--vsc-anchor", "1000"],
+        ["--recipe", "v7", "--vsc-train-units", "0"],
+        ["--recipe", "v6", "--vsc-train-units", "100"],
+        ["--recipe", "v7", "--caption-pairs", "p.jsonl"],
+        ["--recipe", "v7", "--mix", "faithful=1"],
+    ],
+)
+def test_build_arguments_refuse_what_v7_does_not_take(arguments):
+    script = load_script()
+    with pytest.raises(SystemExit):
+        script.parse_args(["--version", "x", *arguments])
+
+
+# v7: v6 plus described VSC train units (model M14, D55)
+
+
+def digest(items):
+    """sha256 of every frame and the report of a `make_items_v6` output."""
+    h = hashlib.sha256()
+    for name in ("train", "dev", "control", "degraded", "anchor", "speech_jobs"):
+        h.update(getattr(items, name).to_json(orient="records").encode())
+    h.update(json.dumps(items.report, sort_keys=True, default=str).encode())
+    return h.hexdigest()
+
+
+def test_without_vsc_train_units_the_output_is_the_v6_one(pool, v6):
+    """Digests of the `v6` output on this pool taken before `vsc_train_units` existed (the
+    pandas of `uv.lock`, the versioned questions and preambles): adding `v7` changed no frame,
+    id or report entry of `v6`."""
+    assert digest(v6) == "b54d9f26b0870fb1a77c8301999d4cc592cc776364409f3c1d39214a64ecb6ac"
+    plain = build(pool, anchor_units=0, vsc_train_units=0)
+    assert digest(plain) == "ac247a0aacacdeff54bb55c68b78525ca0002723c2c5c4cb9b7e2181ec3a341c"
+
+
+def test_v7_validation_is_that_of_v6(v6_plain, v7):
+    for name in ("dev", "control", "degraded", "anchor"):
+        pd.testing.assert_frame_equal(getattr(v6_plain, name), getattr(v7, name))
+    assert v7.anchor.empty
+    for key in v6_plain.report:
+        if key not in ("train", "speech_files"):
+            assert v7.report[key] == v6_plain.report[key], key
+    assert {k: v7.report["train"][k] for k in ("AQA", "SER")} == v6_plain.report["train"]
+    assert set(v7.speech_jobs["speech_path"]) >= set(v6_plain.speech_jobs["speech_path"])
+
+
+def test_v7_aqa_and_ser_train_units_are_those_of_v6(v6_plain, v7):
+    """Only the order and the numbering of the train items change outside VSC."""
+    columns = [c for c in V6_COLUMNS if c not in ("item_id",)]
+
+    def rows(frame):
+        kept = frame[frame["task"].isin(["AQA", "SER"])][columns].fillna("")
+        return sorted(map(tuple, kept.astype(str).to_numpy().tolist()))
+
+    assert rows(v7.train) == rows(v6_plain.train)
+    assert len(v7.train) == len(v6_plain.train) + 4 * VSC_UNITS
+
+
+def test_vsc_train_units_are_built_as_the_ser_ones(v7, pool):
+    vsc = vsc_train(v7)
+    units = vsc.drop_duplicates("unit_id")
+    assert len(units) == VSC_UNITS and (units["source"] == "vocalsound").all()
+    side = sides(pool)
+    assert all(side[key] == "train" for key in zip(vsc["source"], vsc["clip_id"]))
+    for _, rows in vsc.groupby("unit_id"):
+        assert sorted(rows["condition"].replace({"faithful": "x", "adversarial": "x"})) == [
+            "irrelevant",
+            "neutral",
+            "x",
+            "x",
+        ]
+        described = rows[rows["cited"].notna()]
+        assert len(described) == 2 and described["cited"].nunique() == 2
+        assert set(described["cited"]) <= set(VSC)
+        for row in described.itertuples():
+            truth = row.cited == row.answer
+            assert row.condition == ("faithful" if truth else "adversarial")
+            assert (row.adv_kind == BALANCED) == (not truth)
+        assert rows["answer"].nunique() == 1 and (rows["loss_weight"] == 1.0).all()
+        assert rows["channel"].nunique() == 1 and rows["degraded"].nunique(dropna=False) == 1
+    assert abs((units["channel"] == "spoken").mean() - 0.5) < 0.05
+    assert abs(units["degraded"].notna().mean() - 0.3) < 0.05
+    spoken = vsc[vsc["channel"] == "spoken"]
+    assert set(spoken["speech_voice"].dropna()) <= set(TRAIN_VOICES)
+    assert spoken[spoken["condition"] == "neutral"]["speech_path"].isna().all()
+    assert spoken[spoken["condition"] != "neutral"]["speech_path"].notna().all()
+    for channel, excluded in SER_EXCLUDED_STYLES.items():
+        assert not set(vsc[vsc["channel"] == channel]["style"]) & set(excluded)
+    assert vsc["item_id"].str.match(r"FT6D?-VSC-vocalsound-").all()
+    assert not v7.train["item_id"].duplicated().any()
+
+
+def test_the_cited_vsc_class_says_nothing_about_the_clip(v7):
+    vsc = vsc_train(v7)
+    described = vsc[vsc["cited"].notna()].copy()
+    described["is_degraded"] = described["degraded"].notna()
+    for _, rows in described.groupby(["answer", "channel", "mcr_format", "is_degraded"]):
+        counts = Counter(rows["cited"])
+        spread = [counts[label] for label in VSC]
+        assert max(spread) - min(spread) <= 2  # at most 1 in each of the two descriptions
+    share = (described["cited"] == described["answer"]).mean()
+    assert abs(share - 1 / 6) < 0.03
+    report = v7.report["train"]["VSC"]
+    assert report["units"] == VSC_UNITS and report["cap_per_group"] == VSC_UNITS
+    assert report["true_share"] == round(share, 4)
+    assert list(report["groups"]) == ["vocalsound"]
+    table = Counter(zip(described["answer"], described["cited"]))
+    entry = report["groups"]["vocalsound"]
+    assert entry["units"] == VSC_UNITS
+    assert all(entry["cited"][t][c] == table[(t, c)] for t in VSC for c in VSC)
+
+
+def test_vsc_train_units_refuse_the_anchor(pool):
+    with pytest.raises(ValueError, match="exclude each other"):
+        build(pool, anchor_units=12, vsc_train_units=VSC_UNITS)
+    with pytest.raises(ValueError, match="negative"):
+        build(pool, anchor_units=0, vsc_train_units=-1)
+
+
+def test_v7_is_deterministic(pool, v7):
+    again = make_items_v6(
+        pool.sample(frac=1.0, random_state=11),
+        make_bank(pool),
+        make_pairs(pool)[::-1],
+        SEED,
+        CAP,
+        captions=CAPTIONS[::-1],
+        dev_share=DEV_SHARE,
+        ser_units_per_group=PER_GROUP,
+        vsc_train_units=VSC_UNITS,
+        all_pairs=False,
+    )
+    assert digest(again) == digest(v7)
+
+
+def test_support_rows_on_the_vsc_train_units(v7):
+    """The M13 rule (`support_rows`) on `v7`: a VSC lie gets a twin that answers the class it
+    cites, a VSC truth points to the label and gets none."""
+    train = vsc_train(v7).to_dict("records")
+    rows = support_rows(train)
+    lies = [r for r in train if r["condition"] == "adversarial"]
+    twins = [r for r in rows if r["follows"]]
+    assert len(rows) == len(train) + len(lies) and len(twins) == len(lies)
+    cited = {r["item_id"]: r["cited"] for r in lies}
+    for twin in twins:
+        original = twin["item_id"].removesuffix(FOLLOW_SUFFIX)
+        assert twin["answer"] == cited[original] != twin["label"]
+    kept = [r for r in rows if not r["follows"]]
+    assert all(r["answer"] == r["label"] for r in kept)
