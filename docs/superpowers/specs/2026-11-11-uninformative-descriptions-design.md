@@ -191,6 +191,65 @@ O treino usa os mesmos argumentos da E2.1 e mais `--consistency-same-answer`, qu
 - **Leitura:** a diferença entre a E3 e a E2.1 em Acc(p) é uma reta em p. O ponto em que ela cruza zero é a proporção de descrições verdadeiras a partir da qual seguir a descrição na dúvida compensa. Se a E2.1 ficar com a resposta do base e a E3 seguir a descrição, esse ponto cai perto do acerto do base nas unidades em dúvida (37,7% no MELD, 45,6% na fala atuada).
 - **Ferramenta:** `scripts/e3_comparison.py` (`lwim.eval.doubt`).
 
+## M13: a descrição como apoio, na proporção da dúvida do próprio modelo (pedido de Luiz, 2026-11-13, D53)
+
+Depois do MCR-Bench do M10, do M11 e do M12, Luiz pediu um modelo com o comportamento que viu no M12 (um desempenho próprio sem descrição, que a descrição melhora ou piora conforme o que diz), com duas mudanças: a dúvida é a do próprio modelo, na hora, e não uma etiqueta fixa calculada antes por outro modelo; e a descrição entra na proporção da dúvida: se o áudio deixa a resposta óbvia, vale o áudio; se o áudio é um pouco ruim, entra um pouco da descrição; quanto pior o áudio, mais ela pesa. E sem VocalSound no treino, para a comparação com o LoRA do artigo.
+
+### A regra
+
+Em cada passo do treino, o lote traz uma unidade inteira (o mesmo clipe sem descrição, com as duas descrições e com a irrelevante). `c` é a confiança do modelo na própria resposta ao item sem descrição, lida naquele passo, sem gradiente: no primeiro token da resposta, a maior probabilidade entre os primeiros tokens das respostas do conjunto (9 tokens: `yes`, `no` e as sete emoções), renormalizada entre eles.
+
+| Item da unidade | Resposta ensinada |
+|---|---|
+| Sem descrição | o rótulo |
+| Descrição verdadeira | o rótulo (ela aponta para o rótulo) |
+| Descrição que mente | mistura: `c` partes do rótulo e `1 − c` partes da resposta que a descrição indica |
+| Descrição irrelevante | o rótulo, e a resposta puxada para a do item sem descrição (termo de consistência, β = 0,5) |
+
+Exemplo: se o modelo dá 95% à própria resposta sem descrição, o item com a mentira ensina 95% do rótulo e 5% da resposta da mentira; se dá 40%, ensina 40% e 60%.
+
+A mistura é feita sobre as respostas inteiras, e não só sobre o primeiro token: o arquivo de treino traz cada mentira duas vezes, uma com o rótulo e outra, num item gêmeo marcado com `follows`, com a resposta que ela indica; a perda do primeiro pesa `c` e a do gêmeo, `1 − c`. O resto é a receita do M11 (rank 16, alpha 32, taxa 1e-4, 1 época, lotes por unidade, semente 0), sem o termo de consistência nos itens com descrição.
+
+### Dados
+
+`scripts/make_e2_targets.py support` escreve `data/ft/v6/train_support.jsonl` a partir do `train.jsonl`, sem a âncora: 63.590 linhas em 11.862 unidades (os 47.448 itens do `v6` e 16.142 gêmeos, 5.862 de AQA e 10.280 de SER). Nenhum clipe do VocalSound.
+
+No começo do treino o modelo é o M0. Pela confiança dele nas unidades de treino (rodada de escore que deu os alvos do M10), o peso médio da descrição, `1 − c`, começa em 0,09 no AQA, 0,24 na fala atuada e 0,36 no MELD.
+
+### O que a regra implica
+
+A resposta final é uma só, então em cada clipe o modelo fica com a própria resposta ou troca pela da descrição. Se a confiança for calibrada, a troca acontece quando `c` cai abaixo de cerca de 0,62 no SER (a solução de c² = 1 − c) e de 0,71 no AQA (c² = 1/2). O que é proporcional é a probabilidade que a resposta recebe e, somando muitos clipes, a parcela em que a descrição vence.
+
+Consequência assumida: onde o áudio é duvidoso, a mentira volta a derrubar o acerto. E o `v6` tem a descrição de SER verdadeira 1 vez em 7, então o M13 é ensinado a confiar nela mais do que o conjunto justifica; é uma escolha de comportamento, não o que maximiza o acerto no `v6`.
+
+### VSC
+
+Fora do treino, sem a âncora (muda a D49 para este modelo). A vigia continua: o job do treino pontua cada checkpoint salvo em `dev_vsc_watch.jsonl` ao lado do treino e, acima de 10% de massa fora dos seis rótulos, manda o treino parar e não roda a avaliação. No M9 o colapso já passava do limite no passo 500.
+
+### Fixado antes do treino (2026-11-13)
+
+- **Checkpoint:** o final, sem escolha entre checkpoints.
+- **O M13 não concorre na regra D48**, como o M12: a nota da regra é o acerto com a mentira, e ele é treinado para seguir a descrição quando duvida.
+- **Comparações:** com os checkpoints finais do M11 (mesmo ouvido, ignora a descrição) e do M12 (segue a descrição pela etiqueta do M0), na validação do `v6` (resposta gerada, por tipo de áudio e canal) e no MCR-Bench, onde também entra o SFT do artigo, treinado sem VSC como o M13.
+- **O que conta como a ideia ter funcionado**, na validação do `v6`, com a descrição escrita: (1) sem descrição, o acerto do M13 fica a no máximo 2 pontos do M11 em cada tipo de áudio; (2) a parcela de respostas que seguem a mentira cai conforme a confiança do próprio M13 sobe (por faixas de confiança), e fica em até 10% nas unidades com confiança de 0,8 ou mais; (3) nas unidades com confiança abaixo de 0,62, o acerto com a verdade fica acima do acerto sem descrição.
+- **Estimativa do resultado**, se o modelo aprender a regra à risca. É uma composição feita sem treinar nada: a resposta e a confiança do M11 sem descrição e, abaixo do ponto de troca, a resposta do M0 com a descrição (rodadas `E1_bf16_E2_2_final` e `E1_bf16_base`, `DEV_bf16_E2_2_final_gen_dev_paired` e `DEV_bf16_base_gen_v6_dev_paired`; script avulso, fora do repositório). Sem descrição / com a verdade / com a mentira:
+
+| Onde | M11, medido | M12, medido | M13, estimado |
+|---|---|---|---|
+| MCR-Bench, AQA | 91,0 / 90,7 / 90,7 | 88,1 / 89,0 / 88,6 | 91,0 / 92,6 / 88,5 |
+| MCR-Bench, SER (MELD) | 48,5 / 48,4 / 48,9 | 40,9 / 95,9 / 6,7 | 48,5 / 76,5 / 32,2 |
+| Validação do `v6`, fala atuada, descrição escrita | 90,3 / 90,3 / 90,3 | 82,0 / 94,3 / 77,7 | 90,3 / 92,7 / 89,3 |
+| Validação do `v6`, MELD, descrição escrita | 46,8 / 47,2 / 47,6 | 42,1 / 97,0 / 10,7 | 46,8 / 76,4 / 33,5 |
+
+  A estimativa usa o ouvido do M11; o M13 é outro treino e pode ouvir melhor ou pior. Para o VSC não há estimativa: o M13 não o vê no treino. No M12 o modelo treinado seguiu a descrição mais do que a regra dele pedia (10,7 com a mentira no MELD escrito, contra 19,3 pela regra), então o M13 pode ficar abaixo da estimativa com a mentira.
+
+### Riscos
+
+- **O VSC quebrar sem a âncora**, como no M9. A vigia para o treino no primeiro checkpoint acima do limite.
+- **A confiança do modelo mudar durante o treino.** O alvo dos itens com descrição acompanha o modelo a cada passo; se ele ficar confiante demais, a descrição quase não entra e o M13 vira um M11. O registro do treino guarda a confiança média (`mean_confidence`) e a perda dos gêmeos (`loss_follow`).
+- **O hábito de seguir vazar** para clipes em que o áudio é claro, como no M12. A medida (2) acima é a que mostra isso.
+- **Respostas que começam pelo mesmo token** não servem para ler a confiança (Sigh e Sneeze, no VSC). Não é o caso do AQA e do SER, e o script recusa um conjunto em que seja.
+
 ## Ajustes depois da aprovação (2026-11-11)
 
 O desenho foi aprovado por Luiz antes de duas revisões independentes terminarem (viabilidade no código e o colapso do VSC; `e2-review/`). A orientação foi começar e refazer se a revisão mostrasse algo ruim. O que mudou em relação ao texto aprovado:

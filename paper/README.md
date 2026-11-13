@@ -63,7 +63,7 @@ como está.
 
 ## Pendente antes de entregar
 
-- Incluir a bateria de forma da descrição (T5) do M11 quando rodar (D52).
+- Incluir o M13 (D53) quando o treino e a avaliação terminarem.
 - Incluir os controles R3 e R4 quando existirem.
 - Leitura final da dupla.
 
