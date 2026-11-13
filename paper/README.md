@@ -63,7 +63,7 @@ como está.
 
 ## Pendente antes de entregar
 
-- Incluir o M13 (D53) quando o treino e a avaliação terminarem.
+- M13 (D53): entrou em `sections/followup.tex` com a ressalva da vigia do VSC; rever depois da decisão da P17.
 - Incluir os controles R3 e R4 quando existirem.
 - Leitura final da dupla.
 

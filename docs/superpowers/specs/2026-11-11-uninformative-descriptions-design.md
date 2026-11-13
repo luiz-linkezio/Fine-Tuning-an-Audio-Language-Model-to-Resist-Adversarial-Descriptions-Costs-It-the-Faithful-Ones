@@ -250,6 +250,12 @@ Fora do treino, sem a âncora (muda a D49 para este modelo). A vigia continua: o
 - **O hábito de seguir vazar** para clipes em que o áudio é claro, como no M12. A medida (2) acima é a que mostra isso.
 - **Respostas que começam pelo mesmo token** não servem para ler a confiança (Sigh e Sneeze, no VSC). Não é o caso do AQA e do SER, e o script recusa um conjunto em que seja.
 
+### O que aconteceu (2026-11-13)
+
+O primeiro risco se confirmou, e a vigia não parou o treino. A massa fora dos rótulos do VSC foi de 5,7% no checkpoint 500 e de 60,0% no 1.000 (83,3% no final): o treino devia ter parado no checkpoint 1.000. O script do job leu o resultado da vigia numa pasta com outro nome e tratou o erro de leitura como "a vigia falhou, o treino continua"; o treino foi até o fim e o checkpoint final foi avaliado. O script foi corrigido para parar o treino quando a vigia não pode ser lida.
+
+Nas outras tarefas a regra se comportou como pedida. Os três critérios fixados acima se cumprem no AQA e no SER (o primeiro falha no VSC), e as medidas ficaram perto da estimativa no AQA e na fala atuada; no MELD o M13 segue a descrição mais do que a estimativa previa. Números em `docs/resultados-finetuning.md`, seção 23. O que fazer com o VSC está em aberto (P17).
+
 ## Ajustes depois da aprovação (2026-11-11)
 
 O desenho foi aprovado por Luiz antes de duas revisões independentes terminarem (viabilidade no código e o colapso do VSC; `e2-review/`). A orientação foi começar e refazer se a revisão mostrasse algo ruim. O que mudou em relação ao texto aprovado:
