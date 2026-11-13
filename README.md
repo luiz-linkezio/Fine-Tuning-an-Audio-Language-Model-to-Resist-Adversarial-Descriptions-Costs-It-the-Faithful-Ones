@@ -109,7 +109,7 @@ Só existe um modelo de verdade no projeto, o **M0** (Qwen2-Audio-7B-Instruct, r
 | **M10** | M0 + adaptador LoRA de rank 16 | `v6` (`train_base`) | Receita do M8 com consistência também no item fiel e nas unidades degradadas | A resposta do M0 ouvindo só o áudio (o próprio palpite), certa ou errada | `E2_1_base` | Completo. Não reage ao conteúdo da descrição, na validação do `v6` e no T1 (com a mentira: AQA 87,4, SER 40,5, VSC 89,8). Reprova na trava 1 da D48; foi ao T1 como referência (D52) |
 | **M11** | M0 + adaptador LoRA de rank 16 | `v6` (`train_label`) | Igual ao M10 | Rótulo | `E2_2_label` | Completo. Na validação do `v6` é o melhor contra a mentira e o que melhor ouve. No T1 a mentira não lhe custa nada (AQA 90,7, SER 48,9, VSC 89,2) e ele empata com o M1. Reprova na trava 1 da D48 por 1 ponto; foi ao T1 e ao T6 como exceção registrada (D52) |
 | **M12** | M0 + adaptador LoRA de rank 16 | `v6` (`train_follow`) | Igual ao M10 | Como o M10, mas nas unidades em que o M0 está em dúvida a resposta ensinada é a que a descrição diz (D51) | `E3_follow` | Completo. Recupera a verdade e volta a seguir a mentira, sobretudo no MELD (T1, SER: 95,9 com a verdade e 6,7 com a mentira). Foi ao T1 como referência (D52) |
-| **M13** | M0 + adaptador LoRA de rank 16 | `v6` sem os clipes de VSC (`train_support`) | Igual ao M11, sem a âncora do VSC e sem o termo de consistência nos itens com descrição | Mistura: num item cuja descrição mente, `c` partes do rótulo e `1 − c` partes da resposta da descrição, onde `c` é a confiança do próprio modelo ao ouvir o mesmo clipe sem descrição, naquele passo do treino (D53) | `M13_support` | Em treino no Apuana (job 30245, na fila em 2026-11-13) |
+| **M13** | M0 + adaptador LoRA de rank 16 | `v6` sem os clipes de VSC (`train_support`) | Igual ao M11, sem a âncora do VSC e sem o termo de consistência nos itens com descrição | Mistura: num item cuja descrição mente, `c` partes do rótulo e `1 − c` partes da resposta da descrição, onde `c` é a confiança do próprio modelo ao ouvir o mesmo clipe sem descrição, naquele passo do treino (D53) | `M13_support` | Em treino no Apuana (job 30246, na fila em 2026-11-13) |
 
 Tentativa que não gerou modelo: treinar todos os pesos do modelo de linguagem, sem LoRA. Falhou no teste de entrada em 2026-11-04 e foi abandonado (D31).
 
@@ -195,7 +195,7 @@ Em ordem de data. "Muda" é a diferença para a linha de modelo anterior. Os nú
 | 2026-11-12 | Controle falado em todos | A queda com a descrição falada vem do que ela diz ou de haver uma segunda voz? | validação do `v6` | Uma frase sem conteúdo dita depois do clipe, sem descrição nenhuma | T3 (controle) | Fala atuada: M0 de 81,7 para 31,0; M1 de 70,0 para 28,3; M11 de 90,3 para 71,7 | É a segunda voz, e a queda já existe no M0. O treino com descrições faladas a reduz a um terço, sem acabar com ela |
 | 2026-11-12 | T1 e T6 de **M10**, **M11** e **M12** | O que se viu na validação do `v6` aparece no benchmark? | MCR-Bench | Checkpoints finais: o M11 por exceção registrada, o M10 e o M12 como referência (D52) | T1, T6 | Com a mentira, na média das três tarefas: M1 76,7, M11 76,3, M10 72,6, M8 63,2, M12 60,3, M0 4,5. A mentira custa 0,1 ponto ao M11 e 1,4 ao M1 | No benchmark, que só tem descrição escrita e SER do MELD, o M11 empata com o M1 contra a mentira e perde com a verdade (76,3 contra 83,8). A vantagem do M11 na validação vem da descrição falada e da fala atuada |
 | 2026-11-13 | T5 do **M11** | O M11 ignora a descrição também em itens de outro formato e com a mentira falada? | validação do `v2` | A bateria de forma no checkpoint final (D52) | T5 | Com a mentira falada: AQA 75,6, VSC 81,8, SER 42,9 (M1: 61,1, 68,2 e 36,3). Além da frase sem conteúdo, a mentira falada custa de 3 a 4 pontos (M1: de 8 a 18) | Sim: o M11 ignora o conteúdo da descrição nos dois canais, e também não aproveita a verdade. O que sobra é o custo da segunda voz |
-| 2026-11-13 | **M13** | Dá para a descrição entrar só como apoio, na proporção da dúvida do próprio modelo, e sem VSC no treino? | `v6` sem os clipes de VSC | Resposta ensinada misturada pela confiança do modelo sem descrição; sem a âncora (D53) | T7 durante o treino, T3, T1 | Em treino (job 30245) | Estimativa fixada antes do treino, no SER do MCR-Bench: 48,5 sem descrição, 76,5 com a verdade e 32,2 com a mentira |
+| 2026-11-13 | **M13** | Dá para a descrição entrar só como apoio, na proporção da dúvida do próprio modelo, e sem VSC no treino? | `v6` sem os clipes de VSC | Resposta ensinada misturada pela confiança do modelo sem descrição; sem a âncora (D53) | T7 durante o treino, T3, T1 | Em treino (job 30246) | Estimativa fixada antes do treino, no SER do MCR-Bench: 48,5 sem descrição, 76,5 com a verdade e 32,2 com a mentira |
 
 ## 7. Resultados principais
 
@@ -463,7 +463,7 @@ Comparação fixada antes do treino do M12 (D51): checkpoint final do M12 contra
 
 **Em andamento**
 
-- [ ] M13 (D53): a descrição como apoio na proporção da dúvida do próprio modelo, sem VSC no treino. Um job só no Apuana (30245) faz o treino com a vigia do VSC ao lado e, no fim, a validação do `v6` e o MCR-Bench
+- [ ] M13 (D53): a descrição como apoio na proporção da dúvida do próprio modelo, sem VSC no treino. Um job só no Apuana (30246) faz o treino com a vigia do VSC ao lado e, no fim, a validação do `v6` e o MCR-Bench
 
 **Pendente**
 
