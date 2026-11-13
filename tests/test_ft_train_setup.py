@@ -1106,6 +1106,35 @@ def test_full_checkpoint_callback_writes_the_marker_last_and_keeps_the_newest(tm
         FullCheckpointCallback(tmp_path, save_steps=1, keep=-1, save_fn=save)
 
 
+def test_full_checkpoint_is_skipped_near_the_deadline(tmp_path):
+    import time
+
+    from lwim.ft.train_setup import FullCheckpointCallback, TimeBudgetCallback
+
+    written = []
+
+    def save(folder):
+        folder.mkdir(parents=True, exist_ok=True)
+        written.append(folder.name)
+
+    # 15 minutes left with a 10-minute margin: no stop yet, but less than twice the margin.
+    budget = TimeBudgetCallback(deadline_unix=time.time() + 900, margin_s=600)
+    callback = FullCheckpointCallback(tmp_path, save_steps=1, keep=0, save_fn=save, budget=budget)
+    args, state, control = callback_inputs(tmp_path)
+    state.global_step = 1
+    budget.on_step_end(args, state, control)
+    assert not control.should_training_stop and budget.near_deadline
+    callback.on_step_end(args, state, control)
+    assert written == [] and callback.skipped == [1]
+    # With an hour left the checkpoint is written.
+    budget.deadline_unix = time.time() + 3600
+    state.global_step = 2
+    budget.on_step_end(args, state, control)
+    assert not budget.near_deadline
+    callback.on_step_end(args, state, control)
+    assert written == ["checkpoint-2"]
+
+
 def test_full_mode_with_the_support_mix_saves_checkpoints_without_the_cache(processor, tmp_path):
     """Three steps of the whole model with grouping, the consistency term and the support mix
     (one process): no key/value cache in any forward, a checkpoint every step but the last one

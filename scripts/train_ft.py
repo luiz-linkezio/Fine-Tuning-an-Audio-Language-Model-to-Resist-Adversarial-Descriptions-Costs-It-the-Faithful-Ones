@@ -687,7 +687,9 @@ def main(argv=None, model=None, processor=None):
         # Appended after the stopping callbacks, so it sees their decision at the same step.
         save = functools.partial(save_full_model, trainer, use_cache=use_cache)
         trainer.add_callback(
-            FullCheckpointCallback(args.out, args.save_steps, args.keep_checkpoints, save)
+            FullCheckpointCallback(
+                args.out, args.save_steps, args.keep_checkpoints, save, budget=time_budget
+            )
         )
     # An explicit folder: True would make the Trainer take the newest checkpoint-*, complete or not.
     trainer.train(resume_from_checkpoint=str(resume_from) if resume_from else None)

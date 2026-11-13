@@ -901,7 +901,8 @@ def test_own_confidence_counts_a_shared_first_token_once_for_another_label():
     """Label Cough, mass on S: the group Sigh/Sneeze is one candidate with p(S), whatever the
     second position holds (the target there is Cough's second token)."""
     first = {8747: 0.0, 50: 3.0, 34: 1.0, 1001: 0.0, 20720: -1.0}
-    unit = one_neutral_unit(first, {1090: 5.0, 1384: 0.0}, VSC_PATHS["Cough"])
+    # An even split of the group's second tokens: splitting the group here would give p(S) / 2.
+    unit = one_neutral_unit(first, {1090: 0.0, 33091: 0.0, 1384: 5.0}, VSC_PATHS["Cough"])
     (c,) = own_confidence(*unit, {"VSC": VSC_PATHS}).values()
     p = torch.softmax(torch.tensor([first[t] for t in VSC_FIRST]), dim=0)
     assert torch.allclose(c, p[1], atol=1e-6) and float(p[1]) == float(p.max())

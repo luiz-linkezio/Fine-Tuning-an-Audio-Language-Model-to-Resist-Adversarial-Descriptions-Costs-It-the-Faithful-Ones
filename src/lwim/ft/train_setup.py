@@ -323,7 +323,9 @@ class TimeBudgetCallback(TrainerCallback):
     the three flags with MAX, which also carries the main process's stop-file check to the
     others): if any process wants to stop, all stop at the same step, so none waits forever in a
     collective. The first stop is recorded in `stopped_by` (the reasons, in `STOP_REASONS`
-    order) and `stop_step`.
+    order) and `stop_step`. The same all-reduce shares `near_deadline`: less than twice the
+    margin is left, which `FullCheckpointCallback` reads to skip a periodic checkpoint that
+    would eat into the margin of the final save.
 
     With `save_on_stop`, the stop also asks the Trainer for a checkpoint of that step
     (`checkpoint-<step>/`, optimizer state included), which the Trainer writes before it leaves
@@ -338,6 +340,7 @@ class TimeBudgetCallback(TrainerCallback):
         self.stop_requested = False
         self.stopped_by = None
         self.stop_step = None
+        self.near_deadline = False
 
     def request_stop(self, *_):
         self.stop_requested = True
@@ -347,10 +350,12 @@ class TimeBudgetCallback(TrainerCallback):
 
     def _stop_reasons(self, is_main=True):
         """The reasons to stop now, the same on every process."""
+        now = time.time()
         flags = [
             self.stop_requested,
-            time.time() >= self.deadline_unix - self.margin_s,
+            now >= self.deadline_unix - self.margin_s,
             is_main and self.stop_file is not None and self.stop_file.exists(),
+            now >= self.deadline_unix - 2 * self.margin_s,  # near_deadline, not a stop reason
         ]
         if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
             device = "cpu"
@@ -359,6 +364,7 @@ class TimeBudgetCallback(TrainerCallback):
             shared = torch.tensor([float(flag) for flag in flags], device=device)
             dist.all_reduce(shared, op=dist.ReduceOp.MAX)
             flags = [bool(flag) for flag in shared.tolist()]
+        *flags, self.near_deadline = flags
         return [reason for reason, flag in zip(STOP_REASONS, flags, strict=True) if flag]
 
     def _should_stop(self):
@@ -402,10 +408,13 @@ class FullCheckpointCallback(TrainerCallback):
     without the marker are left alone. No optimizer state: these checkpoints are for evaluation
     (`scripts/run_inference.py --checkpoint`), not for resuming. Nothing is written at the step
     where training stops (the planned end, the time budget or the stop file), since the final
-    weights follow; this callback must therefore come after the ones that stop training.
+    weights follow; this callback must therefore come after the ones that stop training. With
+    `budget` (the run's `TimeBudgetCallback`), a checkpoint is also skipped when less than twice
+    the save margin is left (`near_deadline`, the same on every process), so that the final save
+    keeps its whole margin.
     """
 
-    def __init__(self, out, save_steps, keep, save_fn):
+    def __init__(self, out, save_steps, keep, save_fn, budget=None):
         if save_steps <= 0:
             raise ValueError(f"save_steps must be > 0, got {save_steps}")
         if keep < 0:
@@ -414,11 +423,18 @@ class FullCheckpointCallback(TrainerCallback):
         self.save_steps = save_steps
         self.keep = keep
         self.save_fn = save_fn
+        self.budget = budget
+        self.skipped = []  # steps whose checkpoint was skipped near the deadline
 
     def on_step_end(self, args, state, control, **kwargs):
         step = state.global_step
         if step % self.save_steps == 0 and not control.should_training_stop:
-            self.save(step, state.is_world_process_zero)
+            if self.budget is not None and self.budget.near_deadline:
+                self.skipped.append(step)
+                if state.is_world_process_zero:
+                    print(f"step {step}: checkpoint skipped, the deadline is near")
+            else:
+                self.save(step, state.is_world_process_zero)
         return control
 
     def save(self, step, is_main=True):

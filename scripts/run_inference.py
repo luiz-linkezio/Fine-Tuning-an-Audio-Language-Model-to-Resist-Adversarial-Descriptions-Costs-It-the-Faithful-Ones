@@ -37,6 +37,7 @@ import torch
 from lwim.data.audio_swap import swap_pairs
 from lwim.data.mcr_bench import load_items
 from lwim.data.splits import load_splits
+from lwim.ft.train_setup import FULL_CHECKPOINT_MARKER, FULL_CHECKPOINT_NAME
 from lwim.inference.runner import (
     ROUNDS,
     describe_candidates,
@@ -125,6 +126,18 @@ def check_reference(reference_dir, precision):
         )
 
 
+def check_full_checkpoint(folder):
+    """Refuses a periodic full-mode checkpoint (`checkpoint-<step>/`) without the marker that
+    `FullCheckpointCallback` writes last: its weights may have been cut short."""
+    if (
+        FULL_CHECKPOINT_NAME.fullmatch(folder.name)
+        and not (folder / FULL_CHECKPOINT_MARKER).is_file()
+    ):
+        raise SystemExit(
+            f"{folder} has no {FULL_CHECKPOINT_MARKER}: the checkpoint was not written to the end"
+        )
+
+
 def main():
     args = parse_args()
     spec = ROUNDS[args.round]
@@ -161,6 +174,8 @@ def main():
         check_reference(reference_dir, args.precision)
         extra["reference_run"] = reference_dir.name
 
+    if args.checkpoint is not None:
+        check_full_checkpoint(Path(args.checkpoint))
     extra["model_source"] = model_source(args.adapter, args.checkpoint)
     extra["weights_sha256"] = weights_sha256(args.adapter, args.checkpoint)
 
