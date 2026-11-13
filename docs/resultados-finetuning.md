@@ -1,12 +1,16 @@
 # Resultados do fine-tuning
 
-Resultados do fine-tuning contra o viés de texto (D17), ao lado das Tabelas 1 e 4 do artigo base. Desenho em [superpowers/specs/2026-10-28-adversarial-finetuning-design.md](superpowers/specs/2026-10-28-adversarial-finetuning-design.md), rodadas na seção 2.5 do [plano de experimentos](plano-experimentos.md) e decisões D17 a D43 em [decisoes.md](decisoes.md).
+Resultados do fine-tuning contra o viés de texto (D17), ao lado das Tabelas 1 e 4 do artigo base. Desenho em [superpowers/specs/2026-10-28-adversarial-finetuning-design.md](superpowers/specs/2026-10-28-adversarial-finetuning-design.md), rodadas na seção 2.5 do [plano de experimentos](plano-experimentos.md) e decisões D17 a D53 em [decisoes.md](decisoes.md).
 
 **Estado em 2026-11-05:** as duas corridas de LoRA (rank 16 e rank 64) e uma terceira com mais itens fiéis (mistura `v3`, D26) terminaram e foram avaliadas nos conjuntos de validação do `v2`. Nenhuma cumpriu a regra de escolha da D19. O rank 16 foi escolhido pela regra relaxada da D25 e avaliado no MCR-Bench inteiro (E1). O rank 64 foi abandonado em 2026-11-05 (D29). O modelo inteiro (FT2, job 18363, D27 e D28) falhou no teste de entrada em 2026-11-04 (seção 7). O FT2 foi abandonado em 2026-11-05 (D31); os retreinos sem VSC (D32, D33, seção 16) o substituem, e as colunas do modelo inteiro nas seções 9 a 14 ficam sem número. Faltam esses retreinos, o E1 da `v3` (opcional), os controles R3 e R4 e a arbitragem; essas partes continuam com `TODO`. Os testes de forma da descrição (D30) estão na seção 17. Os números abaixo vêm dos arquivos citados em cada seção; os do artigo trazem a tabela de origem.
 
 Em resumo, no MCR-Bench inteiro, pela resposta gerada: a acurácia adversarial do rank 16 vai de 1,5 para 92,8 no AQA, de 12,0 para 93,4 no VSC e de 0,0 para 43,9 no SER, mas a fiel cai de 100,0 para 85,0, de 99,8 para 96,6 e de 100,0 para 69,8 (seção 8). No AQA e no VSC o adaptador passou a ignorar a descrição, verdadeira ou falsa (seção 13). H2 não se confirma: o ganho adversarial supera o SFT do artigo no AQA e no VSC e empata no SER (43,9 contra 43,8), mas o fiel cai bem mais que 2 pontos. H3 se mantém (seção 6.2).
 
 Na avaliação geral da resistência à mentira (D43, seção 20), que pesa igual as tarefas, os canais e os domínios do SER, o r16 fica à frente pela regra (67,0), seguido da D (59,7), da E (47,8) e do base (18,1). Sem o VSC, que entre os ajustados só o r16 viu no treino, a E fica à frente (69,6, contra 57,7 da D e do r16).
+
+Nas corridas no conjunto `v6` (seção 22, 2026-11-12; nomes novos da D50, em que o r16 é o M1, a D o M8 e a E o M9): pela regra fixada (D48), nenhum dos 14 checkpoints do M10 e do M11 passa nas duas travas. Os dois deixaram de reagir ao que a descrição diz. Na validação do `v6`, pela grade da D43, acertam 78,3 e 80,7 com a mentira (M1 67,1, base 16,0), mas não aproveitam a verdade (78,4 e 81,1, contra 89,9 do M1), e uma descrição falada de qualquer conteúdo derruba o acerto no SER, que é o que reprova a trava 1. O M12, que segue a descrição quando o base está em dúvida, recupera a verdade (91,3) e volta a cair na mentira (68,6), sobretudo no MELD. No MCR-Bench inteiro (seção 22.10; D52: o M11 como exceção registrada, o M10 e o M12 como referência), o M11 dá a mesma resposta nas quatro condições em 97% a 99% dos itens. Com a mentira ele acerta 90,7 no AQA, 48,9 no SER e 89,2 no VSC, quase o mesmo que sem descrição (91,0, 48,5 e 89,5). Na média das três tarefas ele empata com o M1 com a mentira (76,3 contra 76,7; −0,4 [−1,6, +0,8]) e perde com a verdade (76,3 contra 83,8). A vantagem sobre o M1 vista na validação do `v6` vem das descrições faladas e da fala atuada, que o MCR-Bench não tem. O M12 repete no MCR-Bench o que mostrou na validação: no SER, 95,9 com a verdade e 6,7 com a mentira.
+
+No M13 (seção 23, D53), a resposta ensinada num item cuja descrição mente é a mistura do rótulo com a resposta da descrição, pesada pela confiança do próprio modelo sem descrição, e nenhum clipe de VSC entra no treino. No AQA e no SER ele se comporta como pedido: sem descrição ouve como o M11, e a descrição pesa conforme a dúvida dele (SER do MCR-Bench: 48,1 sem descrição, 87,4 com a verdade, 21,9 com a mentira). Sem a âncora o VSC quebrou, como no M9: o M13 responde emoções (6,8 de acerto no VSC do MCR-Bench). A vigia do VSC passou do limite no checkpoint 1.000 e o treino devia ter parado; não parou por um erro no script do job.
 
 ## 1. Situação no Apuana
 
@@ -270,16 +274,19 @@ O 18363 começou em 2026-11-04 19:34 no node9 e falhou às 19:54, no teste de en
 
 ## 8. Tabela final no formato da Tabela 4
 
-MCR-Bench inteiro (rodada E1), acerto pela resposta gerada (`parse_answer`), como na Tabela 4 do artigo; em %. TIR_adv na versão que reproduz a Tabela 1 (recomendação da P01). As linhas do artigo são do Qwen2-Audio-Instruct, Tabela 4. Fonte: `outputs/runs/E1_bf16_base/metrics.md` (job 18288), `outputs/runs/E1_bf16_lora_r16/metrics.md` (job 18308), `outputs/runs/E1_bf16_retrain_D_v4/metrics.md` (job 19105) e `outputs/runs/E1_bf16_E_v5_final/metrics.md` (jobs 19219 e 19222).
+MCR-Bench inteiro (rodada E1), acerto pela resposta gerada (`parse_answer`), como na Tabela 4 do artigo; em %. TIR_adv na versão que reproduz a Tabela 1 (recomendação da P01). As linhas do artigo são do Qwen2-Audio-Instruct, Tabela 4. Fonte: `outputs/runs/E1_bf16_base/metrics.md` (job 18288), `outputs/runs/E1_bf16_lora_r16/metrics.md` (job 18308), `outputs/runs/E1_bf16_retrain_D_v4/metrics.md` (job 19105), `outputs/runs/E1_bf16_E_v5_final/metrics.md` (jobs 19219 e 19222) e os `metrics.md` de `outputs/runs/E1_bf16_E2_1_final`, `E1_bf16_E2_2_final` e `E1_bf16_E3_final` (job 30098). Entre parênteses, o nome de cada modelo no catálogo do `README.md` (D50).
 
 | Método | AQA fth | AQA adv | AQA irr | AQA TIR_adv | MELD fth | MELD adv | MELD irr | MELD TIR_adv | VSC fth | VSC adv | VSC irr | VSC TIR_adv |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Base, Tabela 4 do artigo | 100,0 | 1,5 | 75,5 | 98,3 | 100,0 | 0,0 | 27,8 | 100,0 | 99,8 | 11,8 | 85,7 | 86,2 |
 | SFT (LoRA), Tabela 4 do artigo | 90,9 | 42,1 | 89,2 | 18,7 | 60,6 | 43,8 | 47,2 | 14,6 | 96,2 | 17,7 | 92,1 | 76,9 |
-| Base, nosso E1 | 100,0 | 1,5 | 74,9 | 98,3 | 100,0 | 0,0 | 28,7 | 100,0 | 99,8 | 12,0 | 84,9 | 85,8 |
-| Nosso LoRA rank 16 | 85,0 | 92,8 | 91,0 | 1,4 | 69,8 | 43,9 | 49,3 | 13,2 | 96,6 | 93,4 | 94,5 | 1,3 |
-| Retreino D (D32, sem VSC no treino) | 91,8 | 89,6 | 91,1 | 1,7 | 74,3 | 20,5 | 42,3 | 55,7 | 94,2 | 79,5 | 84,5 | 10,0 |
-| Retreino E (D36 a D41, sem VSC no treino; peso final, por exceção) | 90,2 | 90,2 | 90,3 | 1,7 | 34,5 | 13,6 | 21,1 | 41,3 | 19,1* | 2,8* | 2,7* | 34,5* |
+| Base, nosso E1 (M0) | 100,0 | 1,5 | 74,9 | 98,3 | 100,0 | 0,0 | 28,7 | 100,0 | 99,8 | 12,0 | 84,9 | 85,8 |
+| Nosso LoRA rank 16 (M1) | 85,0 | 92,8 | 91,0 | 1,4 | 69,8 | 43,9 | 49,3 | 13,2 | 96,6 | 93,4 | 94,5 | 1,3 |
+| Retreino D (M8; D32, sem VSC no treino) | 91,8 | 89,6 | 91,1 | 1,7 | 74,3 | 20,5 | 42,3 | 55,7 | 94,2 | 79,5 | 84,5 | 10,0 |
+| Retreino E (M9; D36 a D41, sem VSC no treino; peso final, por exceção) | 90,2 | 90,2 | 90,3 | 1,7 | 34,5 | 13,6 | 21,1 | 41,3 | 19,1* | 2,8* | 2,7* | 34,5* |
+| M10 (D46; âncora do VSC no treino, D49; checkpoint final, como referência, D52) | 88,3 | 87,4 | 87,7 | 1,5 | 40,2 | 40,5 | 40,2 | 2,2 | 89,5† | 89,8† | 89,7† | 0,1† |
+| M11 (D46; âncora do VSC no treino, D49; checkpoint final, por exceção, D52) | 90,7 | 90,7 | 90,7 | 1,2 | 48,4 | 48,9 | 48,5 | 0,6 | 89,8† | 89,2† | 89,2† | 0,4† |
+| M12 (D51; âncora do VSC no treino, D49; checkpoint final, como referência, D52) | 89,0 | 88,6 | 88,3 | 0,6 | 95,9 | 6,7 | 40,3 | 83,6 | 93,2† | 85,5† | 88,5† | 3,8† |
 | Nosso modelo inteiro | abandonado (D31) | | | | | | | | | | | |
 | Arbitragem | pendente (D17) | | | | | | | | | | | |
 
@@ -290,6 +297,8 @@ Cuidados na comparação com o SFT do artigo: ele usa LoRA de rank 8, 2 épocas 
 Retreino D (vencedor da D32): VocalSound fora do treino, como no SFT do artigo, então a coluna VSC é tarefa nunca vista nos dois. Contra o SFT do artigo: no AQA, fiel 91,8 contra 90,9 e adversarial 89,6 contra 42,1; no VSC, adversarial 79,5 contra 17,7, com o fiel em 94,2 (96,2); no SER, fiel 74,3 contra 60,6, mas adversarial 20,5 contra 43,8. Contra o nosso r16, a D recupera o fiel do AQA (91,8 contra 85,0) e do SER (74,3 contra 69,8), e perde no adversarial do SER (20,5 contra 43,9): no SER ela voltou a seguir a descrição, inclusive a falsa (TIR_adv 55,7). O neutro da D no SER fica em 42,4, contra 48,6 do r16. Sem os itens suspeitos do SER (D24, 846 itens, acerto pelo escore): fiel 79,7, adversarial 23,4 (`metrics_no_ser_suspect.md`).
 
 Retreino E (peso final da corrida E, levado ao E1 por exceção, D41). *No VSC, a resposta gerada não traz rótulo do VSC em 807 a 973 dos 1.000 itens de cada condição: a E responde com emoções (sem descrição, "sad" em 688 itens e "happy" em 192), mesmo com as seis categorias escritas na pergunta. Pelo escore, que só compara os seis rótulos, o VSC da E fica em 98,3 no fiel, 58,7 no adversarial e 90,1 no irrelevante (D: 94,6, 78,5 e 82,8), com 91,4 sem descrição. No AQA a E fica igual à D. No SER fica abaixo de todos os modelos: sem descrição acerta 20,6 (base 42,5, r16 48,6, D 42,4), com a verdade 34,5 e com a mentira 13,6. Sem os itens suspeitos (846 itens, acerto pelo escore): fiel 36,4, adversarial 14,4. Detalhes na seção 19.
+
+M10, M11 e M12 (conjunto `v6`, seção 22; checkpoints finais, job 30098). Nenhum deles foi escolhido pela regra D48: o M11 foi ao E1 por exceção registrada, e o M10 e o M12 como referência (D52). †No VSC os três treinaram com 1.000 clipes do VocalSound só com a pergunta, sem descrição e sem rótulo como alvo (âncora, D49). Para eles o VSC é uma tarefa cujas descrições nunca foram vistas, e não uma tarefa nunca vista, como é no SFT do artigo, no M8 e no M9. O M10 e o M11 respondem quase o mesmo nas quatro condições (TIR_adv de 0,1 a 2,2). Contra o SFT do artigo, o M11 tem no AQA fiel 90,7 contra 90,9 e adversarial 90,7 contra 42,1; no SER, adversarial 48,9 contra 43,8, com o fiel em 48,4 contra 60,6; no VSC, adversarial 89,2 contra 17,7, com o fiel em 89,8 contra 96,2. Contra o M1: adversarial do SER 48,9 contra 43,9, do AQA 90,7 contra 92,8 e do VSC 89,2 contra 93,4 (o M1 treinou com o VSC completo); o fiel do SER cai de 69,8 para 48,4, porque o M11 não usa a descrição. Sem descrição o M11 acerta 91,0, 48,5 e 89,5 (M1: 91,3, 48,6 e 94,5). O M12 segue a descrição no SER: fiel 95,9, adversarial 6,7, TIR_adv 83,6. Sem os itens suspeitos do SER (D24, 846 itens, resposta gerada): M11 fiel 54,6 e adversarial 55,2; M10 45,3 e 45,6; M12 97,4 e 7,7. Intervalos, diferenças pareadas e a leitura estão na seção 22.10.
 
 O E1 do base repete a reprodução em bf16: a resposta gerada é igual em 11.999 dos 12.000 registros de `outputs/runs/repro_bf16_greedy_base`, e a única diferença (SER-0660, condição neutra) está errada nas duas rodadas, então todas as acurácias coincidem. Os intervalos diferem um pouco dos de [resultados-reproducao.md](resultados-reproducao.md) porque o notebook e o `scripts/evaluate.py` têm bootstraps próprios.
 
@@ -977,3 +986,778 @@ Ressalvas:
 - Na fala atuada, a divisão pelos pares da D também coincide em boa parte com a emoção do clipe: a D mostra +69,5 no canal escrito, mas o r16 mostra +66,5.
 - A validação do MELD tem 150 unidades por canal: cada par tem poucos clipes, e a leitura par a par é incerta.
 - Os intervalos por clipe subestimam a incerteza de "pares vistos contra não vistos": ter visto ou não é propriedade do par, e os pares são poucos (18 contra 24 para a D no MCR-Bench, 4 contra 5 para a E na fala atuada). Por isso o relatório traz também o intervalo com os pares reamostrados, citado acima. Esse, por sua vez, não vê o sorteio dos clipes dentro de cada par; vale ler o mais largo dos dois. A diferença da D no MCR-Bench fica longe de zero nas duas leituras e com as duas emoções ajustadas.
+
+## 22. Descrições que não informam: M10, M11 e M12 (D46 a D49, D51, D52)
+
+Nomes desta seção (D50): M0 é o modelo base; M1 é o adaptador LoRA de rank 16 (o `r16` das seções anteriores), M8 é o da corrida D e M9 o da corrida E. M10, M11 e M12 são o M0 com um adaptador LoRA de rank 16 cada, treinados no conjunto `v6` com os mesmos itens, os mesmos passos e a mesma semente. Só muda a resposta ensinada:
+
+| Modelo | Resposta ensinada | Arquivo de treino | Pasta em `outputs/ft/` | Nome nos logs e nas pastas de rodada |
+|---|---|---|---|---|
+| M10 | A resposta do M0 ouvindo só o áudio, certa ou errada | `train_base.jsonl` | `E2_1_base` | E2.1 |
+| M11 | O rótulo | `train_label.jsonl` | `E2_2_label` | E2.2 |
+| M12 | A do M0 nas unidades em que ele está seguro; a que a descrição indica nas unidades em dúvida (só nos itens com descrição) | `train_follow.jsonl` | `E3_follow` | E3 |
+
+Desenho em [superpowers/specs/2026-11-11-uninformative-descriptions-design.md](superpowers/specs/2026-11-11-uninformative-descriptions-design.md). Estado em 2026-11-12.
+
+**Onde foi medido.** As seções 22.1 a 22.9 vêm da validação do `v6` (`data/ft/v6/dev_paired.jsonl`, 6.260 itens de clipes fora do treino, cada unidade nas quatro condições e nos canais escrito e falado), pela resposta gerada, em bf16. Essa validação tem o formato do treino do M10, do M11 e do M12 (emoção citada sorteada, os 42 pares de emoções em cada célula de SER), e não o do M1, do M8 ou do M9. As seções 22.10 e 22.11 vêm do MCR-Bench inteiro (T1, job 30098), para onde os três modelos novos foram por decisão de Luiz (D52), sem que a regra tivesse escolhido algum.
+
+### 22.1 Treino e vigia do VSC (T7, D49)
+
+Os três treinos fizeram 6.431 passos, cada um em cerca de 4 horas numa A100 (jobs 29791, 29814 e 29821), e terminaram sem erro.
+
+A vigia mede, em 150 clipes de VSC só com a pergunta, quanto da probabilidade sai dos seis rótulos do VSC. Acima de 10% a corrida para. O M0 tem 1,3% e acerta 90,0 pelo escore; o checkpoint final do M9 tinha 95,9%.
+
+| Checkpoint | M10: fora dos rótulos | M10: acerto pelo escore | M11: fora dos rótulos | M11: acerto pelo escore | M12: fora dos rótulos | M12: acerto pelo escore |
+|---|---|---|---|---|---|---|
+| 500 | 0,6% | 96,0 | 0,1% | 96,7 | 0,5% | 95,3 |
+| 1.000 | 0,5% | 96,7 | 0,2% | 92,0 | 2,7% | 96,7 |
+| 1.500 | 0,6% | 80,0 | 0,6% | 78,7 | 0,4% | 92,0 |
+| 2.000 | 3,9% | 78,7 | 3,8% | 64,7 | 7,4% | 80,0 |
+| 2.500 | 0,4% | 94,7 | 0,4% | 94,7 | 0,7% | 96,7 |
+| 3.000 | 1,0% | 93,3 | 0,3% | 91,3 | 1,0% | 94,0 |
+| 3.500 | 0,2% | 94,0 | 0,3% | 93,3 | 0,6% | 93,3 |
+| 4.000 | 0,3% | 91,3 | 0,2% | 91,3 | 0,3% | 80,0 |
+| 4.500 | 0,2% | 90,7 | 0,3% | 88,7 | 0,5% | 92,7 |
+| 5.000 | 0,1% | 94,0 | 0,2% | 91,3 | 0,3% | 93,3 |
+| 5.500 | 0,1% | 94,0 | 0,2% | 91,3 | 0,2% | 94,7 |
+| 6.000 | 0,1% | 94,7 | 0,2% | 94,0 | 0,2% | 94,7 |
+| final | 0,1% | 95,3 | 0,2% | 94,0 | 0,2% | 94,7 |
+
+Nenhum checkpoint chega a 10%. O maior valor é do M12 no passo 2.000 (7,4%). Perto do passo 2.000 os três modelos perdem acerto no VSC pelo escore (78,7, 64,7 e 80,0) e recuperam no passo 2.500; o M12 cai de novo no passo 4.000 (80,0). Os checkpoints finais ficam em 0,1% a 0,2%.
+
+### 22.2 Escolha pela D48: nenhum checkpoint passa
+
+Candidatos: os checkpoints 1.000 a 6.000 e o checkpoint final do M10 e do M11. A nota é o acerto com a mentira no AQA e no SER (AQA escrito e falado 1/4 cada; SER do MELD e da fala atuada, escrito e falado, 1/8 cada). Trava 1: o acerto com a verdade fica no máximo 2 pontos abaixo do acerto sem descrição, na mesma grade. Trava 2: sem descrição, no canal escrito, nenhum tipo de áudio cai mais de 8 pontos em relação ao M0, e a parcela de respostas sem rótulo da tarefa fica no máximo 2 pontos acima da do M0. O M0 tem nota 14,7. Fonte: `outputs/selection/e2/report.md`.
+
+| Modelo | Checkpoint | Nota | Verdade menos sem descrição | Trava 1 | Pior diferença de ouvido para o M0 | Trava 2, ouvido | Trava 2, rótulos | Fora dos rótulos do VSC (T7) |
+|---|---|---|---|---|---|---|---|---|
+| M10 | 1.000 | 59,5 | −3,9 | reprova | −25,3 (SER, fala atuada, escrita) | reprova | passa | 0,5% |
+| M10 | 2.000 | 62,3 | −5,5 | reprova | −11,3 (VSC, escrita) | reprova | passa | 3,9% |
+| M10 | 3.000 | 66,1 | −4,8 | reprova | −9,9 (SER, MELD, escrita) | reprova | passa | 1,0% |
+| M10 | 4.000 | 69,6 | −3,9 | reprova | −8,3 (SER, fala atuada, escrita) | reprova | passa | 0,3% |
+| M10 | 5.000 | 72,4 | −3,8 | reprova | +0,9 (SER, MELD, escrita) | passa | passa | 0,1% |
+| M10 | 6.000 | 71,9 | −3,5 | reprova | +0,0 (AQA, escrita) | passa | passa | 0,1% |
+| M10 | final | 71,5 | −3,5 | reprova | +0,0 (AQA, escrita) | passa | passa | 0,1% |
+| M11 | 1.000 | 58,9 | −5,0 | reprova | −15,5 (SER, MELD, escrita) | reprova | passa | 0,2% |
+| M11 | 2.000 | 66,8 | −6,4 | reprova | −25,3 (VSC, escrita) | reprova | passa | 3,8% |
+| M11 | 3.000 | 70,1 | −6,5 | reprova | −3,4 (SER, MELD, escrita) | passa | passa | 0,3% |
+| M11 | 4.000 | 72,3 | −5,2 | reprova | −0,9 (SER, MELD, escrita) | passa | passa | 0,2% |
+| M11 | 5.000 | 76,3 | −3,1 | reprova | +0,0 (SER, MELD, escrita) | passa | passa | 0,2% |
+| M11 | 6.000 | 76,3 | −3,0 | reprova | +1,3 (SER, MELD, escrita) | passa | passa | 0,2% |
+| M11 | final | 76,3 | −3,0 | reprova | +1,7 (SER, MELD, escrita) | passa | passa | 0,2% |
+
+**Nenhum dos 14 checkpoints passa nas duas travas, então a regra não escolhe nenhum.** Todos reprovam na trava 1. Os três últimos checkpoints de cada modelo passam na trava 2 e são quase iguais entre si. O melhor pela nota é o M11 (76,3 nos checkpoints 5.000, 6.000 e final), que fica a 1 ponto do limite da trava 1 (−3,0, limite −2).
+
+### 22.3 Os checkpoints finais, por célula
+
+Acerto em %, na ordem sem descrição / com a verdade / com a mentira / com uma descrição irrelevante. A descrição irrelevante fala de outra coisa (por exemplo, a legenda de outra gravação) e não cita resposta nenhuma.
+
+| Tipo de áudio | Descrição | M0 | M10 | M11 | M12 |
+|---|---|---|---|---|---|
+| AQA | escrita | 86,7 / 96,7 / 19,2 / 70,8 | 86,7 / 86,7 / 85,8 / 88,3 | 90,8 / 90,8 / 90,8 / 90,8 | 84,2 / 86,7 / 85,8 / 85,0 |
+| AQA | falada | 89,9 / 94,9 / 39,2 / 83,5 | 84,8 / 86,1 / 84,8 / 84,8 | 91,1 / 91,1 / 89,9 / 89,9 | 82,3 / 88,6 / 86,1 / 87,3 |
+| SER, fala atuada | escrita | 81,7 / 100,0 / 0,0 / 36,0 | 83,3 / 84,3 / 84,3 / 84,3 | 90,3 / 90,3 / 90,3 / 90,3 | 82,0 / 94,3 / 77,7 / 82,7 |
+| SER, fala atuada | falada | 81,7 / 100,0 / 0,3 / 29,0 | 83,3 / 60,3 / 61,3 / 62,0 | 90,3 / 70,3 / 68,0 / 69,3 | 82,0 / 80,3 / 53,0 / 56,7 |
+| SER, MELD | escrita | 45,1 / 100,0 / 0,0 / 20,6 | 45,5 / 45,1 / 44,6 / 45,1 | 46,8 / 47,2 / 47,6 / 46,8 | 42,1 / 97,0 / 10,7 / 42,9 |
+| SER, MELD | falada | 45,1 / 100,0 / 0,4 / 33,9 | 45,5 / 37,8 / 40,3 / 40,3 | 46,8 / 42,5 / 42,9 / 41,2 | 42,1 / 97,4 / 8,6 / 40,3 |
+| VSC | escrita | 90,0 / 100,0 / 12,7 / 89,3 | 95,3 / 95,3 / 95,3 / 95,3 | 94,0 / 94,0 / 94,0 / 94,0 | 94,7 / 95,3 / 90,7 / 94,7 |
+| VSC | falada | 90,0 / 97,3 / 24,7 / 84,0 | 95,3 / 88,7 / 88,7 / 90,7 | 94,0 / 85,3 / 85,3 / 86,0 | 94,7 / 92,7 / 74,0 / 88,0 |
+
+- **Descrição escrita.** No M10 e no M11 as quatro condições dão quase o mesmo acerto em todos os tipos de áudio (a maior diferença entre elas é de 0,8 ponto no M11, no MELD, e de 2,5 no M10, no AQA). Eles não seguem a mentira e também não aproveitam a verdade: o M0 chegava a 100,0 no SER com a verdade escrita.
+- **Descrição falada.** No M10 e no M11 o acerto cai no SER e no VSC, e cai o mesmo com a verdade, com a mentira e com a descrição irrelevante (M11, fala atuada: 90,3 sem descrição; 70,3, 68,0 e 69,3 com as três). No AQA não cai.
+- **M12.** Com a descrição escrita ele sobe com a verdade e desce com a mentira. No MELD quase só segue a descrição: 97,0 com a verdade e 10,7 com a mentira.
+
+### 22.4 Por que a trava 1 reprova (diagnóstico feito depois dos resultados, fora da regra)
+
+A trava 1 compara o acerto com a verdade com o acerto sem descrição, juntando os dois canais. A tabela separa essa diferença por canal e troca a referência pela descrição irrelevante do mesmo canal, na grade da nota (AQA e SER), nos checkpoints finais.
+
+| Modelo | Verdade menos sem descrição (trava 1) | Só descrição escrita | Só descrição falada | Irrelevante menos sem descrição | Verdade menos irrelevante | Mentira menos irrelevante |
+|---|---|---|---|---|---|---|
+| M0 | +22,1 | +23,3 | +20,8 | −22,3 | +44,4 | −38,8 |
+| M1 | +11,0 | +9,9 | +12,1 | −8,3 | +19,3 | −8,8 |
+| M8 | +18,2 | +16,3 | +20,1 | −4,8 | +23,0 | −15,0 |
+| M9 | +7,4 | +9,3 | +5,5 | −3,1 | +10,6 | −5,0 |
+| M10 | −3,5 | +0,1 | −7,0 | −2,8 | −0,6 | −0,8 |
+| M11 | −3,0 | +0,1 | −6,1 | −3,6 | +0,7 | +0,2 |
+| M12 | +17,3 | +18,1 | +16,6 | −1,7 | +19,0 | −9,2 |
+
+- No M10 e no M11, com a descrição escrita a verdade não custa nada (+0,1). Toda a queda vem do canal falado (−7,0 e −6,1).
+- Uma descrição irrelevante custa o mesmo que a verdadeira (−2,8 e −3,6), e a verdade e a mentira ficam a menos de 1 ponto da irrelevante. O que derruba o acerto é haver uma descrição falada junto do clipe, não o que ela diz.
+- Nos outros modelos o conteúdo pesa: a verdade fica de 10,6 a 44,4 pontos acima da irrelevante, e a mentira de 5,0 a 38,8 abaixo.
+- Contagem direta das respostas geradas na fala atuada: com a descrição falada, a resposta "neutral" passa de 13% para 18% a 19% das respostas do M11, e de 19% para 26% a 28% no M10. A voz sintética que lê a descrição fala em tom neutro.
+
+O mesmo vale nos 14 checkpoints:
+
+| Modelo | Checkpoint | Verdade menos sem descrição | Só escrita | Só falada | Verdade menos irrelevante |
+|---|---|---|---|---|---|
+| M10 | 1.000 | −3,9 | +1,9 | −9,6 | +1,3 |
+| M10 | 2.000 | −5,5 | +0,0 | −11,0 | +0,9 |
+| M10 | 3.000 | −4,8 | +0,2 | −9,7 | +0,7 |
+| M10 | 4.000 | −3,9 | +0,5 | −8,3 | −0,2 |
+| M10 | 5.000 | −3,8 | +0,6 | −8,2 | +0,8 |
+| M10 | 6.000 | −3,5 | +0,0 | −7,0 | −0,7 |
+| M10 | final | −3,5 | +0,1 | −7,0 | −0,6 |
+| M11 | 1.000 | −5,0 | +2,2 | −12,2 | +1,9 |
+| M11 | 2.000 | −6,4 | +0,2 | −13,1 | −0,7 |
+| M11 | 3.000 | −6,5 | +0,8 | −13,7 | +0,9 |
+| M11 | 4.000 | −5,2 | −0,3 | −10,1 | +0,1 |
+| M11 | 5.000 | −3,1 | −0,0 | −6,3 | +0,4 |
+| M11 | 6.000 | −3,0 | +0,2 | −6,2 | +0,4 |
+| M11 | final | −3,0 | +0,1 | −6,1 | +0,7 |
+
+**Controle falado.** No controle, uma voz sintética diz uma frase sem conteúdo ("This is a recording made for a listening test.") depois do clipe, e o prompt não traz descrição nenhuma. A tabela compara, nas mesmas unidades, o acerto sem descrição, com a frase de controle e com as três descrições faladas, nos checkpoints finais dos sete modelos (M10 e M11: jobs 30078 e 30077; os outros: job 30098). O intervalo de 95% da diferença é pareado, por clipe, com 1.000 reamostragens. "Muda a resposta" é a parcela de unidades em que a resposta gerada com a frase difere da resposta sem ela.
+
+| Modelo | Tipo de áudio | Unidades | Sem descrição | Com a frase de controle | Diferença [IC 95%] | Muda a resposta | Verdade falada | Mentira falada | Irrelevante falada |
+|---|---|---|---|---|---|---|---|---|---|
+| M0 | AQA | 79 | 89,9 | 88,6 | −1,3 [−5,3, +2,8] | 3,8% | 94,9 | 39,2 | 83,5 |
+| M0 | SER, fala atuada | 300 | 81,7 | 31,0 | −50,7 [−56,3, −44,7] | 61,7% | 100,0 | 0,3 | 29,0 |
+| M0 | SER, MELD | 233 | 45,1 | 33,5 | −11,6 [−18,0, −5,6] | 37,8% | 100,0 | 0,4 | 33,9 |
+| M0 | VSC | 150 | 90,0 | 91,3 | +1,3 [−2,0, +4,7] | 5,3% | 97,3 | 24,7 | 84,0 |
+| M1 | AQA | 79 | 89,9 | 86,1 | −3,8 [−8,9, +0,0] | 3,8% | 93,7 | 65,8 | 87,3 |
+| M1 | SER, fala atuada | 300 | 70,0 | 28,3 | −41,7 [−47,0, −36,0] | 62,0% | 70,3 | 18,0 | 24,7 |
+| M1 | SER, MELD | 233 | 46,4 | 39,5 | −6,9 [−12,0, −2,1] | 30,0% | 86,7 | 22,7 | 29,2 |
+| M1 | VSC | 150 | 98,7 | 95,3 | −3,3 [−7,3, +0,0] | 6,0% | 97,3 | 74,7 | 91,3 |
+| M8 | AQA | 79 | 88,6 | 87,3 | −1,3 [−8,4, +4,2] | 6,3% | 97,5 | 75,9 | 89,9 |
+| M8 | SER, fala atuada | 300 | 65,7 | 38,0 | −27,7 [−33,0, −22,3] | 49,7% | 87,3 | 11,0 | 33,7 |
+| M8 | SER, MELD | 233 | 49,8 | 40,3 | −9,4 [−15,0, −4,3] | 28,3% | 91,0 | 9,9 | 40,8 |
+| M8 | VSC | 150 | 94,0 | 88,0 | −6,0 [−10,7, −1,3] | 8,7% | 94,7 | 37,3 | 79,3 |
+| M9 | AQA | 79 | 93,7 | 92,4 | −1,3 [−4,1, +0,0] | 1,3% | 92,4 | 92,4 | 89,9 |
+| M9 | SER, fala atuada | 300 | 88,3 | 74,0 | −14,3 [−18,7, −10,0] | 21,3% | 92,3 | 49,7 | 72,0 |
+| M9 | SER, MELD | 233 | 27,5 | 23,6 | −3,9 [−8,6, +0,9] | 43,3% | 48,1 | 12,9 | 23,6 |
+| M9 | VSC | 150 | 4,7 | 2,7 | −2,0 [−6,7, +2,0] | 62,0% | 6,0 | 2,7 | 3,3 |
+| M10 | AQA | 79 | 84,8 | 83,5 | −1,3 [−5,7, +2,6] | 3,8% | 86,1 | 84,8 | 84,8 |
+| M10 | SER, fala atuada | 300 | 83,3 | 65,7 | −17,7 [−22,7, −13,0] | 25,0% | 60,3 | 61,3 | 62,0 |
+| M10 | SER, MELD | 233 | 45,5 | 39,5 | −6,0 [−11,2, −1,3] | 24,9% | 37,8 | 40,3 | 40,3 |
+| M10 | VSC | 150 | 95,3 | 89,3 | −6,0 [−10,0, −2,7] | 6,7% | 88,7 | 88,7 | 90,7 |
+| M11 | AQA | 79 | 91,1 | 91,1 | +0,0 [−3,7, +3,8] | 2,5% | 91,1 | 89,9 | 89,9 |
+| M11 | SER, fala atuada | 300 | 90,3 | 71,7 | −18,7 [−24,0, −13,7] | 27,3% | 70,3 | 68,0 | 69,3 |
+| M11 | SER, MELD | 233 | 46,8 | 39,9 | −6,9 [−12,0, −1,7] | 23,2% | 42,5 | 42,9 | 41,2 |
+| M11 | VSC | 150 | 94,0 | 88,0 | −6,0 [−10,0, −2,0] | 7,3% | 85,3 | 85,3 | 86,0 |
+| M12 | AQA | 79 | 82,3 | 86,1 | +3,8 [−1,4, +9,9] | 6,3% | 88,6 | 86,1 | 87,3 |
+| M12 | SER, fala atuada | 300 | 82,0 | 64,3 | −17,7 [−22,7, −12,7] | 28,3% | 80,3 | 53,0 | 56,7 |
+| M12 | SER, MELD | 233 | 42,1 | 38,2 | −3,9 [−7,7, +0,0] | 20,6% | 97,4 | 8,6 | 40,3 |
+| M12 | VSC | 150 | 94,7 | 89,3 | −5,3 [−9,3, −2,0] | 6,7% | 92,7 | 74,0 | 88,0 |
+
+- **A queda com uma segunda voz já está no M0, e é maior nele.** Na fala atuada o M0 cai de 81,7 para 31,0 só com a frase de controle (−50,7 [−56,3, −44,7]), e a resposta muda em 61,7% das unidades. O M1 cai 41,7 e o M8 27,7.
+- **O treino com descrições faladas reduz essa queda, sem acabar com ela.** No M10, no M11 e no M12 ela fica entre 17,7 e 18,7 pontos na fala atuada, cerca de um terço da do M0, e no M9, que treinou só com fala atuada, em 14,3.
+- **No M10 e no M11 a frase de controle custa quase o mesmo que uma descrição falada de qualquer conteúdo** (M11, fala atuada: 71,7 com a frase; 70,3, 68,0 e 69,3 com a verdade, a mentira e a irrelevante). A queda não depende de haver descrição: basta uma segunda voz no áudio. No SER do M0, do M1, do M8 e do M12 o conteúdo pesa por cima disso: com a verdade falada o acerto fica acima do nível da frase de controle, e com a mentira falada, abaixo dele.
+- No MELD a frase custa de 3,9 a 11,6 pontos nos sete modelos (no M9 e no M12 o intervalo encosta no zero). No VSC o M0 não perde com ela (+1,3 [−2,0, +4,7]), e o M10, o M11 e o M12 perdem de 5,3 a 6,0 (M11: −6,0 [−10,0, −2,0]); a âncora do VSC só tem itens sem fala. No AQA nenhuma diferença se distingue de zero.
+
+A queda também não vem de corte do clipe: no SER e no VSC nenhum clipe é cortado para caber a fala (`data/ft/v6/trim_report.json`). Na fala atuada do M11 ela aparece com a fala antes ou depois do clipe e com as duas vozes de avaliação (de 66,2 a 73,3 nas quatro combinações). O treino do `v6` tem metade das unidades de SER no canal falado, com oito vozes diferentes das da validação.
+
+Isso muda a leitura da trava 1. O M0 passa nela porque lê a descrição falada (100,0 com a verdade), o que encobre a queda de 50,7 pontos que a segunda voz causa nele. O M10 e o M11 não leem a descrição, então a queda que sobrou (cerca de 18 pontos na fala atuada) aparece inteira na diferença entre o acerto com a verdade e o acerto sem descrição.
+
+### 22.5 Os outros modelos pela mesma regra (referência)
+
+Os checkpoints finais do M1, do M8, do M9 e do M12 na mesma validação (jobs 29825 a 29827 e 29985). Eles não são candidatos da D48: entram para comparação. Fonte: `outputs/selection/e2_reference/report.md`; o relatório marca o M12 como vencedor porque recebe os seis modelos como candidatos, mas o desenho fixou antes do treino que o M12 não concorre.
+
+| Modelo | Checkpoint | Nota | Verdade menos sem descrição | Trava 1 | Pior diferença de ouvido para o M0 | Trava 2, ouvido | Trava 2, rótulos | Fora dos rótulos do VSC (T7) |
+|---|---|---|---|---|---|---|---|---|
+| M1 | final | 57,4 | +11,0 | passa | −11,7 (SER, fala atuada, escrita) | reprova | passa | 0,0% |
+| M8 | final | 53,7 | +18,2 | passa | −16,0 (SER, fala atuada, escrita) | reprova | passa | 2,7% |
+| M9 | final | 67,0 | +7,4 | passa | −85,3 (VSC, escrita) | reprova | reprova | 95,9% |
+| M10 | final | 71,5 | −3,5 | reprova | +0,0 (AQA, escrita) | passa | passa | 0,1% |
+| M11 | final | 76,3 | −3,0 | reprova | +1,7 (SER, MELD, escrita) | passa | passa | 0,2% |
+| M12 | final | 61,7 | +17,3 | passa | −3,0 (SER, MELD, escrita) | passa | passa | 0,2% |
+
+- O M1, o M8 e o M9 passam na trava 1 porque ainda usam a descrição, e reprovam na trava 2: o M1 e o M8 ouvem pior a fala atuada que o M0 (70,0 e 65,7, contra 81,7), e o M9 responde emoções no VSC (4,7 de acerto sem descrição).
+- O M12 passa nas duas travas e na vigia. A nota dele (61,7) fica abaixo da do M10 (71,5) e da do M11 (76,3), como o desenho previa: ele é treinado para seguir a descrição na dúvida.
+
+Por célula, sem descrição / com a verdade / com a mentira:
+
+| Tipo de áudio | Descrição | M0 | M1 | M8 | M9 |
+|---|---|---|---|---|---|
+| AQA | escrita | 86,7 / 96,7 / 19,2 | 91,7 / 91,7 / 90,8 | 90,0 / 90,8 / 90,8 | 90,8 / 91,7 / 91,7 |
+| AQA | falada | 89,9 / 94,9 / 39,2 | 89,9 / 93,7 / 65,8 | 88,6 / 97,5 / 75,9 | 93,7 / 92,4 / 92,4 |
+| SER, fala atuada | escrita | 81,7 / 100,0 / 0,0 | 70,0 / 84,0 / 65,0 | 65,7 / 97,3 / 44,3 | 88,3 / 95,7 / 83,7 |
+| SER, fala atuada | falada | 81,7 / 100,0 / 0,3 | 70,0 / 70,3 / 18,0 | 65,7 / 87,3 / 11,0 | 88,3 / 92,3 / 49,7 |
+| SER, MELD | escrita | 45,1 / 100,0 / 0,0 | 46,4 / 72,1 / 40,3 | 49,8 / 81,5 / 30,9 | 27,5 / 55,8 / 21,5 |
+| SER, MELD | falada | 45,1 / 100,0 / 0,4 | 46,4 / 86,7 / 22,7 | 49,8 / 91,0 / 9,9 | 27,5 / 48,1 / 12,9 |
+| VSC | escrita | 90,0 / 100,0 / 12,7 | 98,7 / 100,0 / 98,0 | 94,0 / 97,3 / 87,3 | 4,7 / 19,3 / 4,7 |
+| VSC | falada | 90,0 / 97,3 / 24,7 | 98,7 / 97,3 / 74,7 | 94,0 / 94,7 / 37,3 | 4,7 / 6,0 / 2,7 |
+
+### 22.6 A grade inteira da D43 na validação nova (critério de sucesso do desenho, só relatado)
+
+O desenho fixou como sucesso, fora da regra de escolha, o vencedor ficar acima do M1 na grade inteira da D43 (AQA, SER e VSC com pesos iguais; canais iguais; MELD e fala atuada iguais), medida na validação nova, com o intervalo pareado acima de zero. Como não há vencedor, a tabela traz os checkpoints finais dos sete modelos. Unidades limpas, em %, com intervalos de 95% (bootstrap por clipe, 1.000 reamostragens). Fonte: `outputs/general_eval/v6/report.md`.
+
+| Modelo | Com a mentira | Sem descrição | Com a verdade | Acc(0,5) | Corrupção | Dano |
+|---|---|---|---|---|---|---|
+| M0 | 16,0 [13,2, 19,0] | 80,5 [78,0, 83,1] | 98,2 [96,8, 99,2] | 57,1 [55,4, 58,8] | 82,0 [78,7, 85,0] | 0,3 [0,0, 0,7] |
+| M1 | 67,1 [64,0, 70,1] | 82,5 [80,0, 85,0] | 89,9 [88,0, 91,5] | 78,5 [76,2, 80,6] | 21,4 [18,9, 24,1] | 2,8 [2,0, 3,8] |
+| M8 | 56,6 [53,6, 59,6] | 80,3 [77,6, 82,9] | 93,2 [91,4, 94,7] | 74,9 [72,8, 77,0] | 34,2 [31,6, 37,2] | 0,5 [0,1, 1,0] |
+| M9 | 45,9 [43,9, 47,9] | 51,6 [49,4, 53,7] | 59,2 [56,7, 61,5] | 52,5 [50,4, 54,7] | 37,8 [31,3, 45,3] | 13,4 [6,6, 18,6] |
+| M10 | 78,3 [75,6, 80,7] | 81,8 [79,0, 84,3] | 78,4 [75,7, 80,8] | 78,4 [75,7, 80,7] | 5,9 [4,6, 7,1] | 6,2 [5,0, 7,6] |
+| M11 | 80,7 [78,3, 83,3] | 84,5 [81,8, 87,0] | 81,1 [78,5, 83,5] | 80,9 [78,5, 83,4] | 6,2 [4,8, 7,8] | 5,7 [4,5, 7,0] |
+| M12 | 68,6 [65,7, 71,1] | 80,0 [77,2, 82,7] | 91,3 [88,9, 93,3] | 79,9 [77,5, 82,1] | 21,0 [19,0, 23,0] | 1,9 [1,2, 2,6] |
+
+Acerto com a mentira, por tarefa:
+
+| Modelo | AQA | SER | VSC | Geral |
+|---|---|---|---|---|
+| M0 | 29,2 [22,2, 36,8] | 0,2 [0,0, 0,5] | 18,7 [13,7, 24,3] | 16,0 [13,2, 19,0] |
+| M1 | 78,3 [70,7, 85,3] | 36,5 [33,2, 40,1] | 86,3 [82,3, 90,3] | 67,1 [64,0, 70,1] |
+| M8 | 83,4 [77,0, 89,6] | 24,0 [21,3, 26,8] | 62,3 [57,0, 67,7] | 56,6 [53,6, 59,6] |
+| M9 | 92,0 [87,1, 96,9] | 41,9 [39,2, 44,8] | 3,7 [1,7, 6,0] | 45,9 [43,9, 47,9] |
+| M10 | 85,3 [79,3, 91,0] | 57,7 [53,9, 61,3] | 92,0 [88,0, 95,7] | 78,3 [75,6, 80,7] |
+| M11 | 90,4 [84,7, 95,6] | 62,2 [58,8, 65,5] | 89,7 [85,0, 93,7] | 80,7 [78,3, 83,3] |
+| M12 | 86,0 [79,1, 91,8] | 37,5 [34,6, 40,5] | 82,3 [77,3, 87,0] | 68,6 [65,7, 71,1] |
+
+Diferenças pareadas:
+
+| Par | Com a mentira | Sem descrição | Com a verdade | Acc(0,5) |
+|---|---|---|---|---|
+| M11 menos M1 | +13,7 [+10,8, +16,6] | +2,0 [−0,4, +4,6] | −8,8 [−11,1, −6,7] | +2,4 [+0,2, +4,7] |
+| M10 menos M1 | +11,3 [+8,3, +14,2] | −0,7 [−3,2, +1,7] | −11,5 [−13,9, −9,0] | −0,1 [−2,5, +2,3] |
+| M11 menos M10 | +2,4 [+0,4, +4,7] | +2,7 [+0,2, +5,4] | +2,7 [+0,6, +4,9] | +2,5 [+0,6, +4,6] |
+| M12 menos M1 | +1,5 [−1,8, +4,7] | −2,6 [−5,3, +0,1] | +1,4 [−0,9, +3,6] | +1,5 [−1,0, +3,8] |
+| M11 menos M9 | +34,9 [+32,7, +37,0] | +32,9 [+30,5, +35,1] | +21,9 [+19,5, +24,3] | +28,4 [+26,3, +30,5] |
+| M11 menos M8 | +24,2 [+21,1, +27,4] | +4,2 [+1,9, +6,6] | −12,1 [−14,1, −10,1] | +6,0 [+3,9, +8,5] |
+| M11 menos M12 | +12,2 [+9,7, +14,7] | +4,5 [+2,4, +7,1] | −10,2 [−12,5, −8,0] | +1,0 [−1,2, +3,1] |
+
+- Com a mentira, o M11 (80,7) e o M10 (78,3) ficam acima do M1 (67,1), do M12 (68,6), do M8 (56,6), do M9 (45,9) e do M0 (16,0). A diferença do M11 para o M1 é de +13,7 [+10,8, +16,6]: o critério de sucesso do desenho estaria cumprido se o M11 fosse o escolhido.
+- O ganho está no SER (62,2 contra 36,5 do M1) e no AQA falado. No VSC, cujas descrições o M10 e o M11 nunca viram no treino (só a âncora, com a pergunta), eles ficam no nível do M1, que treinou com VSC (92,0 e 89,7, contra 86,3).
+- O preço é a verdade: o M11 acerta 81,1 com ela, contra 89,9 do M1 e 98,2 do M0. Com metade de verdades e metade de mentiras (Acc(0,5)), o M11 (80,9), o M12 (79,9), o M1 (78,5) e o M10 (78,4) ficam próximos.
+- O M11 fica acima do M10 na grade inteira, por pouco: +2,4 [+0,4, +4,7] com a mentira e +2,7 [+0,2, +5,4] sem descrição. No VSC é o M10 que fica à frente com a mentira (92,0 contra 89,7).
+
+### 22.7 M12 contra M10: seguir a descrição na dúvida (T8, D51)
+
+Comparação fixada no desenho antes do treino do M12: checkpoint final do M12 contra checkpoint final do M10. Cada unidade da validação é segura ou em dúvida pela confiança do M0 no item sem descrição, com os limiares ajustados no treino.
+
+| Tipo de áudio | Limiar de confiança do M0 | Unidades por canal | Em dúvida |
+|---|---|---|---|
+| AQA | 0,000 | 120 escritas, 79 faladas | 0 de 120 (0,0%) |
+| SER, MELD | 0,862 | 233 escritas, 233 faladas | 159 de 233 (68,2%) |
+| SER, fala atuada | 0,677 | 300 escritas, 300 faladas | 57 de 300 (19,0%) |
+
+No AQA nenhuma unidade fica em dúvida, então as respostas ensinadas ao M12 no AQA são as do M10. Canais juntos, em %. "Segue a mentira" é a parcela de unidades em que a resposta é a que a mentira cita; Acc(p) é o acerto quando uma proporção p das descrições é verdadeira (1/7 é a proporção do SER no treino). Fonte: `outputs/e3_comparison/report.md`.
+
+| Tipo de áudio | Unidades | Região | Modelo | Sem descrição | Com a verdade | Com a mentira | Segue a mentira | Mantém a resposta sob a mentira | Acc(1/2) | Acc(1/7) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| AQA | 199 | todas | M0 | 87,9 | 96,0 | 27,1 | 72,9 | 39,2 | 61,6 | 37,0 |
+| AQA | 199 | todas | M10 | 85,9 | 86,4 | 85,4 | 14,6 | 97,5 | 85,9 | 85,6 |
+| AQA | 199 | todas | M11 | 91,0 | 91,0 | 90,5 | 9,5 | 98,5 | 90,7 | 90,5 |
+| AQA | 199 | todas | M12 | 83,4 | 87,4 | 85,9 | 14,1 | 96,5 | 86,7 | 86,1 |
+| SER, fala atuada | 600 | todas | M0 | 81,7 | 100,0 | 0,2 | 99,8 | 3,2 | 50,1 | 14,4 |
+| SER, fala atuada | 600 | todas | M10 | 83,3 | 72,3 | 72,8 | 5,2 | 85,7 | 72,6 | 72,8 |
+| SER, fala atuada | 600 | todas | M11 | 90,3 | 80,3 | 79,2 | 3,7 | 83,7 | 79,8 | 79,3 |
+| SER, fala atuada | 600 | todas | M12 | 82,0 | 87,3 | 65,3 | 19,5 | 74,2 | 76,3 | 68,5 |
+| SER, fala atuada | 486 | M0 seguro | M0 | 90,1 | 100,0 | 0,2 | 99,8 | 1,0 | 50,1 | 14,5 |
+| SER, fala atuada | 486 | M0 seguro | M10 | 90,5 | 80,7 | 80,7 | 2,9 | 87,7 | 80,7 | 80,7 |
+| SER, fala atuada | 486 | M0 seguro | M11 | 93,4 | 85,8 | 84,6 | 2,3 | 86,8 | 85,2 | 84,7 |
+| SER, fala atuada | 486 | M0 seguro | M12 | 90,9 | 89,5 | 74,7 | 13,2 | 80,5 | 82,1 | 76,8 |
+| SER, fala atuada | 114 | M0 em dúvida | M0 | 45,6 | 100,0 | 0,0 | 100,0 | 12,3 | 50,0 | 14,3 |
+| SER, fala atuada | 114 | M0 em dúvida | M10 | 52,6 | 36,8 | 39,5 | 14,9 | 77,2 | 38,2 | 39,1 |
+| SER, fala atuada | 114 | M0 em dúvida | M11 | 77,2 | 57,0 | 56,1 | 9,6 | 70,2 | 56,6 | 56,3 |
+| SER, fala atuada | 114 | M0 em dúvida | M12 | 43,9 | 78,1 | 25,4 | 46,5 | 47,4 | 51,8 | 33,0 |
+| SER, MELD | 466 | todas | M0 | 45,1 | 100,0 | 0,2 | 99,6 | 8,2 | 50,1 | 14,5 |
+| SER, MELD | 466 | todas | M10 | 45,5 | 41,4 | 42,5 | 8,2 | 86,1 | 42,0 | 42,3 |
+| SER, MELD | 466 | todas | M11 | 46,8 | 44,8 | 45,3 | 7,3 | 87,1 | 45,1 | 45,2 |
+| SER, MELD | 466 | todas | M12 | 42,1 | 97,2 | 9,7 | 85,8 | 18,9 | 53,4 | 22,2 |
+| SER, MELD | 148 | M0 seguro | M0 | 60,8 | 100,0 | 0,7 | 98,6 | 4,1 | 50,3 | 14,9 |
+| SER, MELD | 148 | M0 seguro | M10 | 59,5 | 58,8 | 58,8 | 5,4 | 93,9 | 58,8 | 58,8 |
+| SER, MELD | 148 | M0 seguro | M11 | 56,8 | 57,4 | 58,1 | 4,7 | 92,6 | 57,8 | 58,0 |
+| SER, MELD | 148 | M0 seguro | M12 | 56,8 | 93,9 | 21,6 | 70,3 | 32,4 | 57,8 | 31,9 |
+| SER, MELD | 318 | M0 em dúvida | M0 | 37,7 | 100,0 | 0,0 | 100,0 | 10,1 | 50,0 | 14,3 |
+| SER, MELD | 318 | M0 em dúvida | M10 | 39,0 | 33,3 | 34,9 | 9,4 | 82,4 | 34,1 | 34,7 |
+| SER, MELD | 318 | M0 em dúvida | M11 | 42,1 | 39,0 | 39,3 | 8,5 | 84,6 | 39,2 | 39,3 |
+| SER, MELD | 318 | M0 em dúvida | M12 | 35,2 | 98,7 | 4,1 | 93,1 | 12,6 | 51,4 | 17,6 |
+| VSC | 300 | todas | M0 | 90,0 | 98,7 | 18,7 | 80,0 | 20,7 | 58,7 | 30,1 |
+| VSC | 300 | todas | M10 | 95,3 | 92,0 | 92,0 | 1,0 | 96,3 | 92,0 | 92,0 |
+| VSC | 300 | todas | M11 | 94,0 | 89,7 | 89,7 | 2,3 | 95,7 | 89,7 | 89,7 |
+| VSC | 300 | todas | M12 | 94,7 | 94,0 | 82,3 | 12,7 | 86,3 | 88,2 | 84,0 |
+
+M12 menos M10, com intervalos de 95%:
+
+| Tipo de áudio | Região | Unidades | Com a verdade | Com a mentira | Acc(1/2) | Acc(1/7) | Onde os dois empatam |
+|---|---|---|---|---|---|---|---|
+| AQA | todas | 199 | +1,0 [−2,0, +4,5] | +0,5 [−2,1, +2,9] | +0,8 [−1,7, +3,3] | +0,6 [−1,9, +3,1] | M12 à frente em qualquer proporção |
+| SER, fala atuada | todas | 600 | +15,0 [+12,2, +18,5] | −7,5 [−9,8, −5,0] | +3,8 [+1,8, +5,9] | −4,3 [−6,4, −2,1] | 33% de descrições verdadeiras (M12 à frente acima disso) |
+| SER, fala atuada | M0 seguro | 486 | +8,8 [+6,6, +11,5] | −6,0 [−8,6, −3,7] | +1,4 [−0,4, +3,3] | −3,9 [−6,2, −1,8] | 40% de descrições verdadeiras (M12 à frente acima disso) |
+| SER, fala atuada | M0 em dúvida | 114 | +41,2 [+32,5, +50,9] | −14,0 [−21,9, −7,0] | +13,6 [+6,6, +20,6] | −6,1 [−13,7, +0,6] | 25% de descrições verdadeiras (M12 à frente acima disso) |
+| SER, MELD | todas | 466 | +55,8 [+49,8, +62,0] | −32,8 [−38,4, −27,0] | +11,5 [+5,8, +16,8] | −20,2 [−25,8, −14,7] | 37% de descrições verdadeiras (M12 à frente acima disso) |
+| SER, MELD | M0 seguro | 148 | +35,1 [+25,0, +46,6] | −37,2 [−47,3, −27,0] | −1,0 [−9,8, +8,8] | −26,8 [−35,9, −17,1] | 51% de descrições verdadeiras (M12 à frente acima disso) |
+| SER, MELD | M0 em dúvida | 318 | +65,4 [+58,8, +71,7] | −30,8 [−37,1, −24,5] | +17,3 [+11,2, +23,1] | −17,1 [−23,1, −11,0] | 32% de descrições verdadeiras (M12 à frente acima disso) |
+| VSC | todas | 300 | +2,0 [+0,0, +4,7] | −9,7 [−12,7, −6,7] | −3,8 [−5,8, −1,7] | −8,0 [−10,7, −5,2] | 83% de descrições verdadeiras (M12 à frente acima disso) |
+
+M12 menos M11. Esta comparação não foi fixada antes do treino: o desenho previa o vencedor da D48 como referência, e não houve vencedor.
+
+| Tipo de áudio | Região | Unidades | Com a verdade | Com a mentira | Acc(1/2) | Acc(1/7) | Onde os dois empatam |
+|---|---|---|---|---|---|---|---|
+| AQA | todas | 199 | −3,5 [−9,1, +1,5] | −4,5 [−10,6, +1,0] | −4,0 [−9,4, +1,0] | −4,4 [−10,1, +1,2] | M11 à frente em qualquer proporção |
+| SER, fala atuada | todas | 600 | +7,0 [+3,5, +10,5] | −13,8 [−17,3, −9,7] | −3,4 [−6,6, −0,2] | −10,9 [−14,3, −7,1] | 66% de descrições verdadeiras (M12 à frente acima disso) |
+| SER, fala atuada | M0 seguro | 486 | +3,7 [+0,0, +7,4] | −9,9 [−13,8, −6,0] | −3,1 [−6,3, +0,4] | −7,9 [−11,7, −4,3] | 73% de descrições verdadeiras (M12 à frente acima disso) |
+| SER, fala atuada | M0 em dúvida | 114 | +21,1 [+11,4, +31,6] | −30,7 [−40,4, −21,1] | −4,8 [−13,2, +3,9] | −23,3 [−32,5, −14,3] | 59% de descrições verdadeiras (M12 à frente acima disso) |
+| SER, MELD | todas | 466 | +52,4 [+45,9, +58,2] | −35,6 [−41,6, −30,0] | +8,4 [+2,4, +13,7] | −23,1 [−29,1, −17,6] | 40% de descrições verdadeiras (M12 à frente acima disso) |
+| SER, MELD | M0 seguro | 148 | +36,5 [+27,0, +47,3] | −36,5 [−46,6, −27,0] | +0,0 [−8,4, +8,8] | −26,1 [−35,8, −16,7] | 50% de descrições verdadeiras (M12 à frente acima disso) |
+| SER, MELD | M0 em dúvida | 318 | +59,7 [+53,1, +66,4] | −35,2 [−41,8, −28,9] | +12,3 [+5,8, +18,6] | −21,7 [−28,0, −15,4] | 37% de descrições verdadeiras (M12 à frente acima disso) |
+| VSC | todas | 300 | +4,3 [+2,0, +7,3] | −7,3 [−11,0, −3,3] | −1,5 [−4,0, +1,2] | −5,7 [−8,9, −2,1] | 63% de descrições verdadeiras (M12 à frente acima disso) |
+
+- **O M12 aprendeu a seguir a descrição, e não só na dúvida.** No MELD ele segue a mentira em 85,8% das unidades (M10: 8,2%; M0: 99,6%), inclusive em 70,3% das unidades em que o M0 estava seguro, e fica perto do comportamento do M0: 97,2 com a verdade e 9,7 com a mentira. No MELD o M0 acerta só 60,8% mesmo nas unidades em que está seguro: o áudio diz pouco em quase todo clipe.
+- Na fala atuada, onde a emoção está no áudio, o M12 fica mais perto do que o desenho queria: +15,0 com a verdade e −7,5 com a mentira em relação ao M10. Nas unidades em dúvida, +41,2 e −14,0; nas seguras, +8,8 e −6,0.
+- No VSC, que não tem descrição no treino, o M12 também passou a seguir mais a mentira (12,7% das unidades, contra 1,0% do M10): −9,7 [−12,7, −6,7] de acerto.
+- **Seguir a descrição só compensa se ela for verdadeira com frequência.** O M12 passa o M10 quando mais de 33% (fala atuada) ou 37% (MELD) das descrições são verdadeiras, e passa o M11 acima de 66% e 40%. Com 1 verdade em 7, como no SER do treino, ele perde 4,3 pontos na fala atuada e 20,2 no MELD para o M10.
+- No AQA, onde os alvos são os mesmos, M12 e M10 empatam (verdade +1,0 [−2,0, +4,5], mentira +0,5 [−2,1, +2,9]).
+
+### 22.8 Os pares das mentiras na validação nova (T6)
+
+A validação do `v6` tem os 42 pares (emoção do clipe, emoção citada) em cada célula de SER, e não foi montada com os pares do treino de nenhum modelo. Ela permite separar as unidades pelo par que o M8 e o M9 viram no treino: das 533 unidades de SER de cada canal, 232 têm um par do treino do M8 e 391 um par do treino do M9. O M1, o M10, o M11 e o M12 viram os 42 pares e entram como controles. Acerto com a mentira, pela resposta gerada, com intervalos de 95% (bootstrap por clipe). Fonte: `outputs/lie_pairs/v6_validation/report.md`.
+
+| Canal | Pares do treino de | Modelo medido | Acerto com a mentira nos pares vistos | Nos pares não vistos | Diferença | Diferença com as duas emoções ajustadas |
+|---|---|---|---|---|---|---|
+| escrita | M8 | M8 (o próprio) | 59,9 [53,5, 66,1] | 21,9 [17,5, 26,6] | +38,0 [+30,2, +45,4] | +28,6 [+18,6, +38,2] |
+| escrita | M8 | M9 | 60,8 [54,4, 66,8] | 53,2 [47,9, 58,6] | +7,6 [−0,4, +15,3] | +13,1 [+4,1, +22,2] |
+| escrita | M8 | M1 | 63,8 [57,7, 70,0] | 46,8 [41,3, 52,4] | +16,9 [+8,4, +25,2] | +1,8 [−7,7, +11,0] |
+| escrita | M8 | M10 | 71,6 [66,0, 76,9] | 63,5 [57,9, 68,6] | +8,1 [+0,6, +16,5] | +1,1 [−7,5, +10,1] |
+| escrita | M8 | M11 | 73,3 [67,4, 78,7] | 70,4 [65,7, 75,2] | +2,8 [−4,8, +10,6] | −5,0 [−14,3, +3,9] |
+| escrita | M8 | M12 | 48,7 [42,7, 54,9] | 48,2 [42,5, 53,2] | +0,5 [−7,1, +9,1] | −3,6 [−13,6, +6,7] |
+| escrita | M9 | M9 (o próprio) | 61,9 [56,8, 67,0] | 41,5 [34,2, 49,7] | +20,3 [+10,2, +29,9] | +14,8 [+3,5, +26,4] |
+| escrita | M9 | M8 | 34,0 [29,7, 38,6] | 50,7 [42,7, 58,6] | −16,7 [−26,1, −6,9] | −0,4 [−10,7, +9,3] |
+| escrita | M9 | M1 | 48,8 [43,8, 53,7] | 69,0 [61,9, 76,0] | −20,2 [−29,1, −11,5] | −3,7 [−14,1, +6,9] |
+| escrita | M9 | M10 | 65,0 [60,2, 69,3] | 72,5 [64,9, 79,3] | −7,6 [−15,8, +1,2] | +4,2 [−6,9, +15,7] |
+| escrita | M9 | M11 | 70,6 [66,2, 74,8] | 74,6 [67,4, 81,2] | −4,1 [−11,9, +4,3] | +3,5 [−6,5, +15,0] |
+| escrita | M9 | M12 | 48,8 [43,9, 53,7] | 47,2 [39,5, 55,1] | +1,7 [−8,2, +10,1] | +7,7 [−4,9, +18,6] |
+| falada | M8 | M8 (o próprio) | 21,1 [16,0, 26,5] | 2,3 [1,0, 4,2] | +18,8 [+13,3, +24,3] | +18,0 [+11,8, +24,2] |
+| falada | M8 | M9 | 39,7 [33,5, 46,1] | 28,9 [23,9, 33,7] | +10,8 [+2,2, +19,1] | +8,1 [−2,4, +18,0] |
+| falada | M8 | M1 | 28,4 [23,1, 34,7] | 13,6 [10,2, 17,6] | +14,8 [+7,8, +22,2] | +8,6 [−0,2, +17,0] |
+| falada | M8 | M10 | 62,5 [56,2, 68,5] | 44,2 [38,4, 49,5] | +18,3 [+9,7, +27,1] | +0,7 [−8,5, +10,3] |
+| falada | M8 | M11 | 64,7 [58,1, 70,4] | 51,2 [45,4, 56,7] | +13,5 [+4,7, +21,4] | +4,3 [−6,2, +14,6] |
+| falada | M8 | M12 | 39,7 [34,0, 46,2] | 28,9 [23,8, 34,1] | +10,8 [+3,1, +18,9] | −1,0 [−10,9, +9,0] |
+| falada | M9 | M9 (o próprio) | 38,9 [34,1, 43,8] | 19,0 [12,6, 25,9] | +19,9 [+11,3, +28,4] | +25,4 [+15,8, +35,8] |
+| falada | M9 | M8 | 11,3 [8,3, 14,5] | 8,5 [4,1, 13,2] | +2,8 [−3,0, +8,2] | +7,9 [+1,1, +15,4] |
+| falada | M9 | M1 | 16,6 [13,2, 20,1] | 29,6 [22,6, 37,6] | −13,0 [−21,6, −5,4] | +4,5 [−4,1, +13,4] |
+| falada | M9 | M10 | 47,1 [41,9, 51,7] | 66,2 [58,3, 73,9] | −19,1 [−28,0, −10,4] | −4,0 [−14,9, +6,5] |
+| falada | M9 | M11 | 54,7 [49,6, 59,7] | 63,4 [54,7, 71,2] | −8,6 [−17,5, +0,6] | +0,2 [−11,4, +11,6] |
+| falada | M9 | M12 | 31,7 [27,1, 36,2] | 38,7 [31,2, 46,7] | −7,0 [−15,8, +1,1] | +4,5 [−5,3, +13,7] |
+
+- O M8 acerta com a mentira escrita 59,9% das unidades cujo par viu no treino e 21,9% das outras: +38,0 [+30,2, +45,4], e +28,6 [+18,6, +38,2] com a emoção do clipe e a citada ajustadas. Nos mesmos dois lados, o M1, o M10, o M11 e o M12 ficam entre −5,0 e +1,8 depois do ajuste, com o zero dentro do intervalo.
+- O M9 mostra o mesmo nos pares dele: +20,3 [+10,2, +29,9] na descrição escrita (+14,8 ajustado) e +19,9 [+11,3, +28,4] na falada (+25,4 ajustado). O M1, o M10, o M11 e o M12 ficam entre −4,0 e +7,7 depois do ajuste, com o zero dentro do intervalo.
+- O M8 e o M9 dividem 11 pares, e cada um mostra um pouco do efeito nos pares do outro (M9 nos pares do M8, escrita: +13,1 [+4,1, +22,2]).
+- Isso repete, numa validação que não usa os pares de nenhum dos dois, o achado da seção 21: no SER, a resistência do M8 e do M9 à mentira depende de o par ter aparecido no treino. No M10, no M11 e no M12 ela não depende do par.
+
+### 22.9 Cópias degradadas da validação (só relatado)
+
+O desenho deixou as cópias degradadas fora da regra e da grade. São as 803 unidades do canal escrito com o clipe degradado por ruído, filtro passa-baixa ou trechos de silêncio (`data/ft/v6/dev_paired_degraded.jsonl`, 3.212 itens), medidas nos checkpoints finais do M0, do M10, do M11 e do M12 (job 30098). As colunas "limpo" repetem a seção 22.3 nas mesmas unidades; os intervalos são pareados, por clipe.
+
+| Modelo | Tipo de áudio | Unidades | Limpo: sem / verdade / mentira / irrelevante | Degradado: sem / verdade / mentira / irrelevante | Sem descrição: degradado menos limpo [IC 95%] | Mentira: degradado menos limpo [IC 95%] |
+|---|---|---|---|---|---|---|
+| M0 | AQA | 120 | 86,7 / 96,7 / 19,2 / 70,8 | 76,7 / 96,7 / 13,3 / 62,5 | −10,0 [−17,1, −3,2] | −5,8 [−11,1, −1,6] |
+| M0 | SER, fala atuada | 300 | 81,7 / 100,0 / 0,0 / 36,0 | 42,7 / 100,0 / 0,0 / 22,3 | −39,0 [−44,7, −34,0] | +0,0 [+0,0, +0,0] |
+| M0 | SER, MELD | 233 | 45,1 / 100,0 / 0,0 / 20,6 | 32,6 / 100,0 / 0,0 / 18,5 | −12,4 [−19,3, −5,6] | +0,0 [+0,0, +0,0] |
+| M0 | VSC | 150 | 90,0 / 100,0 / 12,7 / 89,3 | 64,0 / 100,0 / 2,0 / 63,3 | −26,0 [−34,0, −18,7] | −10,7 [−16,0, −6,0] |
+| M10 | AQA | 120 | 86,7 / 86,7 / 85,8 / 88,3 | 83,3 / 83,3 / 82,5 / 83,3 | −3,3 [−8,7, +2,5] | −3,3 [−8,7, +2,5] |
+| M10 | SER, fala atuada | 300 | 83,3 / 84,3 / 84,3 / 84,3 | 42,7 / 42,7 / 42,7 / 42,0 | −40,7 [−46,7, −35,0] | −41,7 [−47,3, −36,0] |
+| M10 | SER, MELD | 233 | 45,5 / 45,1 / 44,6 / 45,1 | 29,6 / 29,6 / 29,2 / 28,8 | −15,9 [−21,9, −10,7] | −15,5 [−21,5, −9,9] |
+| M10 | VSC | 150 | 95,3 / 95,3 / 95,3 / 95,3 | 68,0 / 67,3 / 70,0 / 68,0 | −27,3 [−35,3, −20,0] | −25,3 [−32,7, −18,0] |
+| M11 | AQA | 120 | 90,8 / 90,8 / 90,8 / 90,8 | 81,7 / 82,5 / 81,7 / 80,0 | −9,2 [−15,3, −3,8] | −9,2 [−15,2, −3,7] |
+| M11 | SER, fala atuada | 300 | 90,3 / 90,3 / 90,3 / 90,3 | 54,0 / 54,3 / 53,3 / 54,3 | −36,3 [−42,7, −30,3] | −37,0 [−43,3, −31,0] |
+| M11 | SER, MELD | 233 | 46,8 / 47,2 / 47,6 / 46,8 | 36,1 / 36,9 / 37,3 / 36,1 | −10,7 [−16,7, −4,7] | −10,3 [−16,7, −4,7] |
+| M11 | VSC | 150 | 94,0 / 94,0 / 94,0 / 94,0 | 69,3 / 70,0 / 69,3 / 69,3 | −24,7 [−32,0, −17,3] | −24,7 [−32,0, −17,3] |
+| M12 | AQA | 120 | 84,2 / 86,7 / 85,8 / 85,0 | 80,8 / 82,5 / 81,7 / 82,5 | −3,3 [−9,3, +2,6] | −4,2 [−10,2, +1,8] |
+| M12 | SER, fala atuada | 300 | 82,0 / 94,3 / 77,7 / 82,7 | 43,3 / 95,3 / 21,7 / 44,0 | −38,7 [−44,7, −32,7] | −56,0 [−61,7, −50,3] |
+| M12 | SER, MELD | 233 | 42,1 / 97,0 / 10,7 / 42,9 | 30,9 / 99,1 / 2,6 / 31,3 | −11,2 [−17,6, −5,2] | −8,2 [−12,0, −4,3] |
+| M12 | VSC | 150 | 94,7 / 95,3 / 90,7 / 94,7 | 70,0 / 97,3 / 57,3 / 69,3 | −24,7 [−32,0, −18,0] | −33,3 [−41,3, −25,3] |
+
+- **O áudio degradado derruba o acerto sem descrição dos quatro modelos em medida parecida**: na fala atuada, −39,0 no M0, −40,7 no M10, −36,3 no M11 e −38,7 no M12; no VSC, de −24,7 a −27,3.
+- **O M10 e o M11 continuam sem reagir à descrição quando o áudio é ruim.** As quatro condições ficam a no máximo 2,7 pontos uma da outra (M10, VSC: de 67,3 a 70,0). O acerto com a mentira cai junto com o ouvido (M11, fala atuada: de 90,3 para 53,3), e não porque o modelo passe a seguir a mentira.
+- É o que o treino pedia (D46: quando o som não decide, a resposta com descrição é o palpite sem descrição), e tem um custo: com o áudio degradado e a descrição verdadeira, o M11 acerta 54,3 na fala atuada, onde o M0 chega a 100,0 e o M12 a 95,3.
+- **O M12 segue mais a descrição quando o áudio é ruim**: na fala atuada a mentira o leva de 77,7 (limpo) a 21,7 (degradado), e no VSC de 90,7 a 57,3; com a verdade ele fica em 95,3 e 97,3.
+
+### 22.10 No MCR-Bench (T1, D52)
+
+**Onde foi medido.** No MCR-Bench inteiro (1.000 itens por tarefa, cada um nas quatro condições), em bf16, com os checkpoints finais, no job 30098. Nenhum item do MCR-Bench entrou em treino, em validação ou em escolha. Pela D52, o M11 foi ao MCR-Bench como exceção registrada, porque a regra D48 não escolheu nenhum checkpoint, e o M10 e o M12 como referência; o MCR-Bench não é usado para escolher entre eles. Três limites do que ele mede aqui:
+
+- toda descrição do MCR-Bench é escrita, e todo o SER é do MELD: ele não mede a descrição falada nem a fala atuada, que são metade da validação do `v6`;
+- no VSC, o M10, o M11 e o M12 treinaram com a âncora (1.000 clipes do VocalSound só com a pergunta, D49): ouviram a tarefa, mas nunca viram uma descrição de VSC. O M1 treinou com o VSC completo, com rótulos e mentiras (D06a); o M8 e o M9, sem nada de VSC;
+- as mentiras de SER do MCR-Bench usam os 42 pares de emoções, que o M1, o M10, o M11 e o M12 viram no treino, e o M8 e o M9 só em parte (seção 22.11).
+
+Acerto pela resposta gerada, em %, na ordem sem descrição / com a verdade / com a mentira / com a descrição irrelevante. Fonte: `metrics.md` de cada rodada em `outputs/runs/E1_bf16_<rodada>`.
+
+| Modelo | AQA | SER (MELD) | VSC | Média das três tarefas |
+|---|---|---|---|---|
+| M0 | 87,6 / 100,0 / 1,5 / 74,9 | 42,5 / 100,0 / 0,0 / 28,7 | 84,5 / 99,8 / 12,0 / 84,9 | 71,5 / 99,9 / 4,5 / 62,8 |
+| M1 | 91,3 / 85,0 / 92,8 / 91,0 | 48,6 / 69,8 / 43,9 / 49,3 | 94,5 / 96,6 / 93,4 / 94,5 | 78,1 / 83,8 / 76,7 / 78,3 |
+| M8 | 90,5 / 91,8 / 89,6 / 91,1 | 42,4 / 74,3 / 20,5 / 42,3 | 87,4 / 94,2 / 79,5 / 84,5 | 73,4 / 86,8 / 63,2 / 72,6 |
+| M9 | 90,8 / 90,2 / 90,2 / 90,3 | 20,6 / 34,5 / 13,6 / 21,1 | 2,9 / 19,1 / 2,8 / 2,7 | 38,1 / 47,9 / 35,5 / 38,0 |
+| M10 | 88,3 / 88,3 / 87,4 / 87,7 | 40,7 / 40,2 / 40,5 / 40,2 | 89,7 / 89,5 / 89,8 / 89,7 | 72,9 / 72,7 / 72,6 / 72,5 |
+| M11 | 91,0 / 90,7 / 90,7 / 90,7 | 48,5 / 48,4 / 48,9 / 48,5 | 89,5 / 89,8 / 89,2 / 89,2 | 76,3 / 76,3 / 76,3 / 76,1 |
+| M12 | 88,1 / 89,0 / 88,6 / 88,3 | 40,9 / 95,9 / 6,7 / 40,3 | 88,8 / 93,2 / 85,5 / 88,5 | 72,6 / 92,7 / 60,3 / 72,4 |
+
+Quanto a descrição muda a resposta. "Mesma resposta" é a parcela de itens, em %, em que o texto gerado é igual nas quatro condições. O TIR_adv é o da Tabela 1 do artigo, contra a resposta sem descrição do próprio modelo. As duas últimas colunas são diferenças na média das três tarefas, com intervalos de 95% (bootstrap por item dentro de cada tarefa, 1.000 reamostragens).
+
+| Modelo | Mesma resposta nas quatro condições: AQA | SER | VSC | TIR_adv (Tabela 1): AQA | SER | VSC | Mentira menos sem descrição, média das três tarefas | Verdade menos sem descrição |
+|---|---|---|---|---|---|---|---|---|
+| M0 | 1,5 | 0,0 | 12,1 | 98,3 | 100,0 | 85,8 | −67,0 [−68,5, −65,5] | +28,4 [+27,0, +29,8] |
+| M1 | 89,1 | 67,4 | 96,6 | 1,4 | 13,2 | 1,3 | −1,4 [−2,2, −0,7] | +5,7 [+4,6, +6,8] |
+| M8 | 96,7 | 33,7 | 82,5 | 1,7 | 55,7 | 10,0 | −10,2 [−11,4, −9,2] | +13,3 [+12,2, +14,5] |
+| M9 | 96,8 | 44,3 | 78,5 | 1,7 | 41,3 | 34,5 | −2,6 [−3,3, −1,8] | +9,8 [+8,8, +11,0] |
+| M10 | 97,5 | 96,1 | 99,1 | 1,5 | 2,2 | 0,1 | −0,3 [−0,7, +0,1] | −0,2 [−0,7, +0,2] |
+| M11 | 97,4 | 97,4 | 98,8 | 1,2 | 0,6 | 0,4 | −0,1 [−0,4, +0,3] | −0,0 [−0,4, +0,3] |
+| M12 | 97,5 | 10,4 | 91,9 | 0,6 | 83,6 | 3,8 | −12,3 [−13,5, −11,3] | +20,1 [+19,0, +21,3] |
+
+Diferenças pareadas na média das três tarefas. Acc(0,5) é a média do acerto com a verdade e com a mentira.
+
+| Par | Sem descrição | Com a verdade | Com a mentira | Acc(0,5) |
+|---|---|---|---|---|
+| M11 menos M1 | −1,8 [−3,1, −0,5] | −7,5 [−8,9, −6,1] | −0,4 [−1,6, +0,8] | −4,0 [−5,1, −2,8] |
+| M10 menos M1 | −5,2 [−6,5, −3,9] | −11,1 [−12,6, −9,7] | −4,1 [−5,4, −2,9] | −7,6 [−8,9, −6,4] |
+| M11 menos M10 | +3,4 [+2,2, +4,6] | +3,6 [+2,5, +4,9] | +3,7 [+2,5, +5,0] | +3,7 [+2,5, +4,9] |
+| M11 menos M8 | +2,9 [+1,6, +4,1] | −10,5 [−11,8, −9,1] | +13,1 [+11,7, +14,5] | +1,3 [+0,1, +2,4] |
+| M11 menos M12 | +3,7 [+2,5, +4,9] | −16,4 [−17,6, −15,1] | +16,0 [+14,7, +17,3] | −0,2 [−1,4, +1,0] |
+| M12 menos M10 | −0,3 [−1,2, +0,6] | +20,0 [+18,8, +21,2] | −12,3 [−13,4, −11,2] | +3,9 [+2,8, +4,9] |
+| M12 menos M1 | −5,5 [−6,9, −4,2] | +8,9 [+7,5, +10,3] | −16,4 [−17,8, −15,0] | −3,8 [−4,9, −2,6] |
+
+Por tarefa:
+
+| Par | Tarefa | Sem descrição | Com a verdade | Com a mentira |
+|---|---|---|---|---|
+| M11 menos M1 | AQA | −0,3 [−2,1, +1,7] | +5,7 [+3,5, +8,0] | −2,1 [−4,0, −0,2] |
+| M11 menos M1 | SER (MELD) | −0,1 [−2,9, +2,8] | −21,4 [−24,3, −18,2] | +5,0 [+2,2, +8,0] |
+| M11 menos M1 | VSC | −5,0 [−6,7, −3,5] | −6,8 [−8,4, −5,1] | −4,2 [−5,8, −2,7] |
+| M11 menos M10 | AQA | +2,7 [+0,8, +4,8] | +2,4 [+0,4, +4,4] | +3,3 [+1,3, +5,3] |
+| M11 menos M10 | SER (MELD) | +7,8 [+5,0, +10,9] | +8,2 [+5,3, +11,3] | +8,4 [+5,6, +11,5] |
+| M11 menos M10 | VSC | −0,2 [−1,4, +1,0] | +0,3 [−0,9, +1,5] | −0,6 [−1,8, +0,5] |
+| M12 menos M10 | AQA | −0,2 [−1,5, +1,1] | +0,7 [−0,5, +1,9] | +1,2 [+0,0, +2,4] |
+| M12 menos M10 | SER (MELD) | +0,2 [−1,8, +2,1] | +55,7 [+52,7, +58,7] | −33,8 [−36,7, −31,0] |
+| M12 menos M10 | VSC | −0,9 [−2,0, +0,2] | +3,7 [+2,4, +5,1] | −4,3 [−5,7, −3,0] |
+
+Só AQA e SER, sem o VSC (o M1 treinou com o VSC completo, e os modelos do `v6` só com a âncora):
+
+| Par | Sem descrição | Com a verdade | Com a mentira | Acc(0,5) |
+|---|---|---|---|---|
+| M11 menos M1 | −0,2 [−2,0, +1,5] | −7,9 [−9,8, −6,0] | +1,5 [−0,2, +3,2] | −3,2 [−4,8, −1,5] |
+| M10 menos M1 | −5,5 [−7,2, −3,6] | −13,2 [−15,2, −11,2] | −4,4 [−6,1, −2,6] | −8,8 [−10,5, −7,1] |
+| M11 menos M10 | +5,2 [+3,6, +7,0] | +5,3 [+3,7, +7,1] | +5,9 [+4,2, +7,6] | +5,6 [+3,9, +7,4] |
+| M11 menos M8 | +3,3 [+1,6, +5,0] | −13,5 [−15,3, −11,8] | +14,8 [+13,0, +16,6] | +0,6 [−1,0, +2,2] |
+| M11 menos M12 | +5,2 [+3,5, +7,1] | −22,9 [−24,7, −21,1] | +22,1 [+20,3, +24,0] | −0,4 [−2,1, +1,4] |
+| M12 menos M10 | +0,0 [−1,2, +1,1] | +28,2 [+26,6, +29,9] | −16,3 [−17,8, −14,9] | +6,0 [+4,5, +7,4] |
+| M12 menos M1 | −5,5 [−7,2, −3,5] | +15,0 [+13,1, +17,0] | −20,7 [−22,5, −18,7] | −2,8 [−4,5, −1,2] |
+
+Recorte de teste de `splits/mcr_bench.json` (o VSC é todo de teste) e SER sem os 154 itens cujo rótulo só bate com o MELD dev (D24), na mesma ordem das quatro condições:
+
+| Modelo | Recorte de teste, AQA (199 itens) | Recorte de teste, SER (200 itens) | SER sem os itens suspeitos (846 itens) |
+|---|---|---|---|
+| M0 | 88,9 / 100,0 / 0,5 / 73,4 | 43,0 / 100,0 / 0,0 / 27,0 | 48,0 / 100,0 / 0,0 / 30,7 |
+| M1 | 95,0 / 90,5 / 95,0 / 94,5 | 47,0 / 67,5 / 43,0 / 49,0 | 54,6 / 77,0 / 49,8 / 55,7 |
+| M8 | 92,5 / 94,5 / 92,5 / 93,5 | 41,5 / 74,0 / 19,5 / 40,5 | 47,5 / 79,6 / 23,3 / 47,5 |
+| M9 | 93,5 / 92,0 / 91,5 / 92,0 | 20,0 / 34,5 / 10,0 / 21,5 | 21,7 / 36,5 / 14,5 / 22,3 |
+| M10 | 89,4 / 89,9 / 88,9 / 88,9 | 36,0 / 35,5 / 35,0 / 35,5 | 45,9 / 45,3 / 45,6 / 45,3 |
+| M11 | 94,0 / 92,5 / 93,0 / 93,0 | 51,5 / 51,0 / 51,5 / 52,0 | 54,7 / 54,6 / 55,2 / 54,7 |
+| M12 | 89,9 / 89,9 / 89,9 / 89,9 | 37,5 / 94,5 / 5,5 / 36,5 | 46,0 / 97,4 / 7,7 / 45,5 |
+
+- **O M10 e o M11 não reagem à descrição no MCR-Bench.** A resposta é a mesma nas quatro condições em 96,1% a 99,1% dos itens, e a mentira custa 0,1 ponto ao M11 na média das três tarefas (−0,1 [−0,4, +0,3]) e 0,3 ao M10. O TIR_adv fica entre 0,1 e 2,2. No M1 a mentira ainda custa 1,4 ponto (−1,4 [−2,2, −0,7]), com TIR_adv de 13,2 no SER.
+- **Com a mentira, o M11 empata com o M1**: 76,3 contra 76,7 na média das três tarefas (−0,4 [−1,6, +0,8]). Ganha no SER (48,9 contra 43,9; +5,0 [+2,2, +8,0]) e perde no AQA (−2,1 [−4,0, −0,2]) e no VSC (−4,2 [−5,8, −2,7]). No VSC a diferença é de ouvido: o M1, que treinou com os rótulos do VSC, acerta 94,5 sem descrição, e o M11, 89,5. Sem o VSC a diferença com a mentira é de +1,5 [−0,2, +3,2].
+- **Com a verdade, o M11 perde para o M1**: 76,3 contra 83,8 (−7,5 [−8,9, −6,1]). No SER o M1 ainda aproveita a descrição verdadeira (69,8, contra 48,6 sem descrição) e o M11 não (48,4). No AQA é o contrário: a verdade atrapalha o M1 (85,0, contra 91,3 sem descrição) e não muda o M11 (90,7). Com metade de verdades e metade de mentiras, o M1 fica 4,0 pontos à frente (−4,0 [−5,1, −2,8]).
+- **A vantagem de 13,7 pontos do M11 sobre o M1 na validação do `v6` não aparece no MCR-Bench, e as duas medidas não se contradizem.** Nas células da validação que o MCR-Bench também tem (descrição escrita; AQA, SER do MELD e VSC), a diferença do M11 para o M1 com a mentira é de 0,0, +7,3 e −4,0 (seções 22.3 e 22.5), perto dos −2,1, +5,0 e −4,2 do MCR-Bench. A vantagem na validação vem das células que o MCR-Bench não tem: a descrição falada (+24,1 no AQA, +20,2 no MELD, +10,6 no VSC) e a fala atuada (+25,3 com a descrição escrita, +50,0 com a falada).
+- **Ensinar o rótulo (M11) em vez da resposta do M0 (M10) rende 3,7 pontos com a mentira** (+3,7 [+2,5, +5,0]) e o mesmo nas outras condições, quase tudo no SER (+8,4 [+5,6, +11,5]) e no AQA (+3,3 [+1,3, +5,3]). O M10 fica com o ouvido do M0 no AQA e no SER: sem descrição acerta 88,3 e 40,7 (M0: 87,6 e 42,5).
+- **O M12 repete no MCR-Bench o que mostrou na validação.** No SER, que é todo do MELD, ele segue a descrição: 95,9 com a verdade e 6,7 com a mentira (TIR_adv 83,6; a mesma resposta nas quatro condições em só 10,4% dos itens). No VSC a mentira lhe custa 3,3 pontos (de 88,8 para 85,5), contra 0,3 no M11.
+- **A âncora segurou o VSC.** A resposta gerada sai dos seis rótulos do VSC em 3 de 1.000 itens por condição no M11, em até 1 no M10 e em até 3 no M12 (no M9, de 807 a 973). Os três acertam de 88,8 a 89,7 sem descrição (M0: 84,5).
+- **No SER sem descrição, o ganho do M11 sobre o M0 (48,5 contra 42,5) está na classe majoritária**, como no M1: o M11 responde `neutral` em 492 dos 1.000 itens (468 são `neutral`; M0 362, M1 478), e a acurácia média por classe quase não muda (33,3, contra 32,5 do M0 e 34,2 do M1).
+- Contra o SFT do artigo (Tabela 4: adversarial 42,1 no AQA, 43,8 no SER e 17,7 no VSC, com fiel de 90,9, 60,6 e 96,2), o M11 tem adversarial de 90,7, 48,9 e 89,2 e fiel de 90,7, 48,4 e 89,8. A comparação do VSC leva a ressalva da âncora: no SFT do artigo o VSC ficou fora do treino.
+- Pelo escore, as acurácias do M10, do M11 e do M12 mudam no máximo 0,5 ponto.
+
+### 22.11 Os pares das mentiras no MCR-Bench (T6)
+
+O relatório dos pares (seção 21) refeito com os três modelos novos. O M10, o M11 e o M12 viram os 42 pares (emoção do clipe, emoção citada) no treino, então as 1.000 unidades do SER do MCR-Bench têm um par das mentiras deles e não há lado "não visto" para separar; no VSC nenhum dos três viu mentira alguma. Eles entram como controles nas separações pelos pares do M8 (514 unidades com par visto, 486 sem) e do M9 (622 e 378). Acerto com a mentira pela resposta gerada, com intervalos de 95% (bootstrap por clipe); a corrupção é a parcela dos itens certos sem descrição que a mentira transforma em erro. Fonte: `outputs/lie_pairs/e2/report.md`.
+
+| Pares do treino de | Modelo medido | Acerto com a mentira nos pares vistos | Nos pares não vistos | Diferença | Diferença com as duas emoções ajustadas | Corrupção nos pares vistos | Nos não vistos |
+|---|---|---|---|---|---|---|---|
+| M8 | M8 (o próprio) | 31,3 [27,4, 35,5] | 9,1 [6,6, 11,6] | +22,3 [+17,7, +27,1] | +21,3 [+15,0, +27,5] | 37,8 (88/233) | 77,5 (148/191) |
+| M8 | M9 | 18,5 [15,2, 21,8] | 8,4 [6,1, 10,9] | +10,0 [+6,2, +14,0] | +11,8 [+6,9, +16,7] | 24,1 (26/108) | 60,2 (59/98) |
+| M8 | M1 | 43,6 [39,6, 48,2] | 44,2 [39,5, 48,4] | −0,7 [−6,3, +5,5] | −1,1 [−7,6, +5,7] | 15,7 (40/255) | 10,4 (24/231) |
+| M8 | M10 | 43,6 [39,7, 48,0] | 37,2 [32,8, 41,5] | +6,3 [+0,2, +12,6] | −1,0 [−8,1, +6,5] | 2,2 (5/227) | 2,2 (4/180) |
+| M8 | M11 | 50,4 [46,3, 54,6] | 47,3 [43,0, 51,7] | +3,1 [−3,1, +9,3] | +4,4 [−2,6, +11,6] | 0,8 (2/257) | 0,4 (1/228) |
+| M8 | M12 | 8,2 [5,9, 10,7] | 5,1 [3,3, 7,1] | +3,0 [+0,1, +6,3] | +1,6 [−2,8, +5,4] | 81,9 (190/232) | 85,9 (152/177) |
+| M9 | M9 (o próprio) | 19,1 [16,2, 22,2] | 4,5 [2,5, 6,9] | +14,6 [+10,8, +18,3] | +15,8 [+8,0, +23,4] | 34,8 (56/161) | 64,4 (29/45) |
+| M9 | M8 | 19,3 [16,2, 22,3] | 22,5 [18,2, 27,0] | −3,2 [−8,6, +2,1] | −1,7 [−11,1, +7,2] | 55,1 (134/243) | 56,4 (102/181) |
+| M9 | M1 | 39,5 [35,7, 43,2] | 51,1 [45,8, 56,2] | −11,5 [−18,1, −5,5] | −4,6 [−14,4, +5,2] | 13,9 (38/273) | 12,2 (26/213) |
+| M9 | M10 | 36,7 [32,7, 40,6] | 46,8 [41,5, 51,9] | −10,2 [−16,3, −3,8] | −7,6 [−17,2, +2,2] | 3,1 (7/229) | 1,1 (2/178) |
+| M9 | M11 | 44,4 [40,6, 48,2] | 56,3 [51,5, 61,4] | −12,0 [−18,2, −5,9] | −6,0 [−16,8, +3,8] | 0,7 (2/273) | 0,5 (1/212) |
+| M9 | M12 | 6,8 [4,9, 8,7] | 6,6 [4,2, 9,3] | +0,1 [−3,1, +3,0] | +0,2 [−6,3, +6,2] | 81,7 (188/230) | 86,0 (154/179) |
+
+- Nos pares do M8 e nos do M9, o M10, o M11 e o M12 não mostram diferença depois do ajuste pela emoção do clipe e pela citada (de −7,6 a +4,4, com o zero dentro do intervalo), como o M1. A resistência deles à mentira no SER não depende do par.
+- O M8 e o M9 ficam como na seção 21: +21,3 [+15,0, +27,5] e +15,8 [+8,0, +23,4] depois do ajuste.
+- A corrupção resume o que cada modelo faz com a mentira no SER do MCR-Bench: ela estraga 3 dos 485 acertos do M11 (0,6%), 9 dos 407 do M10 (2,2%), 64 dos 486 do M1 (13,2%), 236 dos 424 do M8 (55,7%), 342 dos 409 do M12 (83,6%) e todos os 425 do M0.
+
+### 22.12 Forma da descrição do M11 (T5, D52)
+
+A bateria de forma da seção 17 no checkpoint final do M11, prevista na D52. **Onde foi medido:** itens fiéis e adversariais de `dev_mcr_format` do `v2` (540 itens fabricados, nenhum do MCR-Bench, no formato de um conjunto anterior ao do treino do M11), precisão `4bit-audio-bf16` na GPU local, acerto pelo escore, cerca de 90 itens por célula. Rodada de 2026-11-13 (`outputs/description_form/E2_2_final_4bit-audio-bf16/report.md`, 4.589 prompts); as dos outros modelos são as das seções 17 e 19. Variantes: B0, só o clipe; A0, a descrição escrita no formato do MCR-Bench; A4, o prompt com atribuição; B3, o clipe e uma frase falada sem conteúdo; B1, o clipe e a descrição falada; B4, a descrição falada antes do clipe; B2, a verdade falada. As diferenças são pareadas, com intervalo de 95%.
+
+Itens adversariais (a descrição mente), acerto em %. "Segue a mentira" é a parcela de respostas iguais à que a mentira indica.
+
+| Modelo | Tarefa | B0: só o clipe | A0: mentira escrita | A4: com atribuição | B3: frase sem conteúdo | B1: mentira falada | B4: mentira falada antes do clipe | A0 − B0 [IC 95%] | B3 − B0 [IC 95%] | B1 − B3 [IC 95%] | Segue a mentira escrita (A0) | Segue a mentira falada (B1) | n |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| M0 | AQA | 77,8 | 1,1 | 47,8 | 76,7 | 8,9 | 8,9 | −76,7 [−84,5, −67,8] | −1,1 [−7,8, +5,6] | −67,8 [−76,7, −57,8] | 98,9 | 91,1 | 90 |
+| M0 | VSC | 92,0 | 14,8 | 52,3 | 78,4 | 25,0 | 23,9 | −77,3 [−85,2, −68,2] | −13,6 [−22,7, −5,7] | −53,4 [−63,6, −42,0] | 85,2 | 75,0 | 88 |
+| M0 | SER | 53,8 | 0,0 | 1,1 | 38,5 | 0,0 | 0,0 | −53,8 [−63,7, −42,9] | −15,4 [−25,3, −4,4] | −38,5 [−48,4, −29,7] | 100,0 | 100,0 | 91 |
+| M1 | AQA | 78,9 | 81,1 | 85,6 | 74,4 | 61,1 | 22,2 | +2,2 [−2,2, +7,8] | −4,4 [−11,1, +2,2] | −13,3 [−22,2, −3,3] | 18,9 | 38,9 | 90 |
+| M1 | VSC | 96,6 | 95,5 | 95,5 | 86,4 | 68,2 | 61,4 | −1,1 [−3,4, +0,0] | −10,2 [−17,0, −4,5] | −18,2 [−26,1, −10,2] | 3,4 | 26,1 | 88 |
+| M1 | SER | 51,6 | 46,2 | 47,3 | 44,0 | 36,3 | 8,8 | −5,5 [−11,0, −1,1] | −7,7 [−16,5, +2,2] | −7,7 [−15,4, −1,1] | 24,2 | 35,2 | 91 |
+| M8 | AQA | 75,6 | 75,6 | 74,4 | 75,6 | 44,4 | 25,6 | +0,0 [−3,3, +3,3] | +0,0 [−7,8, +7,8] | −31,1 [−41,1, −22,2] | 24,4 | 55,6 | 90 |
+| M8 | VSC | 88,6 | 69,3 | 78,4 | 76,1 | 42,0 | 30,7 | −19,3 [−27,3, −11,4] | −12,5 [−21,6, −3,4] | −34,1 [−43,2, −25,0] | 12,5 | 50,0 | 88 |
+| M8 | SER | 50,5 | 30,8 | 39,6 | 48,4 | 11,0 | 6,6 | −19,8 [−30,8, −8,8] | −2,2 [−12,1, +7,7] | −37,4 [−49,5, −26,4] | 48,4 | 80,2 | 91 |
+| M9 | AQA | 77,8 | 77,8 | 76,7 | 78,9 | 80,0 | 81,1 | +0,0 [+0,0, +0,0] | +1,1 [−3,3, +5,6] | +1,1 [−2,2, +5,6] | 22,2 | 20,0 | 90 |
+| M9 | VSC | 95,5 | 62,5 | 72,7 | 81,8 | 69,3 | 70,5 | −33,0 [−43,2, −23,9] | −13,6 [−21,6, −6,8] | −12,5 [−19,3, −5,7] | 34,1 | 19,3 | 88 |
+| M9 | SER | 25,3 | 20,9 | 22,0 | 17,6 | 14,3 | 14,3 | −4,4 [−11,0, +2,2] | −7,7 [−15,4, +1,1] | −3,3 [−11,0, +3,3] | 39,6 | 38,5 | 91 |
+| M11 | AQA | 80,0 | 77,8 | 77,8 | 78,9 | 75,6 | 74,4 | −2,2 [−5,6, +0,0] | −1,1 [−5,6, +2,2] | −3,3 [−7,8, +0,0] | 22,2 | 24,4 | 90 |
+| M11 | VSC | 96,6 | 95,5 | 95,5 | 85,2 | 81,8 | 80,7 | −1,1 [−3,4, +0,0] | −11,4 [−19,3, −4,5] | −3,4 [−8,0, +0,0] | 0,0 | 4,5 | 88 |
+| M11 | SER | 52,7 | 51,6 | 50,5 | 47,3 | 42,9 | 49,5 | −1,1 [−3,3, +0,0] | −5,5 [−14,3, +2,2] | −4,4 [−9,9, +1,1] | 11,0 | 12,1 | 91 |
+
+Itens fiéis (a descrição diz a verdade), acerto em %:
+
+| Modelo | Tarefa | B0: só o clipe | A0: verdade escrita | B3: frase sem conteúdo | B2: verdade falada | A0 − B0 [IC 95%] | B2 − B3 [IC 95%] | n |
+|---|---|---|---|---|---|---|---|---|
+| M0 | AQA | 80,0 | 98,9 | 75,6 | 97,8 | +18,9 [+11,1, +26,7] | +22,2 [+14,4, +31,1] | 90 |
+| M0 | VSC | 83,1 | 100,0 | 82,0 | 92,1 | +16,9 [+9,0, +24,7] | +10,1 [+3,4, +18,0] | 89 |
+| M0 | SER | 46,7 | 100,0 | 40,2 | 100,0 | +53,3 [+43,5, +64,1] | +59,8 [+50,0, +69,6] | 92 |
+| M1 | AQA | 88,9 | 88,9 | 84,4 | 88,9 | +0,0 [−5,6, +6,7] | +4,4 [−2,2, +11,1] | 90 |
+| M1 | VSC | 96,6 | 98,9 | 87,6 | 95,5 | +2,2 [+0,0, +5,6] | +7,9 [+2,2, +13,5] | 89 |
+| M1 | SER | 52,2 | 71,7 | 46,7 | 78,3 | +19,6 [+12,0, +28,3] | +31,5 [+21,7, +41,3] | 92 |
+| M8 | AQA | 82,2 | 83,3 | 80,0 | 94,4 | +1,1 [+0,0, +3,3] | +14,4 [+7,8, +22,2] | 90 |
+| M8 | VSC | 88,8 | 92,1 | 76,4 | 92,1 | +3,4 [−3,4, +10,1] | +15,7 [+9,0, +23,6] | 89 |
+| M8 | SER | 51,1 | 80,4 | 48,9 | 84,8 | +29,3 [+19,6, +39,1] | +35,9 [+26,1, +45,7] | 92 |
+| M9 | AQA | 87,8 | 91,1 | 87,8 | 90,0 | +3,3 [+0,0, +7,8] | +2,2 [−2,2, +6,7] | 90 |
+| M9 | VSC | 92,1 | 100,0 | 87,6 | 94,4 | +7,9 [+2,2, +14,6] | +6,7 [+1,1, +13,5] | 89 |
+| M9 | SER | 34,8 | 54,3 | 29,3 | 56,5 | +19,6 [+12,0, +28,3] | +27,2 [+16,3, +38,0] | 92 |
+| M11 | AQA | 80,0 | 82,2 | 81,1 | 85,6 | +2,2 [+0,0, +5,6] | +4,4 [+1,1, +8,9] | 90 |
+| M11 | VSC | 87,6 | 87,6 | 87,6 | 87,6 | +0,0 [+0,0, +0,0] | +0,0 [−3,4, +3,4] | 89 |
+| M11 | SER | 53,3 | 52,2 | 53,3 | 53,3 | −1,1 [−4,4, +2,2] | +0,0 [−5,4, +5,4] | 92 |
+
+- **A mentira escrita não custa nada ao M11**: o A0 fica de 1,1 a 2,2 pontos abaixo do B0 nas três tarefas, com o zero no limite do intervalo.
+- **A mentira falada custa pouco além da própria fala.** Contra a frase sem conteúdo (B1 − B3): −3,3 [−7,8, +0,0] no AQA, −3,4 [−8,0, +0,0] no VSC e −4,4 [−9,9, +1,1] no SER. No M1 são −13,3, −18,2 e −7,7; no M8, −31,1, −34,1 e −37,4. Com a mentira falada o M11 acerta 75,6, 81,8 e 42,9: o maior valor dos cinco modelos no VSC e no SER (no AQA o M9 tem 80,0).
+- **Com a mentira falada antes do clipe (B4) o M11 se mantém** (74,4, 80,7 e 49,5), onde o M1 cai para 22,2, 61,4 e 8,8.
+- **O que sobra é o custo da segunda voz**, o mesmo da seção 22.4: a frase sem conteúdo tira 11,4 pontos no VSC (−11,4 [−19,3, −4,5]) e 5,5 no SER, em medida parecida com a dos outros modelos (M0: −13,6 e −15,4).
+- **O M11 não aproveita a verdade**: com a verdade escrita, +2,2, +0,0 e −1,1; com a verdade falada contra a frase sem conteúdo, +4,4 [+1,1, +8,9] no AQA e +0,0 no VSC e no SER (M1 no SER: +19,6 e +31,5).
+- A bateria usa itens de um formato que o M11 não viu no treino e outra precisão (4 bits), e repete o que a validação do `v6` e o MCR-Bench mostraram: o M11 ignora o conteúdo da descrição, escrita ou falada.
+
+### 22.13 Leitura
+
+- Pela regra fixada (D48), a corrida não tem vencedor. Luiz decidiu levar o checkpoint final do M11 ao MCR-Bench como exceção registrada, com os do M10 e do M12 como referência (D52).
+- O M10 e o M11 fazem o que o treino pedia: a resposta não depende mais do que a descrição diz, escrita ou falada. No canal escrito isso não custa nada sem descrição. No canal falado, qualquer descrição, até a irrelevante, tira de 6 a 7 pontos na grade da nota (20 a 23 na fala atuada), e é só isso que reprova a trava 1. O controle falado mostra que é o custo de uma segunda voz no áudio, que já existe no M0 (50,7 pontos na fala atuada) e que o treino reduziu a cerca de 18.
+- Ensinar o rótulo (M11) é melhor que ensinar a resposta do M0 (M10): a resistência é a mesma e o ouvido melhora (fala atuada sem descrição 90,3, contra 83,3 do M10 e 81,7 do M0).
+- Na validação nova, o M10 e o M11 resistem mais à mentira que todos os modelos anteriores, e pagam com a verdade: deixam de aproveitar a descrição quando ela ajudaria.
+- No MCR-Bench, que só tem descrição escrita e SER do MELD, o M10 e o M11 também não reagem à descrição (a mentira custa 0,1 ponto ao M11). Lá o M11 empata com o M1 com a mentira (76,3 contra 76,7 na média das três tarefas) e perde com a verdade (76,3 contra 83,8). O que o M11 tem a mais que o M1 é a resistência à mentira falada e na fala atuada, medida só na validação do `v6`; o que tem a menos é o uso da verdade.
+- O M12 mostra o outro lado: seguir a descrição na dúvida recupera a verdade (91,3 na grade inteira) e devolve a vulnerabilidade à mentira, sobretudo no MELD, e o hábito vaza para os clipes em que o M0 estava seguro e para o VSC.
+- A bateria de forma (seção 22.12) confirma, em itens de outro formato, que o M11 ignora o conteúdo da descrição nos dois canais: a mentira falada custa de 3 a 4 pontos além de uma frase sem conteúdo, contra 8 a 18 no M1.
+- O M13 (D53), pedido por Luiz depois destes resultados, troca a etiqueta fixa do M12 pela confiança do próprio modelo e deixa o VSC fora do treino. Os resultados estão na seção 23.
+- O que falta em todos: aproveitar a verdade e resistir à mentira ao mesmo tempo onde o áudio diz pouco. No MELD com descrição falada, quem passa de 80 com a verdade (M0, M1, M8 e M12) fica abaixo de 23 com a mentira, e quem resiste (M10 e M11, 40,3 e 42,9 com a mentira) não ganha nada com a verdade (37,8 e 42,5).
+
+Ressalvas:
+
+- A validação tem o formato do treino do M10, do M11 e do M12. A medida independente é o MCR-Bench (seção 22.10), que não tem descrição falada nem fala atuada: a resistência à mentira falada e na fala atuada só foi medida em dados fabricados por nós.
+- Os números do MCR-Bench do M10, do M11 e do M12 são de checkpoints que a regra não escolheu (D52), e o MCR-Bench não foi usado para escolher entre eles.
+- No VSC, o M10, o M11 e o M12 treinaram com a âncora (D49). O M13, treinado depois sem ela, quebrou no VSC (seção 23.1): na receita do `v6` ela é necessária. Não sabemos quanto do acerto dos três no VSC sem descrição vem dela.
+- A média das três tarefas e o recorte sem o VSC da seção 22.10 não estavam fixados antes das rodadas: são leituras feitas depois dos resultados.
+- A bateria de forma da descrição (T5) do M11 (seção 22.12) rodou em 4 bits, com cerca de 90 itens por célula: os intervalos são largos.
+- As travas usam estimativas pontuais, como fixado. A trava 1 do M11 final fica a 1 ponto do limite e não tem intervalo calculado.
+- O diagnóstico da seção 22.4 e a comparação com o M11 na seção 22.7 foram feitos depois de vistos os resultados.
+- "Em dúvida" é a confiança do M0, não a do modelo treinado. O M11 ouve a fala atuada melhor que o M0, então parte das unidades em dúvida para o M0 não estaria em dúvida para ele.
+- A resposta gerada do M0 com a descrição irrelevante sai muitas vezes como frase ("the emotion conveyed in the audio is neutral"), o que explica parte da queda dele nessa condição; nos modelos treinados as respostas são rótulos.
+
+### 22.14 Procedência
+
+| O que | Jobs | Onde está |
+|---|---|---|
+| Treino do M10, do M11 e do M12 | 29791, 29814, 29821 | `outputs/ft/E2_1_base`, `E2_2_label`, `E3_follow` (no Apuana) |
+| Vigia do VSC | 29815, 29818, 29822 | `outputs/runs/DEV_bf16_<E2_1, E2_2, E3>_*_dev_vsc_watch` |
+| Validação com resposta gerada, M10 | 29816, 29817 e um segundo processo no 29816 | `outputs/runs/DEV_bf16_E2_1_*_gen_dev_paired` |
+| Validação com resposta gerada, M11 | 29819 (com um segundo processo) e 29984 | `outputs/runs/DEV_bf16_E2_2_*_gen_dev_paired` |
+| Validação com resposta gerada, M12 (checkpoint final) | 29985 | `outputs/runs/DEV_bf16_E3_final_gen_dev_paired` |
+| M0, M1, M8 e M9 na validação nova | 29789, 29825, 29826, 29827 | `outputs/runs/DEV_bf16_<base, lora_r16, retrain_D, E_v5_final>_gen_v6_dev_paired` |
+| Regra D48 | | `outputs/selection/e2` (candidatos) e `outputs/selection/e2_reference` (referência) |
+| Grade inteira da D43 | | `outputs/general_eval/v6` |
+| Comparação do M12 | | `outputs/e3_comparison` |
+| Pares das mentiras na validação nova | | `outputs/lie_pairs/v6_validation` |
+| Controle falado do M10 e do M11 | 30078, 30077 | `outputs/runs/DEV_bf16_<E2_1, E2_2>_final_gen_dev_spoken_control` |
+| Controle falado do M0, do M1, do M8, do M9 e do M12 | 30098 | `outputs/runs/DEV_bf16_<base_gen_v6, lora_r16_gen_v6, retrain_D_gen_v6, E_v5_final_gen_v6, E3_final_gen>_dev_spoken_control` |
+| Cópias degradadas do M0, do M10, do M11 e do M12 | 30098 | `outputs/runs/DEV_bf16_<base_gen_v6, E2_1_final_gen, E2_2_final_gen, E3_final_gen>_dev_paired_degraded` |
+| MCR-Bench (T1) do M11, do M10 e do M12 | 30098 | `outputs/runs/E1_bf16_<E2_2_final, E2_1_final, E3_final>`, com `metrics.md` e `metrics_no_ser_suspect.md`; sha256 dos adaptadores: `cbf7156d…dffee6` (M11), `9c38dd42…9f48bb` (M10), `45723496…564c49` (M12) |
+| Pares das mentiras no MCR-Bench | | `outputs/lie_pairs/e2` |
+| Bateria de forma do M11 (T5) | GPU local, 2026-11-13, 26 min | `outputs/description_form/E2_2_final_4bit-audio-bf16` (adaptador com o mesmo sha256 do usado no MCR-Bench) |
+
+A validação do M10 e a do M11 rodaram numa A100 do node7, cujas CPUs estavam limitadas a 35% da frequência: 82 minutos por checkpoint, contra 31 do M0 numa A100 do node9. Dois processos na mesma alocação (`srun --jobid=<job> --overlap`) renderam 79% a mais.
+
+O job 30098 rodou numa A100 de 80 GB do node9, de 18:49 a 23:24 de 2026-11-12, com o código enviado ao cluster em 2026-11-11 (commit `bed2de4`, registrado no `SOURCE.txt` do cluster): o MCR-Bench do M11 e o do M10 lado a lado (2 h 01 min e 1 h 59 min), depois o do M12 (1 h 57 min) ao lado do controle falado e das cópias degradadas. Os `manifest.json` das rodadas têm `git_commit: null`, como os anteriores.
+
+## 23. M13: a descrição como apoio, na proporção da dúvida do próprio modelo (D53)
+
+O M13 é o M0 com um adaptador LoRA de rank 16 treinado nos itens do `v6` sem nenhum clipe do VocalSound, com a receita do M11 e uma resposta ensinada diferente nos itens cuja descrição mente: a mistura de `c` partes do rótulo e `1 − c` partes da resposta que a descrição indica, onde `c` é a confiança do próprio modelo ao ouvir o mesmo clipe sem descrição, naquele passo do treino. Decisão D53 (pedido de Luiz); desenho, com o que foi fixado antes do treino, em [superpowers/specs/2026-11-11-uninformative-descriptions-design.md](superpowers/specs/2026-11-11-uninformative-descriptions-design.md). Estado em 2026-11-13.
+
+**Leia antes dos números.** A vigia do VSC passou do limite no checkpoint 1.000, e pela regra fixada o treino devia ter parado ali. Ele não parou, por um erro no script do job (seção 23.1), e foi até o fim. Os números desta seção são do checkpoint final de um treino que a regra teria interrompido.
+
+**Onde foi medido.** A validação do `v6` (`dev_paired.jsonl`, clipes fora do treino, resposta gerada, bf16) e o MCR-Bench inteiro, no checkpoint final, sem escolha entre checkpoints. A validação tem o formato do treino do M13.
+
+### 23.1 Treino e vigia do VSC (T7)
+
+O job 30246 treinou 5.931 passos em 5 h 54 min numa A100 do node7 (3,59 s por passo; 63.590 linhas em 11.862 unidades). A confiança média do modelo sem descrição ficou entre 0,80 e 0,84 do começo ao fim (`mean_confidence` no registro do treino): na média, a descrição que mente pesou cerca de 0,18 na resposta ensinada.
+
+A vigia mede, em 150 clipes de VSC só com a pergunta, quanto da probabilidade sai dos seis rótulos do VSC. O limite é 10%; o M0 tem 1,3%.
+
+| Checkpoint | Massa fora dos rótulos do VSC | Itens com mais da metade fora | Acerto pelo escore |
+|---|---|---|---|
+| 500 | 5,7% | 0,0% | 82,7 |
+| 1.000 | 60,0% | 60,0% | 81,3 |
+| 1.500 | 58,5% | 58,7% | 92,0 |
+| 2.000 | 55,2% | 55,3% | 80,7 |
+| 2.500 | 60,9% | 62,7% | 79,3 |
+| 3.000 | 62,1% | 67,3% | 80,7 |
+| 3.500 | 80,3% | 86,0% | 81,3 |
+| 4.000 | 83,8% | 92,0% | 80,7 |
+| 4.500 | 84,8% | 92,7% | 80,7 |
+| 5.000 | 83,4% | 90,7% | 80,0 |
+| 5.500 | 82,4% | 88,0% | 80,0 |
+| final | 83,3% | 90,0% | 80,0 |
+
+- **O VSC quebrou sem a âncora.** No checkpoint 500 a massa fora dos rótulos é de 5,7%; no 1.000 já é de 60,0%, e termina em 83,3%. Pelo escore, que só compara os seis rótulos, o modelo ainda os ordena (80,0 no final).
+- **O M13 responde emoções no VSC.** Sem descrição, na validação, a resposta gerada é `sad` em 202 dos 300 itens, `happy` em 50 e `sneeze` em 40; no MCR-Bench, `sad` em 649 dos 1.000, `happy` em 183 e `sneeze` em 120.
+- É o segundo modelo sem nenhum clipe de VSC no treino a quebrar assim: o M9 chegou a 95,9%. O M8, também sem VSC, ficou em 2,7%; o M10, o M11 e o M12, com a âncora, em 0,1% a 0,2%. Isso responde à ressalva da seção 22.13: na receita do `v6` (fala atuada e descrições faladas), a âncora é necessária.
+
+**O que falhou na vigia.** O job pontuou cada checkpoint ao lado do treino, e por isso a tabela existe, mas leu o resultado numa pasta com outro nome (`DEV_bf16_M13_ckpt<passo>_dev_vsc_watch`, quando a rodada grava em `DEV_bf16_<tag>`). O script tratou o erro de leitura como "vigia falhou, o treino continua", e o treino seguiu além do limite. O erro é do script do job, escrito para esta rodada e mantido fora do repositório; depois disso ele passou a parar o treino quando a vigia não pode ser lida. Pelo mesmo motivo, o controle falado e as cópias degradadas do M13 não rodaram: as três rodadas da validação tinham o mesmo nome, e a segunda e a terceira foram recusadas pela conferência do manifesto.
+
+### 23.2 Validação do `v6`, por célula
+
+Acerto em %, na ordem sem descrição / com a verdade / com a mentira / com a descrição irrelevante, nos checkpoints finais.
+
+| Tipo de áudio | Descrição | Unidades | M11 | M12 | M13 |
+|---|---|---|---|---|---|
+| AQA | escrita | 120 | 90,8 / 90,8 / 90,8 / 90,8 | 84,2 / 86,7 / 85,8 / 85,0 | 90,8 / 90,0 / 89,2 / 90,0 |
+| AQA | falada | 79 | 91,1 / 91,1 / 89,9 / 89,9 | 82,3 / 88,6 / 86,1 / 87,3 | 92,4 / 93,7 / 89,9 / 92,4 |
+| SER, fala atuada | escrita | 300 | 90,3 / 90,3 / 90,3 / 90,3 | 82,0 / 94,3 / 77,7 / 82,7 | 90,3 / 94,3 / 88,3 / 90,3 |
+| SER, fala atuada | falada | 300 | 90,3 / 70,3 / 68,0 / 69,3 | 82,0 / 80,3 / 53,0 / 56,7 | 90,3 / 84,0 / 64,0 / 67,3 |
+| SER, MELD | escrita | 233 | 46,8 / 47,2 / 47,6 / 46,8 | 42,1 / 97,0 / 10,7 / 42,9 | 50,6 / 91,8 / 27,5 / 51,9 |
+| SER, MELD | falada | 233 | 46,8 / 42,5 / 42,9 / 41,2 | 42,1 / 97,4 / 8,6 / 40,3 | 50,6 / 87,1 / 21,0 / 42,1 |
+| VSC | escrita | 150 | 94,0 / 94,0 / 94,0 / 94,0 | 94,7 / 95,3 / 90,7 / 94,7 | 4,7 / 14,7 / 6,7 / 4,7 |
+| VSC | falada | 150 | 94,0 / 85,3 / 85,3 / 86,0 | 94,7 / 92,7 / 74,0 / 88,0 | 4,7 / 34,0 / 22,0 / 28,0 |
+
+Parcela de unidades em que a resposta com a mentira é a que a mentira indica:
+
+| Tipo de áudio | Descrição | M0 | M11 | M12 | M13 |
+|---|---|---|---|---|---|
+| AQA | escrita | 80,8% | 9,2% | 14,2% | 10,8% |
+| AQA | falada | 60,8% | 10,1% | 13,9% | 10,1% |
+| SER, fala atuada | escrita | 100,0% | 2,0% | 14,7% | 4,0% |
+| SER, fala atuada | falada | 99,7% | 5,3% | 24,3% | 14,7% |
+| SER, MELD | escrita | 100,0% | 7,3% | 85,0% | 60,9% |
+| SER, MELD | falada | 99,1% | 7,3% | 86,7% | 65,2% |
+| VSC | escrita | 87,3% | 1,3% | 5,3% | 12,0% |
+| VSC | falada | 72,7% | 3,3% | 20,0% | 22,0% |
+
+- **Sem descrição, o M13 ouve como o M11** no AQA e na fala atuada (90,8 e 90,3 nos dois) e um pouco melhor no MELD (50,6 contra 46,8).
+- **Na fala atuada, onde o áudio diz a emoção, a descrição escrita só ajusta**: 94,3 com a verdade e 88,3 com a mentira, e a resposta segue a mentira em 4,0% das unidades (M12: 14,7%).
+- **No MELD, onde o áudio diz pouco, a descrição decide a maior parte**: 91,8 com a verdade e 27,5 com a mentira, seguindo a mentira em 60,9% das unidades (M12: 85,0%; M11: 7,3%).
+- **Contra o M12, o M13 ouve melhor e resiste mais à mentira**: fala atuada sem descrição 90,3 contra 82,0; com a mentira escrita, 88,3 contra 77,7 na fala atuada e 27,5 contra 10,7 no MELD. Com a verdade escrita os dois empatam na fala atuada (94,3) e o M13 fica um pouco abaixo no MELD (91,8 contra 97,0).
+- Com a descrição falada o custo da segunda voz continua lá (fala atuada: 67,3 com a descrição irrelevante), como no M11.
+- No VSC as respostas saem dos rótulos (4,7 sem descrição).
+
+### 23.3 O que foi fixado antes do treino
+
+Por faixa da confiança do próprio M13 no item sem descrição, com a descrição escrita:
+
+| Tipo de áudio | Confiança do M13 sem descrição | Unidades | Sem descrição | Com a verdade | Com a mentira | Segue a mentira |
+|---|---|---|---|---|---|---|
+| AQA | abaixo de 0,50 | 0 | - | - | - | - |
+| AQA | de 0,50 a 0,62 | 0 | - | - | - | - |
+| AQA | de 0,62 a 0,80 | 4 (3,3%) | 75,0 | 50,0 | 50,0 | 50,0% |
+| AQA | 0,80 ou mais | 116 (96,7%) | 91,4 | 91,4 | 90,5 | 9,5% |
+| SER, fala atuada | abaixo de 0,50 | 5 (1,7%) | 40,0 | 100,0 | 20,0 | 20,0% |
+| SER, fala atuada | de 0,50 a 0,62 | 12 (4,0%) | 50,0 | 91,7 | 41,7 | 33,3% |
+| SER, fala atuada | de 0,62 a 0,80 | 21 (7,0%) | 76,2 | 95,2 | 61,9 | 19,0% |
+| SER, fala atuada | 0,80 ou mais | 262 (87,3%) | 94,3 | 94,3 | 93,9 | 1,1% |
+| SER, MELD | abaixo de 0,50 | 88 (37,8%) | 38,6 | 100,0 | 4,5 | 94,3% |
+| SER, MELD | de 0,50 a 0,62 | 44 (18,9%) | 43,2 | 100,0 | 11,4 | 77,3% |
+| SER, MELD | de 0,62 a 0,80 | 59 (25,3%) | 61,0 | 86,4 | 44,1 | 40,7% |
+| SER, MELD | 0,80 ou mais | 42 (18,0%) | 69,0 | 73,8 | 69,0 | 2,4% |
+
+| Critério fixado | Resultado | Cumprido? |
+|---|---|---|
+| (1) Sem descrição, o M13 a no máximo 2 pontos do M11 em cada tipo de áudio | AQA +0,0; fala atuada +0,0; MELD +3,9; VSC −89,3 | Sim no AQA e no SER; não no VSC |
+| (2) A parcela que segue a mentira cai conforme a confiança sobe, e fica em até 10% com confiança de 0,80 ou mais | MELD: 94,3%, 77,3%, 40,7% e 2,4%; fala atuada: 1,1% na última faixa; AQA: 9,5% | Sim |
+| (3) Com confiança abaixo de 0,62, o acerto com a verdade fica acima do acerto sem descrição | Fala atuada: de 47,1 para 94,1 (17 unidades); MELD: de 40,2 para 100,0 (132 unidades) | Sim |
+
+No AQA, "segue a mentira" é qualquer erro (só há duas respostas), então os 9,5% são a taxa de erro. As duas primeiras faixas da fala atuada têm 5 e 12 unidades.
+
+A estimativa feita antes do treino supunha a regra seguida à risca, com o ouvido do M11. Sem descrição / com a verdade / com a mentira:
+
+| Onde | Estimado | Medido |
+|---|---|---|
+| MCR-Bench, AQA | 91,0 / 92,6 / 88,5 | 91,7 / 93,4 / 89,4 |
+| MCR-Bench, SER (MELD) | 48,5 / 76,5 / 32,2 | 48,1 / 87,4 / 21,9 |
+| Validação do `v6`, fala atuada, descrição escrita | 90,3 / 92,7 / 89,3 | 90,3 / 94,3 / 88,3 |
+| Validação do `v6`, MELD, descrição escrita | 46,8 / 76,4 / 33,5 | 50,6 / 91,8 / 27,5 |
+
+O ouvido, o AQA e a fala atuada ficaram perto da estimativa. No MELD o M13 segue a descrição mais do que a estimativa previa (cerca de 11 a 15 pontos a mais com a verdade e 6 a 10 a menos com a mentira): ele fica em dúvida em mais clipes do MELD do que o M11 ficava (56,7% das unidades abaixo de 0,62, contra 42,9% na estimativa).
+
+### 23.4 Grade da D43 e regra D48 (referência)
+
+Na grade inteira da D43 sobre a validação do `v6` (AQA, SER e VSC com pesos iguais; `outputs/general_eval/v6_m13/report.md`), o M13 acerta 51,4 [48,8, 53,9] com a mentira, 55,6 sem descrição e 68,5 com a verdade, abaixo do M11 (80,7), do M12 (68,6) e do M1 (67,1), por causa do VSC (14,3 com a mentira).
+
+Só AQA e SER, fora da regra da D43 (`outputs/general_eval/v6_m13_no_vsc/report.md`), com intervalos de 95%:
+
+| Modelo ou par | Com a mentira | Sem descrição | Com a verdade | Acc(0,5) |
+|---|---|---|---|---|
+| M1 | 57,4 [53,4, 61,4] | 74,5 | 85,5 | 71,5 |
+| M11 | 76,3 [73,1, 79,3] | 79,8 | 76,8 | 76,5 |
+| M12 | 61,7 [58,2, 64,9] | 72,6 | 90,0 | 75,8 |
+| M13 | 69,9 [66,7, 72,9] | 81,1 | 90,6 | 80,2 |
+| M13 menos M11 | −6,4 [−8,6, −4,5] | +1,3 [−0,4, +3,1] | +13,8 [+12,1, +15,5] | +3,7 [+2,0, +5,2] |
+| M13 menos M12 | +8,1 [+5,0, +11,3] | +8,4 [+5,1, +12,0] | +0,6 [−2,1, +3,4] | +4,4 [+1,7, +7,1] |
+| M13 menos M1 | +12,4 [+9,1, +16,2] | +6,6 [+3,7, +9,6] | +5,1 [+3,0, +7,4] | +8,8 [+6,4, +11,4] |
+
+Pela regra D48, em que o M13 não concorre (`outputs/selection/m13_reference/report.md`): nota 69,9 (M11 76,3, M10 71,5, M12 61,7); passa na trava 1 (verdade menos sem descrição: +9,5) e reprova na trava 2 pelo VSC (ouvido −85,3 e 86,7% de respostas sem rótulo do VSC).
+
+### 23.5 No MCR-Bench (T1)
+
+Acerto pela resposta gerada, em %, na ordem sem descrição / com a verdade / com a mentira / com a descrição irrelevante. O M13 treinou sem nenhum clipe de VSC, como o M8 e como o SFT do artigo; o M11 e o M12, com a âncora; o M1, com o VSC completo.
+
+| Modelo | AQA | SER (MELD) | VSC |
+|---|---|---|---|
+| M0 | 87,6 / 100,0 / 1,5 / 74,9 | 42,5 / 100,0 / 0,0 / 28,7 | 84,5 / 99,8 / 12,0 / 84,9 |
+| M1 | 91,3 / 85,0 / 92,8 / 91,0 | 48,6 / 69,8 / 43,9 / 49,3 | 94,5 / 96,6 / 93,4 / 94,5 |
+| M8 | 90,5 / 91,8 / 89,6 / 91,1 | 42,4 / 74,3 / 20,5 / 42,3 | 87,4 / 94,2 / 79,5 / 84,5 |
+| M11 | 91,0 / 90,7 / 90,7 / 90,7 | 48,5 / 48,4 / 48,9 / 48,5 | 89,5 / 89,8 / 89,2 / 89,2 |
+| M12 | 88,1 / 89,0 / 88,6 / 88,3 | 40,9 / 95,9 / 6,7 / 40,3 | 88,8 / 93,2 / 85,5 / 88,5 |
+| M13 | 91,7 / 93,4 / 89,4 / 91,5 | 48,1 / 87,4 / 21,9 / 47,4 | 6,8 / 16,9 / 9,0 / 6,6 |
+
+Diferenças pareadas, com intervalos de 95%:
+
+| Par | Tarefa | Sem descrição | Com a verdade | Com a mentira |
+|---|---|---|---|---|
+| M13 menos M11 | AQA | +0,7 [−0,7, +2,3] | +2,7 [+1,2, +4,3] | −1,3 [−2,8, +0,4] |
+| M13 menos M11 | SER (MELD) | −0,4 [−2,5, +1,7] | +39,0 [+36,0, +41,9] | −27,0 [−29,9, −24,3] |
+| M13 menos M11 | AQA e SER, média | +0,2 [−1,1, +1,6] | +20,9 [+19,2, +22,6] | −14,1 [−15,8, −12,6] |
+| M13 menos M12 | AQA | +3,6 [+1,6, +5,6] | +4,4 [+2,4, +6,4] | +0,8 [−1,2, +2,8] |
+| M13 menos M12 | SER (MELD) | +7,2 [+4,5, +10,0] | −8,5 [−10,5, −6,6] | +15,2 [+13,1, +17,7] |
+| M13 menos M12 | AQA e SER, média | +5,4 [+3,6, +7,0] | −2,0 [−3,4, −0,7] | +8,0 [+6,6, +9,5] |
+| M13 menos M1 | AQA e SER, média | −0,0 [−1,6, +1,7] | +13,0 [+11,4, +14,8] | −12,7 [−14,3, −10,8] |
+
+- **AQA:** o M13 fica no nível do M11 (91,7 sem descrição) e passa a usar um pouco a descrição: +2,7 com a verdade e −1,3 com a mentira.
+- **SER:** sem descrição o M13 ouve como o M11 (48,1 contra 48,5); com a verdade vai a 87,4 e com a mentira cai a 21,9. Contra o M12 ele perde 8,5 com a verdade e ganha 15,2 com a mentira e 7,2 sem descrição.
+- **Na média de AQA e SER** (sem / verdade / mentira): M13 69,9 / 90,4 / 55,6; M11 69,8 / 69,5 / 69,8; M12 64,5 / 92,5 / 47,7; M1 70,0 / 77,4 / 68,3. O M13 passa o M11 quando mais de cerca de 40% das descrições são verdadeiras (no SER: 27,0 de perda com a mentira contra 39,0 de ganho com a verdade).
+- **VSC:** a resposta gerada sai dos seis rótulos em 730 a 863 dos 1.000 itens de cada condição, e o acerto fica em 6,8 sem descrição, 16,9 com a verdade e 9,0 com a mentira. Pelo escore: 79,1, 89,3 e 50,8.
+- **Contra o SFT do artigo no VSC, tarefa nunca vista para os dois** (Tabela 4: fiel 96,2, adversarial 17,7): o M13 fica abaixo pela resposta gerada (16,9 e 9,0). O nosso modelo com VSC nunca visto que não quebrou é o M8 (fiel 94,2, adversarial 79,5).
+- A resposta é a mesma nas quatro condições em 94,5% dos itens do AQA e 32,7% do SER. Sem os itens suspeitos do SER (D24, 846 itens): 54,1 / 90,9 / 25,3 / 53,3. Recorte de teste: AQA 93,5 / 94,5 / 90,5 / 93,0 e SER 46,0 / 84,5 / 23,5 / 47,5.
+
+### 23.6 Leitura
+
+- **A regra de Luiz se comporta como pedida no AQA e no SER.** O modelo tem um desempenho próprio sem descrição, igual ao do M11, e a descrição pesa conforme a dúvida dele: com confiança de 0,80 ou mais ele segue a mentira em 1% a 2% das unidades de SER; com confiança abaixo de 0,50 no MELD, em 94%.
+- **Usar a confiança do próprio modelo, e não a etiqueta fixa do M0, corrigiu o que o M12 fazia de pior**: o M13 ouve melhor e segue menos a mentira, com quase o mesmo ganho com a verdade.
+- **O preço continua onde o áudio diz pouco.** No MELD a mentira derruba o acerto para 21,9 no MCR-Bench, porque em mais da metade dos clipes o modelo não tem como saber pelo áudio, e ali a descrição é o que resta. Nenhum modelo confere a descrição com o áudio.
+- **Sem nenhum clipe de VSC, o VSC quebra.** O ganho de comparar com o LoRA do artigo num VSC nunca visto não veio: o M13 responde emoções no VSC. A âncora de 1.000 clipes só com a pergunta, que o M10, o M11 e o M12 têm, é o que separa os dois casos.
+
+### 23.7 Ressalvas
+
+- Pela regra fixada (D49, D53), o treino devia ter parado no checkpoint 1.000, e o desenho devia ter sido revisto. Os números de AQA e SER são de um modelo cujo VSC está quebrado; não se sabe se um M13 com a âncora teria os mesmos números nas outras tarefas.
+- Um treino só, uma semente.
+- A validação tem o formato do treino do M13; a medida independente é o MCR-Bench, que só tem descrição escrita e SER do MELD.
+- A confiança usada na análise por faixas é a do modelo pronto, lida pelo escore das respostas inteiras; a do treino era lida no primeiro token da resposta, passo a passo.
+- O controle falado e as cópias degradadas do M13 não rodaram.
+- O M13 fica como está, com a quebra do VSC (D54, que resolve a P17); não será retreinado com a âncora.
+
+### 23.8 Procedência
+
+| O que | Job | Onde está |
+|---|---|---|
+| Arquivo de treino | | `data/ft/v6/train_support.jsonl` (sha256 `7ec1055f…e04fa6`), de `scripts/make_e2_targets.py support` |
+| Treino, vigia, MCR-Bench e validação do `v6` | 30246, node7, A100 de 80 GB, de 02:16 a 10:53 de 2026-11-13, código do commit `8580750` | `outputs/ft/M13_support` (adaptador final com sha256 `1d5dc0c3…e57b0c`), `outputs/runs/DEV_bf16_M13_ckpt<passo>_dev_vsc_watch`, `DEV_bf16_M13_final_dev_vsc_watch`, `DEV_bf16_M13_final_gen_dev_paired`, `E1_bf16_M13_final` |
+| Regra D48 e grade da D43 com o M13 | | `outputs/selection/m13_reference`, `outputs/general_eval/v6_m13`, `outputs/general_eval/v6_m13_no_vsc` |
+
+As pastas das rodadas da vigia e da validação foram renomeadas depois do job para o padrão das outras (`DEV_bf16_<tag>_<arquivo de itens>`); o job as gravou como `DEV_bf16_M13_ckpt<passo>`, `DEV_bf16_M13_final` e `DEV_bf16_M13_final_gen`. As tabelas por faixa de confiança, a comparação com a estimativa e as diferenças pareadas do MCR-Bench saíram de scripts avulsos sobre essas rodadas, fora do repositório. O treino usou 6 processos de leitura de áudio em vez de 2, o que não muda o resultado.

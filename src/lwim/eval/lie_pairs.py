@@ -142,6 +142,14 @@ def channel_of(row):
     return "written" if pd.isna(channel) else channel
 
 
+def class_of(row):
+    """The class of the clip of an item row: its `label` when the file has one (the derived
+    training files of `v6` keep the class there and put the taught answer in `answer`), else
+    its `answer`."""
+    label = row.get("label")
+    return row["answer"] if pd.isna(label) else label
+
+
 def description_of(row):
     """The description of a described item (faithful, adversarial or irrelevant): the sentence
     the synthetic voice says (`speech_text`) in the spoken channel, the text after the
@@ -170,7 +178,7 @@ def description_owners(items):
     owners = {}
     rows = items[(items["condition"] == "faithful") & items["task"].isin(CLASS_TASKS)]
     for row in rows.to_dict("records"):
-        owners.setdefault((row["task"], description_of(row)), set()).add(row["answer"])
+        owners.setdefault((row["task"], description_of(row)), set()).add(class_of(row))
     return owners
 
 
@@ -217,13 +225,14 @@ def lies_of(items, owners=None):
     lies = []
     for row in rows.to_dict("records"):
         cited = cited_class(description_of(row), row["task"], owners)
-        if cited == row["answer"]:
+        true = class_of(row)
+        if cited == true:
             raise ValueError(f"{row.get('item_id')}: the lie cites the clip's own class {cited!r}")
         lies.append(
             {
                 "task": row["task"],
                 "channel": channel_of(row),
-                "true": row["answer"],
+                "true": true,
                 "cited": cited,
                 "subset": "clean" if pd.isna(row.get("degraded")) else "degraded",
                 **{column: row[column] for column in extra},
