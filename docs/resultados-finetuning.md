@@ -1750,7 +1750,7 @@ Diferenças pareadas, com intervalos de 95%:
 - A validação tem o formato do treino do M13; a medida independente é o MCR-Bench, que só tem descrição escrita e SER do MELD.
 - A confiança usada na análise por faixas é a do modelo pronto, lida pelo escore das respostas inteiras; a do treino era lida no primeiro token da resposta, passo a passo.
 - O controle falado e as cópias degradadas do M13 não rodaram.
-- A decisão sobre o VSC do M13 está aberta (P17).
+- O M13 fica como está, com a quebra do VSC (D54, que resolve a P17); não será retreinado com a âncora.
 
 ### 23.8 Procedência
 

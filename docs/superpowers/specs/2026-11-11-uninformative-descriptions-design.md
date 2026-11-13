@@ -254,7 +254,7 @@ Fora do treino, sem a âncora (muda a D49 para este modelo). A vigia continua: o
 
 O primeiro risco se confirmou, e a vigia não parou o treino. A massa fora dos rótulos do VSC foi de 5,7% no checkpoint 500 e de 60,0% no 1.000 (83,3% no final): o treino devia ter parado no checkpoint 1.000. O script do job leu o resultado da vigia numa pasta com outro nome e tratou o erro de leitura como "a vigia falhou, o treino continua"; o treino foi até o fim e o checkpoint final foi avaliado. O script foi corrigido para parar o treino quando a vigia não pode ser lida.
 
-Nas outras tarefas a regra se comportou como pedida. Os três critérios fixados acima se cumprem no AQA e no SER (o primeiro falha no VSC), e as medidas ficaram perto da estimativa no AQA e na fala atuada; no MELD o M13 segue a descrição mais do que a estimativa previa. Números em `docs/resultados-finetuning.md`, seção 23. O que fazer com o VSC está em aberto (P17).
+Nas outras tarefas a regra se comportou como pedida. Os três critérios fixados acima se cumprem no AQA e no SER (o primeiro falha no VSC), e as medidas ficaram perto da estimativa no AQA e na fala atuada; no MELD o M13 segue a descrição mais do que a estimativa previa. Números em `docs/resultados-finetuning.md`, seção 23. Decidido depois (D54): o M13 fica como está, com a quebra do VSC; o modelo seguinte, o M14, é o modelo inteiro com a mesma regra e com o VSC no treino (D55).
 
 ## Ajustes depois da aprovação (2026-11-11)
 

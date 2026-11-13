@@ -482,7 +482,7 @@ Parcela das unidades de SER em que o M13 responde o que a mentira diz, pela conf
 - **Contra o M12, o M13 ouve melhor e resiste mais à mentira**, com ganho parecido com a verdade. Usar a confiança do próprio modelo, e não a etiqueta fixa do M0, corrigiu o vazamento do M12.
 - **Contra o M11, ele troca resistência por uso da verdade**: no SER do MCR-Bench ganha 39,0 pontos com a verdade e perde 27,0 com a mentira. Compensa quando mais de cerca de 40% das descrições são verdadeiras.
 - **Sem nenhum clipe de VSC, o VSC quebra**: o M13 responde `sad` ou `happy` quando a pergunta é sobre tosse ou risada, como o M9. A massa fora dos rótulos do VSC foi de 5,7% no checkpoint 500, 60,0% no 1.000 e 83,3% no final (limite de 10%). O M10, o M11 e o M12, com a âncora, ficam em 0,1% a 0,2%.
-- A decisão sobre o VSC do M13 está aberta (P17): ficar como está, retreinar com a âncora, ou testar outra âncora sem VocalSound.
+- O M13 fica como está, com a quebra do VSC (D54): os LoRAs servem para comparar com o LoRA do artigo, que não viu VSC, e o M10, o M11 e o M12, com a âncora, mostram que com a tarefa no treino o VSC não quebra. O próximo modelo, o M14, é o modelo inteiro com a regra do M13 e com o VSC no treino (D55).
 
 ## 8. Status
 
@@ -503,9 +503,9 @@ Parcela das unidades de SER em que o M13 responde o que a mentira diz, pela conf
 
 **Pendente**
 
-- [ ] Decisão sobre o VSC do M13 (P17): ficar como está, retreinar com a âncora, ou outra âncora sem VocalSound
+- [ ] M14 (D55): modelo inteiro com a regra do M13 e com o VSC no treino; desenho, treino e testes
 - [ ] Controles de estilo R3 e R4; probes e arbitragem (D17)
-- [ ] Artigo em `paper/`: figuras; o M13 depois da decisão da P17
+- [ ] Artigo em `paper/`: figuras; o M14 quando existir
 - [ ] Levar estes nomes aos outros documentos de `docs/` e às pastas de `outputs/`
 
 ## 9. Pastas e arquivos
