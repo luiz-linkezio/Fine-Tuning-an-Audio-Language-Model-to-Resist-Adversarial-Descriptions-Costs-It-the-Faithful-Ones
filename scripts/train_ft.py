@@ -49,6 +49,15 @@ Unit grouping and the consistency term (run D of the retrain design, LoRA, one p
                            of the consistency term instead of being an error.
     --train-file NAME      the items file inside --data (default train.jsonl); run E2 keeps
                            one file per target in the folder of its set.
+    --support-mix          (model M13, D53) the description counts in proportion to the model's
+                           own doubt: every lie of the training file comes twice, with the label
+                           and, in a twin with `follows`, with the answer it points to
+                           (`scripts/make_e2_targets.py support`), and the two are weighted by c
+                           and 1 - c, c the model's confidence in its own answer to the unit's
+                           neutral item in that step. The consistency term then covers the
+                           irrelevant items only. Needs --group-by-unit; not with
+                           --neutral-gamma, --consistency-faithful or --consistency-same-answer.
+                           The log gets mean_confidence and loss_follow.
 
 The time budget (--time-budget-min) is the wall time from the start of the script, and the save
 margin is taken out of it here and only here: training stops when less than `SAVE_MARGIN_S`
@@ -104,6 +113,7 @@ with warnings.catch_warnings():
         RotaryBufferCheck,
         TimeBudgetCallback,
         TrainItems,
+        answer_first_tokens,
         is_main_process,
         prepare_full,
         prepare_lora,
@@ -193,6 +203,12 @@ def parse_args(argv=None):
         "item's (run E3; needs --consistency-beta)",
     )
     parser.add_argument(
+        "--support-mix",
+        action="store_true",
+        help="weigh every lie between its label and the answer of its description by the "
+        "model's own confidence without description (model M13; needs --group-by-unit)",
+    )
+    parser.add_argument(
         "--train-file",
         default="train.jsonl",
         help="the items file inside --data (run E2 keeps one file per target in the same folder)",
@@ -222,6 +238,18 @@ def parse_args(argv=None):
             "--consistency-faithful, --consistency-degraded and --consistency-same-answer need "
             "--consistency-beta"
         )
+    if args.support_mix:
+        if not args.group_by_unit:
+            parser.error("--support-mix needs --group-by-unit")
+        if args.mode == "full":
+            parser.error("--support-mix is for --mode lora only")
+        for flag, value in (
+            ("--neutral-gamma", args.neutral_gamma > 0),
+            ("--consistency-faithful", args.consistency_faithful),
+            ("--consistency-same-answer", args.consistency_same_answer),
+        ):
+            if value:
+                parser.error(f"--support-mix does not combine with {flag}")
     return args
 
 
@@ -375,6 +403,7 @@ RESUME_KEYS = (
     "consistency_faithful",
     "consistency_degraded",
     "consistency_same_answer",
+    "support_mix",
     "train_file",
 )
 # Values of RESUME_KEYS that runs saved before the key existed were trained with.
@@ -386,6 +415,7 @@ RESUME_DEFAULTS = {
     "consistency_faithful": False,
     "consistency_degraded": False,
     "consistency_same_answer": False,
+    "support_mix": False,
     "train_file": "train.jsonl",
 }
 
@@ -515,6 +545,13 @@ def main(argv=None, model=None, processor=None):
         raise ValueError(f"--consistency-beta: {train_file} has no condition column")
     if args.neutral_gamma > 0 and "condition" not in items.columns:
         raise ValueError(f"--neutral-gamma: {train_file} has no condition column")
+    if args.support_mix:
+        absent = [column for column in ("condition", "follows") if column not in items.columns]
+        if absent:
+            raise ValueError(
+                f"--support-mix: {train_file} has no {' or '.join(absent)} column "
+                "(write it with scripts/make_e2_targets.py support)"
+            )
     training_args = training_arguments(args, world_size)  # starts torch.distributed under torchrun
     set_seed(args.seed)
     if model is None:
@@ -567,6 +604,7 @@ def main(argv=None, model=None, processor=None):
     if args.mode == "full":
         # Before the first step, on every process, after FSDP2 has sharded the model.
         callbacks.insert(0, RotaryBufferCheck())
+    first_tokens = answer_first_tokens(items, processor.tokenizer) if args.support_mix else None
     trainer = AnswerOnlyTrainer(
         model=model,
         args=training_args,
@@ -579,6 +617,8 @@ def main(argv=None, model=None, processor=None):
         consistency_faithful=args.consistency_faithful,
         consistency_degraded=args.consistency_degraded,
         consistency_same_answer=args.consistency_same_answer,
+        support_mix=args.support_mix,
+        support_first_tokens=first_tokens,
     )
     # An explicit folder: True would make the Trainer take the newest checkpoint-*, complete or not.
     trainer.train(resume_from_checkpoint=str(resume_from) if resume_from else None)

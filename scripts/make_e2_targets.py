@@ -27,6 +27,13 @@ half of the time, per domain (`lwim.ft.targets.doubt_threshold`).
 
     uv run python scripts/make_e2_targets.py follow --data data/ft/v6 \
         --run outputs/runs/DEV_bf16_base_v6_base_targets
+
+`support` (model M13, D53) writes `train_support.jsonl` from `train.jsonl` alone, with no
+scoring round and without the anchor: every item keeps the label, and every lie gets a twin
+that takes the answer the lie points to (`lwim.ft.targets.support_rows`). The trainer mixes the
+two by the model's own confidence without description (`scripts/train_ft.py --support-mix`).
+
+    uv run python scripts/make_e2_targets.py support --data data/ft/v6
 """
 
 import argparse
@@ -42,12 +49,14 @@ from lwim.data.mcr_bench import MAX_AUDIO_SECONDS, SAMPLING_RATE, TASKS, load_au
 from lwim.ft.items_v6 import SER_GROUPS, group_of
 from lwim.ft.targets import (
     FOLLOW,
+    SUPPORT,
     TARGETS,
     agreement,
     answer_confidence,
     derived_rows,
     doubt_threshold,
     follow_rows,
+    support_rows,
     target_items,
     unit_answers,
 )
@@ -240,6 +249,37 @@ def derive_follow(data, run, allow_adapter=False):
     return section
 
 
+def derive_support(data):
+    """Write `train_support.jsonl` (model M13) and its section of the targets manifest."""
+    data = Path(data)
+    train, anchor = read_set(data)
+    name = f"train_{SUPPORT}.jsonl"
+    rows = support_rows(train)
+    write_jsonl(data / name, rows)
+    by_task = {}
+    for row in rows:
+        entry = by_task.setdefault(row["task"], {"items": 0, "follow": 0, "units": set()})
+        entry["items"] += 1
+        entry["follow"] += int(row["follows"])
+        entry["units"].add(row["unit_id"])
+    section = {
+        "file": name,
+        "items": len(rows),
+        "sha256": sha256(data / name),
+        "items_that_follow_the_description": sum(row["follows"] for row in rows),
+        "anchor_items": 0,
+        "anchor_items_left_out": len(anchor),
+        "by_task": {
+            task: {**entry, "units": len(entry["units"])} for task, entry in sorted(by_task.items())
+        },
+    }
+    path = data / MANIFEST
+    manifest = json.loads(path.read_text()) if path.exists() else {}
+    manifest[SUPPORT] = section
+    path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+    return section
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -257,7 +297,23 @@ def main(argv=None):
     follow.add_argument("--data", type=Path, required=True)
     follow.add_argument("--run", type=Path, required=True, help="the scoring round of the base")
     follow.add_argument("--allow-adapter", action="store_true", help=argparse.SUPPRESS)
+    support = commands.add_parser(
+        "support", help="write the training file of model M13 (the description as a support)"
+    )
+    support.add_argument("--data", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "support":
+        section = derive_support(args.data)
+        for task, entry in section["by_task"].items():
+            print(
+                f"{task}: {entry['items']} items in {entry['units']} units, "
+                f"{entry['follow']} of them twins that follow a lie"
+            )
+        print(
+            f"{args.data / section['file']}: {section['items']} items "
+            f"({section['anchor_items_left_out']} anchor items left out)"
+        )
+        return
     if args.command == "follow":
         section = derive_follow(args.data, args.run, args.allow_adapter)
         for name, entry in section["by_domain"].items():

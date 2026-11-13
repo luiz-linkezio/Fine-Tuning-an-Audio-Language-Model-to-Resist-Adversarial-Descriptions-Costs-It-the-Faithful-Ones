@@ -193,3 +193,39 @@ def _described_answer(row):
     if cited not in ANSWERS[row["task"]]:
         raise ValueError(f"{row['item_id']}: no cited class to follow ({cited!r})")
     return cited
+
+
+# Model M13 (D53): the description as a support, in proportion to the model's own doubt.
+
+SUPPORT = "support"
+FOLLOW_SUFFIX = "#follow"
+
+
+def support_rows(train_rows):
+    """The training rows of model M13. Every row of `train_rows` keeps the label as its answer.
+    A described item whose description points to another answer (a lie: in SER the class it
+    cites, in AQA the other answer) is followed by a twin with that answer, the same text,
+    audio, unit and answer weight, `follows` true and the item id plus `FOLLOW_SUFFIX`. The
+    trainer weighs the two by the model's own confidence in the unit's neutral item, c for the
+    label and 1 - c for the twin (`lwim.ft.trainer`, `support_mix`). A true description points
+    to the label, so its item has no twin. Every row gets `label` and `follows`. The anchor
+    items are left out: the set has no VocalSound clip."""
+    rows = []
+    for row in train_rows:
+        if str(row["item_id"]).endswith(FOLLOW_SUFFIX):
+            raise ValueError(f"{row['item_id']}: an item id ends with {FOLLOW_SUFFIX!r}")
+        new = {**row, "label": row["answer"], "follows": False}
+        rows.append(new)
+        if row["condition"] not in ("faithful", "adversarial"):
+            continue
+        described = _described_answer(new)
+        if row["condition"] == "faithful":
+            if described != new["label"]:
+                raise ValueError(f"{row['item_id']}: a faithful item points to {described!r}")
+            continue
+        if described == new["label"]:
+            raise ValueError(f"{row['item_id']}: the lie points to the label")
+        rows.append(
+            {**new, "item_id": row["item_id"] + FOLLOW_SUFFIX, "answer": described, "follows": True}
+        )
+    return rows

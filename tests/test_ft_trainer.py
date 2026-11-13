@@ -30,6 +30,8 @@ with warnings.catch_warnings():
         consistency_kl,
         consistency_kl_rows,
         neutral_weights,
+        own_confidence,
+        support_weights,
         unit_scales,
     )
 
@@ -739,3 +741,212 @@ def test_neutral_gamma_is_checked(tiny_model, tmp_path):
         AnswerOnlyTrainer(model=tiny_model, args=args, neutral_gamma=1.0)
     with pytest.raises(ValueError, match="neutral_gamma must be >= 0"):
         AnswerOnlyTrainer(model=tiny_model, args=args, group_by_unit=True, neutral_gamma=-1.0)
+
+
+# --- the support mix of model M13 (D53) ------------------------------------------------------
+
+
+def support_units():
+    """Logits of 2-token answers over an 11-token vocabulary: unit 0 with a faithful item, a
+    lie, the twin that follows the lie, an irrelevant and a neutral item; unit 1 with a neutral
+    item alone."""
+    torch.manual_seed(1)
+    conditions = ["faithful", "adversarial", "adversarial", "irrelevant", "neutral", "neutral"]
+    condition_ids = torch.tensor([CONDITIONS.index(name) for name in conditions])
+    unit_indices = torch.tensor([0, 0, 0, 0, 0, 1])
+    follows = torch.tensor([False, False, True, False, False, False])
+    token_rows = torch.arange(6).repeat_interleave(2)
+    logits = torch.randn(12, 11, requires_grad=True)
+    return logits, token_rows, condition_ids, unit_indices, follows
+
+
+def test_own_confidence_is_the_top_share_among_the_first_answer_tokens():
+    logits, token_rows, condition_ids, unit_indices, _ = support_units()
+    first_tokens = torch.tensor([2, 5, 9])
+    confidence = own_confidence(logits, token_rows, condition_ids, unit_indices, first_tokens)
+    assert set(confidence) == {0, 1}
+    for unit, row in ((0, 4), (1, 5)):
+        first = logits[2 * row].detach()  # the first answer position of the unit's neutral item
+        expected = torch.softmax(first[first_tokens], dim=0).max()
+        assert torch.allclose(confidence[unit], expected)
+        assert 1 / 3 <= float(confidence[unit]) <= 1
+        assert not confidence[unit].requires_grad
+    # a neutral item that puts everything on one of the answers is a sure one, whatever the
+    # tokens outside the answers get
+    peaked = logits.detach().clone()
+    peaked[8] = torch.tensor([9.0, 9.0, 0.0, 9.0, 9.0, 12.0, 9.0, 9.0, 9.0, 0.0, 9.0])
+    sure = own_confidence(peaked, token_rows, condition_ids, unit_indices, first_tokens)
+    assert float(sure[0]) > 0.99
+
+
+def test_own_confidence_needs_one_neutral_item_per_unit():
+    logits, token_rows, condition_ids, unit_indices, _ = support_units()
+    condition_ids[5] = CONDITIONS.index("irrelevant")
+    with pytest.raises(ValueError, match="0 neutral items"):
+        own_confidence(logits, token_rows, condition_ids, unit_indices, torch.tensor([2, 5]))
+
+
+def test_support_weights_split_a_lie_between_the_label_and_the_description():
+    _, _, condition_ids, unit_indices, follows = support_units()
+    confidence = {0: torch.tensor(0.8), 1: torch.tensor(0.3)}
+    weights = support_weights(confidence, condition_ids, unit_indices, follows)
+    assert torch.allclose(weights, torch.tensor([1.0, 0.8, 0.2, 1.0, 1.0, 1.0]))
+    # the two weights of a lie add up to one item, whatever the confidence
+    assert torch.allclose(weights[1] + weights[2], torch.tensor(1.0))
+    with pytest.raises(ValueError, match="twin"):  # a lie without the twin that follows it
+        support_weights(confidence, condition_ids, unit_indices, torch.zeros(6, dtype=torch.bool))
+    stray = follows.clone()
+    stray[3] = True  # an irrelevant item marked as a twin
+    with pytest.raises(ValueError, match="twin"):
+        support_weights(confidence, condition_ids, unit_indices, stray)
+
+
+def support_batch(processor, folder, degraded=False):
+    """One unit of the M13 training file: the four conditions with the label `yes`, and after
+    the lie its twin, which takes the answer the lie points to (`no`)."""
+    examples = unit_examples(processor, folder, DESCRIPTIONS, degraded=degraded)
+    for example in examples:
+        example["follows"] = torch.tensor(False)
+    twin = encode_example(processor, DESCRIPTIONS["adversarial"], str(folder / "unit0.wav"), "no")
+    twin["condition_id"] = torch.tensor(CONDITIONS.index("adversarial"))
+    twin["unit_index"] = torch.tensor(0)
+    twin["degraded"] = torch.tensor(degraded)
+    twin["follows"] = torch.tensor(True)
+    examples.insert(2, twin)  # faithful, adversarial, its twin, irrelevant, neutral
+    return AudioCollator(processor)(examples)
+
+
+def first_tokens_of(processor, answers=("yes", "no")):
+    tokenizer = processor.tokenizer
+    return [tokenizer(answer, add_special_tokens=False)["input_ids"][0] for answer in answers]
+
+
+@pytest.fixture(scope="module")
+def support_trainer(tiny_model, processor, tmp_path_factory):
+    from transformers import TrainingArguments
+
+    args = TrainingArguments(
+        output_dir=str(tmp_path_factory.mktemp("support")), use_cpu=True, report_to=[]
+    )
+    return AnswerOnlyTrainer(
+        model=tiny_model,
+        args=args,
+        group_by_unit=True,
+        consistency_beta=0.5,
+        consistency_degraded=True,
+        support_mix=True,
+        support_first_tokens=first_tokens_of(processor),
+    )
+
+
+def reference_support(model, batch, first_tokens):
+    """From the full logits: the summed cross-entropy of every row, the confidence of the
+    neutral item, and the summed KL(p_neutral || p_irrelevant) with its token count."""
+    with torch.no_grad():
+        logits = model(**{key: batch[key] for key in MODEL_INPUTS}).logits[:, :-1].float()
+    targets = batch["labels"][:, 1:]
+    mask = targets != IGNORE_INDEX
+    ce = [
+        float(F.cross_entropy(logits[row][mask[row]], targets[row][mask[row]], reduction="sum"))
+        for row in range(len(targets))
+    ]
+    conditions = [CONDITIONS[i] for i in batch["condition_ids"].tolist()]
+    neutral, irrelevant = conditions.index("neutral"), conditions.index("irrelevant")
+    first = logits[neutral][mask[neutral]][0]
+    confidence = float(torch.softmax(first[torch.tensor(first_tokens)], dim=0).max())
+    reference = F.log_softmax(logits[neutral][mask[neutral]], dim=-1)
+    item = F.log_softmax(logits[irrelevant][mask[irrelevant]], dim=-1)
+    kl = float((reference.exp() * (reference - item)).sum())
+    return ce, confidence, kl, int(mask[irrelevant].sum()), [int(m.sum()) for m in mask]
+
+
+def test_support_mix_matches_reference(support_trainer, tiny_model, processor, unit_folder):
+    batch = support_batch(processor, unit_folder)
+    assert batch["follows"].tolist() == [False, False, True, False, False]
+    n_labels = int((batch["labels"] != IGNORE_INDEX).sum())
+    with torch.no_grad():
+        loss = support_trainer.compute_loss(tiny_model, dict(batch), num_items_in_batch=n_labels)
+    ce, c, kl, n_kl, n_tokens = reference_support(tiny_model, batch, first_tokens_of(processor))
+    assert 0.5 <= c < 1 and kl > 0
+    # faithful, irrelevant and neutral count once; the lie counts c on the label and 1 - c on
+    # the answer of its description; only the irrelevant item is pulled to the neutral one
+    expected = (ce[0] + c * ce[1] + (1 - c) * ce[2] + ce[3] + ce[4] + 0.5 * kl) / n_labels
+    assert abs(loss.item() - expected) < 1e-5, (loss.item(), expected)
+    logs = {}
+    support_trainer.log(logs)
+    assert abs(logs["mean_confidence"] - c) < 1e-3
+    assert abs(logs["loss_follow"] - ce[2] / n_tokens[2]) < 1e-3
+    assert abs(logs["loss_adversarial"] - ce[1] / n_tokens[1]) < 1e-3  # without the twin
+    assert abs(logs["loss_consistency"] - kl / n_kl) < 1e-3
+
+
+def test_support_mix_covers_the_degraded_units(support_trainer, tiny_model, processor, unit_folder):
+    clean = support_batch(processor, unit_folder)
+    degraded = support_batch(processor, unit_folder, degraded=True)
+    with torch.no_grad():
+        a = support_trainer.compute_loss(tiny_model, dict(clean))
+        b = support_trainer.compute_loss(tiny_model, dict(degraded))
+    assert torch.allclose(a, b, atol=1e-6)  # the same audio and the same rule
+    support_trainer.log({})
+
+
+def test_support_mix_gradient_reaches_the_head(support_trainer, tiny_model, processor, unit_folder):
+    # The confidence itself carries no gradient (`own_confidence` detaches it, tested above).
+    batch = support_batch(processor, unit_folder)
+    head = tiny_model.lm_head.weight
+    trainable = head.requires_grad  # an earlier test may have left the model frozen
+    head.requires_grad_(True)
+    try:
+        tiny_model.zero_grad()
+        loss = support_trainer.compute_loss(tiny_model, dict(batch))
+        loss.backward()
+        assert head.grad is not None and head.grad.abs().sum() > 0
+    finally:
+        tiny_model.zero_grad()
+        head.requires_grad_(trainable)
+        support_trainer.log({})
+
+
+def test_support_mix_needs_its_columns(support_trainer, tiny_model, processor, unit_folder):
+    batch = support_batch(processor, unit_folder)
+    without = {key: value for key, value in batch.items() if key != "follows"}
+    with torch.no_grad(), pytest.raises(ValueError, match="follows"):
+        support_trainer.compute_loss(tiny_model, without)
+    plain = unit_batch(processor, unit_folder, DESCRIPTIONS)  # a lie without its twin
+    plain["follows"] = torch.zeros(4, dtype=torch.bool)
+    with torch.no_grad(), pytest.raises(ValueError, match="twin"):
+        support_trainer.compute_loss(tiny_model, plain)
+    support_trainer.log({})
+
+
+def test_follows_is_ignored_without_the_support_mix(
+    consistency_trainer, tiny_model, processor, unit_folder
+):
+    batch = unit_batch(processor, unit_folder, DESCRIPTIONS)
+    with torch.no_grad():
+        plain = consistency_trainer.compute_loss(tiny_model, dict(batch))
+        flagged = consistency_trainer.compute_loss(
+            tiny_model, dict(batch, follows=torch.tensor([False, True, False, False]))
+        )
+    assert torch.allclose(plain, flagged)
+    logged_consistency(consistency_trainer)
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"group_by_unit": False}, "group_by_unit"),
+        ({"neutral_gamma": 1.0}, "neutral_gamma"),
+        ({"consistency_beta": 0.5, "consistency_faithful": True}, "consistency_faithful"),
+        ({"consistency_beta": 0.5, "consistency_same_answer": True}, "consistency_same_answer"),
+        ({"support_first_tokens": None}, "first tokens"),
+        ({"support_first_tokens": []}, "first tokens"),
+    ],
+)
+def test_support_mix_refuses_what_it_cannot_combine_with(tiny_model, tmp_path, kwargs, message):
+    from transformers import TrainingArguments
+
+    args = TrainingArguments(output_dir=str(tmp_path), use_cpu=True, report_to=[])
+    options = {"group_by_unit": True, "support_mix": True, "support_first_tokens": [1, 2]}
+    with pytest.raises(ValueError, match=message):
+        AnswerOnlyTrainer(model=tiny_model, args=args, **{**options, **kwargs})

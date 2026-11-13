@@ -18,6 +18,7 @@ import signal
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import torch
 import torch.distributed as dist
@@ -117,6 +118,26 @@ def read_train_items(data_dir, file_name="train.jsonl"):
     return items.reset_index(drop=True)
 
 
+def answer_first_tokens(items, tokenizer):
+    """The first token id of every answer of the training items, sorted and without repeats:
+    where the support mix of model M13 reads the model's confidence in its own answer
+    (`lwim.ft.trainer.own_confidence`). The answers are tokenized as `encode_example` does.
+    Raises when two answers of one task start with the same token (Sigh and Sneeze in VSC): the
+    first token would not tell them apart."""
+    first_tokens = set()
+    for task, answers in items.groupby("task")["answer"]:
+        of_task = {}
+        for answer in sorted(set(answers)):
+            token = tokenizer(answer, add_special_tokens=False)["input_ids"][0]
+            if token in of_task:
+                raise ValueError(
+                    f"{task}: {of_task[token]!r} and {answer!r} have the same first token"
+                )
+            of_task[token] = answer
+        first_tokens |= set(of_task)
+    return sorted(first_tokens)
+
+
 def _resolve_speech_paths(items, data_dir):
     """`speech_path` of every row as an absolute path, None where the row has no speech."""
     resolved = []
@@ -168,6 +189,9 @@ class TrainItems(Dataset):
     `lwim.ft.spoken.compose`: the clip cut at `clip_max_samples`, with the speech before or after
     it (`speech_position`). Neutral rows of a spoken unit have the budget but no speech, so they
     get the same cut clip.
+
+    When the items have a `follows` column (the training file of model M13), every example
+    carries `follows`: whether the item is the twin that takes the answer of its description.
     """
 
     def __init__(self, items, processor):
@@ -187,6 +211,11 @@ class TrainItems(Dataset):
             row["loss_weight"] = float(weight)
             if not math.isfinite(row["loss_weight"]):
                 raise ValueError(f"{name}: loss_weight {weight!r} is not a finite number")
+        if "follows" in items.columns:
+            for row, flag, name in zip(self.rows, items["follows"], names, strict=True):
+                if flag is not True and flag is not False and not isinstance(flag, np.bool_):
+                    raise ValueError(f"{name}: follows must be true or false, got {flag!r}")
+                row["follows"] = bool(flag)
         self.processor = processor
         self.unit_indices = None
         if "unit_id" in items.columns:
@@ -228,6 +257,8 @@ class TrainItems(Dataset):
         if "unit_index" in row:
             example["unit_index"] = torch.tensor(row["unit_index"])
             example["degraded"] = torch.tensor(row["degraded"])
+        if "follows" in row:
+            example["follows"] = torch.tensor(row["follows"])
         return example
 
 

@@ -15,7 +15,8 @@ condition and to find the neutral item of a unit. Items of the v4 sets also carr
 `unit_index` (an integer per unit: one AQA question or one SER clip) and `degraded` (whether
 the unit's audio is the degraded copy), stacked as `unit_indices` and `degraded`; the trainer
 uses them for the consistency term. Examples with `loss_weight` (a float per item, 1.0 when the
-set has no such column) are stacked as `loss_weights`.
+set has no such column) are stacked as `loss_weights`, and examples with `follows` (whether the
+item is the twin that takes the answer of its description, model M13) as `follows`.
 """
 
 from pathlib import Path
@@ -93,6 +94,7 @@ class AudioCollator:
             ("unit_index", "unit_indices"),
             ("degraded", "degraded"),
             ("loss_weight", "loss_weights"),
+            ("follows", "follows"),
         ):
             if key in examples[0]:
                 batch[batch_key] = torch.stack([example[key] for example in examples])

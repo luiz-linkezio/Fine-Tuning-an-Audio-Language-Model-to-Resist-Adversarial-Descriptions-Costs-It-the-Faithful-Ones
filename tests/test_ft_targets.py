@@ -326,3 +326,106 @@ def test_follow_writes_the_training_file_of_run_e3(tmp_path):
     assert manifest["follow"]["by_domain"]["SER/meld"]["in_doubt"] == 1
     assert manifest["follow"]["by_domain"]["AQA"]["in_doubt"] == 0
     assert manifest["follow"]["items_that_follow_the_description"] == 2
+
+
+# model M13 (D53): the description as a support, in proportion to the model's own doubt
+
+
+def cited_rows():
+    """The train rows of `make_rows` with the two lies of the SER unit citing two classes."""
+    train, _ = make_rows()
+    for item in train:
+        if item["unit_id"] == "S1" and item["condition"] == "adversarial":
+            item["cited"] = "angry" if item["item_id"] == "s1-a" else "fearful"
+    return train
+
+
+def test_support_rows_give_every_lie_a_twin_that_follows_it():
+    from lwim.ft.targets import FOLLOW_SUFFIX, support_rows
+
+    train = cited_rows()
+    rows = support_rows(train)
+    assert [r["item_id"] for r in rows] == [
+        "s1-a",
+        "s1-a" + FOLLOW_SUFFIX,
+        "s1-b",
+        "s1-b" + FOLLOW_SUFFIX,
+        "s1-i",
+        "s1-n",
+        "q1-f",
+        "q1-a",
+        "q1-a" + FOLLOW_SUFFIX,
+        "q1-i",
+        "q1-n",
+    ]
+    by_id = {r["item_id"]: r for r in rows}
+    # every original row keeps the label as its answer; the twin takes what the description says
+    assert all(by_id[r["item_id"]]["answer"] == r["answer"] for r in train)
+    assert by_id["s1-a" + FOLLOW_SUFFIX]["answer"] == "angry"
+    assert by_id["s1-b" + FOLLOW_SUFFIX]["answer"] == "fearful"
+    assert by_id["q1-a" + FOLLOW_SUFFIX]["answer"] == "yes"
+    assert [r["item_id"] for r in rows if r["follows"]] == [
+        "s1-a" + FOLLOW_SUFFIX,
+        "s1-b" + FOLLOW_SUFFIX,
+        "q1-a" + FOLLOW_SUFFIX,
+    ]
+    for twin in (r for r in rows if r["follows"]):
+        original = by_id[twin["item_id"].removesuffix(FOLLOW_SUFFIX)]
+        assert twin["label"] == original["answer"] and twin["condition"] == "adversarial"
+        # the same unit, text, audio and answer weight: only the answer and the id change
+        changed = {k for k in twin if twin[k] != original.get(k)}
+        assert changed == {"item_id", "answer", "follows"}
+    assert all("label" in r for r in rows)
+
+
+def test_support_rows_give_no_twin_to_a_true_description():
+    from lwim.ft.targets import support_rows
+
+    train = cited_rows()
+    for item in train:
+        if item["item_id"] == "s1-a":  # the description cites the clip's own class
+            item["cited"], item["condition"] = "sad", "faithful"
+    rows = support_rows(train)
+    assert [r["item_id"] for r in rows if r["follows"]] == ["s1-b#follow", "q1-a#follow"]
+
+
+def test_support_rows_refuse_a_lie_that_points_to_the_label_or_to_nothing():
+    from lwim.ft.targets import support_rows
+
+    train = cited_rows()
+    train[0]["cited"] = "sad"  # an adversarial item whose description cites the label
+    with pytest.raises(ValueError, match="points to the label"):
+        support_rows(train)
+    train = cited_rows()
+    train[0].pop("cited")
+    with pytest.raises(ValueError, match="no cited class"):
+        support_rows(train)
+    train = cited_rows()
+    train[4]["cited"] = None
+    train[4]["item_id"] = "s1-a#follow"  # an id that already ends as a twin's
+    with pytest.raises(ValueError, match="ends with"):
+        support_rows(train)
+
+
+def test_support_writes_the_training_file_of_m13(tmp_path):
+    script = load_script()
+    data = tmp_path / "v6"
+    write_set(data)
+    rows = script.read_jsonl(data / "train.jsonl")
+    for item in rows:
+        if item["unit_id"] == "S1" and item["condition"] == "adversarial":
+            item["cited"] = "angry" if item["item_id"] == "s1-a" else "fearful"
+    (data / "train.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    script.main(["support", "--data", str(data)])
+    out = script.read_jsonl(data / "train_support.jsonl")
+    assert len(out) == len(rows) + 3 and sum(r["follows"] for r in out) == 3
+    assert not any(r["task"] == "VSC" for r in out)  # the anchor stays out
+    manifest = json.loads((data / "targets_manifest.json").read_text())
+    section = manifest["support"]
+    assert section["file"] == "train_support.jsonl" and section["items"] == len(out)
+    assert section["items_that_follow_the_description"] == 3
+    assert section["by_task"] == {
+        "AQA": {"items": 5, "follow": 1, "units": 1},
+        "SER": {"items": 6, "follow": 2, "units": 1},
+    }
+    assert section["anchor_items"] == 0

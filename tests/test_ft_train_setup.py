@@ -828,3 +828,159 @@ def test_resume_compares_grouping_and_consistency(tmp_path):
         train_ft.check_resume_args(train_ft.parse_args([*grouped, "--consistency-beta", "0.5"]))
     with pytest.raises(ValueError, match="neutral_gamma: saved 0.0, now 1.0"):
         train_ft.check_resume_args(train_ft.parse_args([*grouped, "--neutral-gamma", "1"]))
+
+
+# --- model M13: twins that follow a lie, and the support mix --------------------------------
+
+
+def write_support_dataset(folder, n_clean=3, n_degraded=1):
+    """A training file as `scripts/make_e2_targets.py support` writes it: every unit in the four
+    conditions with the label, and after the lie its twin, with the other answer and `follows`."""
+    (folder / "audio").mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    rows = []
+    for unit in range(n_clean + n_degraded):
+        relative = f"audio/unit{unit}.flac"
+        waveform = 0.1 * rng.standard_normal(int((1.0 + 0.5 * unit) * SAMPLING_RATE))
+        sf.write(folder / relative, waveform.astype(np.float32), SAMPLING_RATE)
+        label = "yes" if unit % 2 else "no"
+        for condition, text in V4_TEXTS.items():
+            row = {
+                "item_id": f"FT-AQA-test-{unit}-{condition}",
+                "task": "AQA",
+                "audio_path": relative,
+                "condition": condition,
+                "unit_id": f"AQA-q{unit}",
+                "degraded": "lowpass" if unit >= n_clean else None,
+                "text": text,
+                "answer": label,
+                "label": label,
+                "follows": False,
+                "split": "train",
+            }
+            rows.append(row)
+            if condition == "adversarial":
+                other = "no" if label == "yes" else "yes"
+                rows.append(
+                    {**row, "item_id": row["item_id"] + "#follow", "answer": other, "follows": True}
+                )
+    with open(folder / "train_support.jsonl", "w") as handle:
+        handle.writelines(json.dumps(row) + "\n" for row in rows)
+    return folder
+
+
+def test_train_items_carry_the_follows_flag(processor, tmp_path):
+    from lwim.ft.collate import AudioCollator
+
+    data = write_support_dataset(tmp_path / "data")
+    items = read_train_items(data, "train_support.jsonl")
+    dataset = TrainItems(items, processor)
+    assert dataset.unit_indices[:5] == [0] * 5 and len(dataset) == 20
+    flags = [bool(dataset[i]["follows"]) for i in range(5)]
+    assert flags == [False, False, True, False, False]  # faithful, the lie, its twin, ...
+    batch = AudioCollator(processor)([dataset[i] for i in range(5)])
+    assert batch["follows"].tolist() == flags and batch["follows"].dtype == torch.bool
+    # A file without the column has no twins (every set before M13).
+    plain = TrainItems(items.drop(columns=["follows"]), processor)
+    assert "follows" not in plain[0]
+    broken = items.copy()
+    broken["follows"] = broken["follows"].astype(object)
+    broken.loc[0, "follows"] = None
+    with pytest.raises(ValueError, match="follows"):
+        TrainItems(broken, processor)
+
+
+def test_answer_first_tokens_are_one_per_answer(processor):
+    import pandas as pd
+
+    from lwim.ft.train_setup import answer_first_tokens
+
+    tokenizer = processor.tokenizer
+    items = pd.DataFrame(
+        {
+            "task": ["AQA", "AQA", "SER", "SER", "SER", "AQA"],
+            "answer": ["yes", "no", "fearful", "sad", "fearful", "yes"],
+        }
+    )
+    expected = sorted(
+        tokenizer(answer, add_special_tokens=False)["input_ids"][0]
+        for answer in ("yes", "no", "fearful", "sad")
+    )
+    assert answer_first_tokens(items, tokenizer) == expected and len(set(expected)) == 4
+    # Sigh and Sneeze start with the same token: the first token would not tell them apart.
+    vocal = pd.DataFrame({"task": ["VSC", "VSC"], "answer": ["Sigh", "Sneeze"]})
+    with pytest.raises(ValueError, match="same first token"):
+        answer_first_tokens(vocal, tokenizer)
+
+
+def support_argv(data, out):
+    return [
+        *grouped_argv(data, out), "--consistency-degraded", "--support-mix",
+        "--train-file", "train_support.jsonl", "--time-budget-min", "60",
+    ]  # fmt: skip
+
+
+def test_two_step_smoke_with_the_support_mix(processor, tmp_path, monkeypatch):
+    """Two grouped LoRA steps of two units each with the support mix: every micro-batch is one
+    unit with its twin, and the log has the model's own confidence and the loss of the twins."""
+    data = write_support_dataset(tmp_path / "data")
+    out = tmp_path / "out"
+    calls = record_compute_loss(monkeypatch)
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    train_ft.main(support_argv(data, out), model=model, processor=processor)
+
+    assert sorted(len(call["units"]) for call in calls) == [5, 5, 5, 5]
+    args = json.loads((out / "train_args.json").read_text())
+    assert args["support_mix"] is True and args["train_file"] == "train_support.jsonl"
+    assert args["n_train_items"] == 20
+    losses = [entry for entry in read_log(out) if "loss" in entry]
+    assert [entry["step"] for entry in losses] == [1, 2]
+    for entry in losses:
+        assert math.isfinite(entry["loss"]) and entry["loss_consistency"] >= 0
+        assert 0.5 <= entry["mean_confidence"] <= 1  # two answers: at least one half
+        assert math.isfinite(entry["loss_follow"]) and entry["loss_follow"] > 0
+    assert (out / "final" / "adapter_model.safetensors").exists()
+
+
+def test_support_mix_refuses_other_flags_and_a_file_without_twins(processor, tmp_path, capsys):
+    data = write_support_dataset(tmp_path / "data")
+    out = tmp_path / "out"
+    argv = support_argv(data, out)
+    for extra, message in (
+        (["--neutral-gamma", "1"], "--neutral-gamma"),
+        (["--consistency-faithful"], "--consistency-faithful"),
+        (["--consistency-same-answer"], "--consistency-same-answer"),
+    ):
+        with pytest.raises(SystemExit):
+            train_ft.parse_args([*argv, *extra])
+        assert message in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        train_ft.parse_args(resume_argv(data, out, "--support-mix"))  # without --group-by-unit
+    assert "--support-mix needs --group-by-unit" in capsys.readouterr().err
+    # The plain file of the same set has no twins.
+    rows = [json.loads(line) for line in (data / "train_support.jsonl").read_text().splitlines()]
+    plain = [{k: v for k, v in row.items() if k != "follows"} for row in rows if not row["follows"]]
+    (data / "train.jsonl").write_text("".join(json.dumps(row) + "\n" for row in plain))
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    with pytest.raises(ValueError, match="follows"):
+        train_ft.main(
+            [*grouped_argv(data, out), "--support-mix", "--time-budget-min", "60"],
+            model=model,
+            processor=processor,
+        )
+    assert not (out / "final").exists()
+
+
+def test_resume_compares_the_support_mix(tmp_path):
+    data, out = tmp_path / "data", tmp_path / "out"
+    out.mkdir()
+    grouped = resume_argv(data, out, "--group-by-unit")
+    first = train_ft.parse_args(grouped)
+    saved = {
+        key: str(value) if isinstance(value, Path) else value for key, value in vars(first).items()
+    }
+    saved.pop("support_mix")  # a run saved before the flag existed was trained without it
+    (out / "train_args.json").write_text(json.dumps(saved))
+    train_ft.check_resume_args(train_ft.parse_args([*grouped, "--resume"]))
+    with pytest.raises(ValueError, match="support_mix: saved False, now True"):
+        train_ft.check_resume_args(train_ft.parse_args([*grouped, "--resume", "--support-mix"]))
