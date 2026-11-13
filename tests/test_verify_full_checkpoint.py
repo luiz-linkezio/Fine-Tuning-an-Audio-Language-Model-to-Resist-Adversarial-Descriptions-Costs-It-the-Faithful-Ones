@@ -369,7 +369,7 @@ def test_full_run_with_lr_zero_writes_the_base_model(processor, tmp_path):
             "--max-steps", "2", "--batch-size", "2", "--num-workers", "0", "--cpu"]  # fmt: skip
     train_ft.main(argv, model=model, processor=processor)
     end = json.loads((out / "final" / "train_end.json").read_text())
-    assert end == {"step": 2, "max_steps": 2, "stopped_early": False}
+    assert end == {"step": 2, "max_steps": 2, "stopped_early": False, "stopped_by": None}
     with safe_open(out / "final" / "model.safetensors", "pt") as handle:
         names = handle.keys()
     assert all(
