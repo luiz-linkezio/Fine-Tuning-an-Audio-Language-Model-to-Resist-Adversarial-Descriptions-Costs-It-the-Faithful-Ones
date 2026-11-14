@@ -63,7 +63,7 @@ como está.
 
 ## Pendente antes de entregar
 
-- M13 (D53): entrou em `sections/followup.tex` com a ressalva da vigia do VSC; fica como está (D54). O M14 (D55) entra quando existir.
+- M13 (D53): entrou em `sections/followup.tex` com a ressalva da vigia do VSC; fica como está (D54), e o texto diz por quê. O M14 (D55) aparece só como próximo modelo, sem números, no fim da seção do M13 e na conclusão; os resultados entram quando o job 30313 terminar.
 - Incluir os controles R3 e R4 quando existirem.
 - Leitura final da dupla.
 
