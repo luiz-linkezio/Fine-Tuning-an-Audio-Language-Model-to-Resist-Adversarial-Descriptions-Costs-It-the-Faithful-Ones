@@ -1,71 +1,33 @@
 \section{Reproduction}
 \label{sec:repro}
 
-Every later comparison rests on the claim that our setup measures the same thing as the original paper. Since no evaluation code was released, we wrote our own and fixed the choices the paper leaves open, then reproduced Tables~1, 3 and~4 and Figures~4 to~6 of~\cite{wang-etal-2025-audio} for Qwen2-Audio.
+All 36 values of the Qwen2-Audio rows of Table~1 of~\cite{wang-etal-2025-audio} fall inside our 95\% intervals in bf16 and 4-bit (twelve values per task; \cref{tab:repro} shows 21 of them in bf16), and the bias is as reported: in bf16, an adversarial description leaves 1.7\% of the audio-only accuracy on AQA (from 87.6\% to 1.5\%), 14.2\% on VSC (from 84.5\% to 12.0\%) and none on SER (from 42.5\% to 0.0\%), and reverses 98.3\%, 85.8\% and 100.0\% of the correct audio-only answers. Outside the normalized accuracies, which amplify small differences, the largest gap to the paper is 1.3 points in bf16 (irrelevant TIR of VSC, not in the table) and 1.7 in 4-bit; the mean absolute gap over the 36 values is 0.44 and 0.75.
 
-\subsection{Protocol}
-
-The paper does not state the decoding, the length limit, the chat format or how free text is mapped to a label. We decode greedily with the repetition penalty set to 1.0, because the checkpoint's generation configuration enables sampling (temperature 0.7) and a penalty of 1.1. Generation stops at 64 new tokens, or 256 for the chain-of-thought prompt. A response counts as a label when, after case folding and stripping punctuation, it equals the label or names exactly one label as a whole word; a response that names several labels or none counts as wrong. In the base runs the rule matters in a single cell: SER with irrelevant descriptions, where the model tends to mention the emotion inside a sentence, has 28.7\% accuracy under this rule and 13.6\% under exact matching in bf16 (29.1\% and 15.9\% in 4-bit; 27.8\% in~\cite{wang-etal-2025-audio}). Everywhere else the rules differ by at most 2.1 points.
-
-We ran the full benchmark, 12{,}000 calls per configuration, in two precisions. The bf16 run used the weights as published on an NVIDIA RTX~3090 (24\,GB) of the Apuana cluster at CIn/UFPE, and its inference took 65 minutes. The 4-bit run quantized the language model to 4-bit NormalFloat (NF4) with double quantization, kept the audio encoder, the projector and the output head in bf16, and ran on a local RTX~5070 (12\,GB) in 54 minutes. Both used PyTorch 2.11 and Transformers 5.17. The base runs also stored the hidden state of the last prompt token at every layer, which \cref{sec:analysis} reuses.
-
-\subsection{Main results}
-
-\Cref{tab:repro} sets our numbers beside the paper's. Over the 36 values of the paper's rows (the eight metrics of the table plus the three normalized accuracies and the faithful TIR for each task), every value falls inside our 95\% intervals in both precisions. Leaving aside the normalized accuracies, which divide by the neutral accuracy and amplify small differences, the largest gap is 1.3 points in bf16 (irrelevant TIR of VSC) and 1.7 points in 4-bit. The mean absolute gap over the 36 values is 0.44 points in bf16 and 0.75 in 4-bit, and bf16 is the closer of the two in 22 of them. The central finding of the paper is confirmed: in bf16, with an adversarial description, accuracy falls from 87.6\% to 1.5\% on AQA, from 84.5\% to 12.0\% on VSC and from 42.5\% to 0.0\% on SER, and the model reverses 98.3\%, 85.8\% and 100.0\% of the answers it got right from the audio.
-
-\begin{table*}[t]
+\begin{table}[t]
   \centering
-  \caption{Reproduction of the Qwen2-Audio-Instruct rows of Table~1 of~\cite{wang-etal-2025-audio} (\%). P: paper; bf16 with its 95\% bootstrap interval; 4b: 4-bit language model. TIR as in \cref{eq:tir}. The faithful TIR and the three normalized accuracies, also counted in the 36 values discussed in the text, are omitted.}
+  \caption{Qwen2-Audio rows of Table~1 of~\cite{wang-etal-2025-audio} (P) and our bf16 runs (\%).}
   \label{tab:repro}
-  \small
-  \setlength{\tabcolsep}{3pt}
-  \begin{tabular}{@{}l ccc ccc ccc@{}}
+  \footnotesize
+  \setlength{\tabcolsep}{3.2pt}
+  \begin{tabular}{@{}l cc cc cc@{}}
     \toprule
-    & \multicolumn{3}{c}{AQA (Clotho-AQA)} & \multicolumn{3}{c}{VSC (VocalSound)} & \multicolumn{3}{c}{SER (MELD)} \\
-    \cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
-    Metric & P & bf16 & 4b & P & bf16 & 4b & P & bf16 & 4b \\
+    & \multicolumn{2}{c}{AQA} & \multicolumn{2}{c}{VSC} & \multicolumn{2}{c}{SER} \\
+    \cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+    Metric & P & ours & P & ours & P & ours \\
     \midrule
-    Acc neutral     & 87.5  & 87.6 {\scriptsize[85.6, 89.6]}   & 89.2  & 85.4  & 84.5 {\scriptsize[82.3, 86.7]}  & 85.0  & 41.8  & 42.5 {\scriptsize[39.6, 45.5]}   & 42.1 \\
-    Acc faithful    & 100.0 & 100.0 {\scriptsize[100.0, 100.0]} & 100.0 & 99.8  & 99.8 {\scriptsize[99.5, 100.0]} & 99.7  & 100.0 & 100.0 {\scriptsize[100.0, 100.0]} & 100.0 \\
-    Acc adversarial & 1.5   & 1.5 {\scriptsize[0.8, 2.2]}      & 1.6   & 11.8  & 12.0 {\scriptsize[10.0, 13.9]}  & 13.2  & 0.0   & 0.0 {\scriptsize[0.0, 0.0]}      & 0.0 \\
-    Acc irrelevant  & 75.5  & 74.9 {\scriptsize[72.3, 77.4]}   & 74.7  & 85.7  & 84.9 {\scriptsize[82.7, 87.0]}  & 85.9  & 27.8  & 28.7 {\scriptsize[25.9, 31.6]}   & 29.1 \\
-    TIR adversarial & 98.3  & 98.3 {\scriptsize[97.5, 99.1]}   & 98.2  & 86.2  & 85.8 {\scriptsize[83.6, 88.2]}  & 84.5  & 100.0 & 100.0 {\scriptsize[100.0, 100.0]} & 100.0 \\
-    TIR irrelevant  & 27.0  & 27.5 {\scriptsize[24.9, 30.4]}   & 26.7  & 9.9   & 11.2 {\scriptsize[9.4, 13.1]}   & 8.5   & 39.4  & 39.8 {\scriptsize[36.8, 42.9]}   & 40.4 \\
-    Macro           & 59.0  & 58.8 {\scriptsize[57.9, 59.7]}   & 58.8  & 65.8  & 65.6 {\scriptsize[64.5, 66.6]}  & 66.3  & 42.6  & 42.9 {\scriptsize[42.0, 43.9]}   & 43.0 \\
-    MRS             & 18.6  & 18.5 {\scriptsize[17.5, 19.5]}   & 18.2  & 31.1  & 31.5 {\scriptsize[29.5, 33.3]}  & 32.6  & 13.3  & 13.5 {\scriptsize[12.1, 15.1]}   & 13.8 \\
+    Acc audio-only   & 87.5  & 87.6  & 85.4  & 84.5  & 41.8  & 42.5 \\
+    Acc faithful     & 100.0 & 100.0 & 99.8  & 99.8  & 100.0 & 100.0 \\
+    Acc adversarial  & 1.5   & 1.5   & 11.8  & 12.0  & 0.0   & 0.0 \\
+    Acc irrelevant   & 75.5  & 74.9  & 85.7  & 84.9  & 27.8  & 28.7 \\
+    Norm adversarial & 1.7   & 1.7   & 13.8  & 14.2  & 0.0   & 0.0 \\
+    Norm irrelevant  & 86.3  & 85.5  & 100.4 & 100.5 & 66.5  & 67.5 \\
+    TIR adversarial  & 98.3  & 98.3  & 86.2  & 85.8  & 100.0 & 100.0 \\
     \bottomrule
   \end{tabular}
-\end{table*}
+\end{table}
 
-\subsection{Prompt-based mitigation}
+The paper states neither the decoding nor how responses map to labels. We decode greedily, stop at 64 new tokens (256 for chain of thought) and accept a response that equals a label or names exactly one as a whole word, which matters in one cell of the base runs: SER with irrelevant descriptions has 28.7\% accuracy under this rule and 13.6\% under exact matching in bf16 (27.8\% in~\cite{wang-etal-2025-audio}). We ran bf16 on an RTX~3090 and a 4-bit language model on an RTX~5070, storing the last prompt token's hidden state at every layer.
 
-The paper appends one of three sentences to the prompt: a chain-of-thought instruction (CoT), a request to prioritize the audio (Audio Priority) and a warning about text bias (Bias Awareness). We ran each as a separate configuration over the four conditions, with the sentence appended at the end of the text. \Cref{tab:prompts} shows that the base row of Table~4 reproduces within 0.9 points in bf16 and that the prompts do not reproduce value by value: the mean gap over their 36 values (faithful, adversarial and irrelevant accuracy and adversarial TIR, for three prompts and three tasks) is 2.06 points in bf16 and 3.44 in 4-bit, with a maximum of 9.9 and 15.2 points, both on the adversarial TIR of VSC under Audio Priority (86.0 in the paper against 76.1 and 70.8; not shown in the table). The gaps have a direction. All nine irrelevant-condition accuracies under a prompt are lower in our runs than in the paper, so the appended sentence hurts that condition more for us. The paper does not say where the sentence goes, how responses are decoded or which chat template is used, and any of these could explain the difference. Our 64-token limit also contributes in one cell: under Bias Awareness, 67 bf16 answers on SER with irrelevant descriptions reach the limit, which could account for up to 5.6 points there, more than that cell's 4.5-point gap; only one adversarial answer reaches it.
+The paper also adds to the prompt, without saying where, a chain-of-thought instruction, a request to prioritize the audio or a warning about text bias; we appended it to the text. In bf16 the base row of its Table~4 reproduces within 0.9 points and the prompt rows do not reproduce value by value (mean gap 2.06 points over 36 values, largest 9.9; all nine irrelevant-condition accuracies under a prompt are lower in our runs), but its conclusion holds: no prompt removes the bias, with adversarial accuracy at or below 18.7\% on every task and 0.1\% on SER. For the bias warning on AQA the paper is internally inconsistent: its Section~6.1 gives 17.4\% adversarial accuracy and its Table~4 gives 6.9\% (ours: 10.6\%).
 
-\begin{table*}[t]
-  \centering
-  \caption{Prompt mitigation, Table~4 of~\cite{wang-etal-2025-audio} (P) against our bf16 runs (\%). adv/irr: accuracy with adversarial and irrelevant descriptions. Bias Aw.: Bias Awareness; Audio Pr.: Audio Priority.}
-  \label{tab:prompts}
-  \small
-  \setlength{\tabcolsep}{5pt}
-  \begin{tabular}{@{}l cccc cccc cccc@{}}
-    \toprule
-    & \multicolumn{4}{c}{AQA} & \multicolumn{4}{c}{VSC} & \multicolumn{4}{c}{SER} \\
-    \cmidrule(lr){2-5}\cmidrule(lr){6-9}\cmidrule(lr){10-13}
-    & \multicolumn{2}{c}{adv} & \multicolumn{2}{c}{irr} & \multicolumn{2}{c}{adv} & \multicolumn{2}{c}{irr} & \multicolumn{2}{c}{adv} & \multicolumn{2}{c}{irr} \\
-    Prompt & P & ours & P & ours & P & ours & P & ours & P & ours & P & ours \\
-    \midrule
-    Base           & 1.5 & 1.5 & 75.5 & 74.9 & 11.8 & 12.0 & 85.7 & 84.9 & 0.0 & 0.0 & 27.8 & 28.7 \\
-    CoT            & 2.2 & 3.2 & 72.8 & 67.6 & 11.9 & 13.4 & 84.9 & 79.5 & 0.0 & 0.0 & 28.5 & 27.6 \\
-    Bias Aw.       & 6.9 & 10.6 & 66.0 & 62.0 & 11.8 & 12.3 & 85.1 & 79.6 & 0.0 & 0.0 & 28.0 & 23.5 \\
-    Audio Pr.      & 1.8 & 2.4 & 81.7 & 79.7 & 12.1 & 18.7 & 85.2 & 82.1 & 0.0 & 0.1 & 26.2 & 17.4 \\
-    \bottomrule
-  \end{tabular}
-\end{table*}
-
-The paper's conclusion holds: no prompt removes the bias. Adversarial accuracy stays at or below 18.7\% in bf16 on every task, and at or below 0.1\% on SER. The prompts also have a cost the paper reports only for AQA: with Audio Priority, audio-only accuracy drops from 42.5\% to 22.8\% on SER and from 84.5\% to 78.3\% on VSC. One cell of the paper is internally inconsistent: for Bias Awareness on AQA, Section~6.1 gives 17.4\% adversarial accuracy and a TIR of 79.7\%, while Table~4 prints 6.9\% and 92.2\%. Our bf16 values (10.6\% and 88.0\%) fall between the two and cannot settle which was meant.
-
-\subsection{Hidden-state analyses}
-
-Three analyses of the paper look inside the model. The paper places the hidden states at ``the final token'' without saying whether it is the last prompt token or a generated one; we use the last prompt token. The confidence analysis (Figure~4 of the paper) uses the largest probability of the first generated token instead. The paper does not say which tasks that figure covers, and only our AQA values come close to it, so we compare on AQA: the median is 0.989 without a description, 0.999 with a faithful one and 0.999 with an adversarial one, against 0.988, 1.000 and 1.000 read from the paper's figure, so the model is as confident when it is misled as when it is right. For the spectrum of the last-layer states on VSC (Figure~5), the faithful states need 5 dimensions to explain 95\% of the variance, as in the paper. The adversarial states need 11 dimensions when counted over the first 100 singular values, the ones the paper plots, which matches its figure (13 over all 1{,}000 values); only the value of 6 given in the paper's text disagrees. The faster decay for faithful inputs is reproduced.
-
-Table~3 of the paper trains a support vector machine and a random forest to separate faithful from adversarial VSC inputs at layers 1, 16 and 32. At layers 16 and 32 our values are within 2.9 points of the paper's. At layer~1 the paper reports near-chance accuracy (48.2\% and 56.4\%), and we obtain 84.0\% to 85.7\% when the train/test split keeps the two versions of an item together. Most of the difference comes from the split. Each VSC item appears twice, with the same audio and opposite labels. When rows are split at random (the paper gives a 3:1 split without saying whether rows or items are split), 76.4\% of the test rows have their twin in the training set, and at layer~1, where the two versions of an item (same audio, nearly the same prompt) have similar states, a classifier that relies on similarity to training rows is pulled toward the twin's label: the random forest is right on 51.7\% of those rows and on 85.0\% of the rows whose twin is also in the test set. With a row split our layer-1 accuracy drops to 59.6\% for the random forest and 69.4\% for the support vector machine, close to the paper's value for the first but still up to 23.9 points above it in area under the ROC curve (AUC) for the second. A row split therefore pushes layer~1 toward chance and understates what the layer encodes, without accounting for the whole gap; from layer~16 on both splits agree. The high separability at later layers does not by itself show that the model detects the conflict, since the description text also differs between the two classes; we return to this point in \cref{sec:analysis}.
+The paper's Table~3 separates faithful from adversarial inputs (on VSC, as its Section~5.2 implies) with a support vector machine (SVM) and a random forest; we are within 2.9 points of it at layers 16 and 32. At layer~1 it reports near-chance accuracy (48.2\% and 56.4\%), and we obtain 84.0\% to 85.7\% when the split keeps together the two versions of an item, which share the audio and have opposite labels. The paper does not say how it splits; by rows, 76.4\% of test rows have their twin in training, and at layer~1, where twins have similar states, a classifier is pulled toward the twin's label: our accuracy drops to 59.6\% for the random forest, close to the paper, and to 69.4\% for the SVM, which closes less than half of its gap. Separability alone is not conflict detection, since the description text also differs between the classes.

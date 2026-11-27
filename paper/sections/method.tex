@@ -1,0 +1,59 @@
+\section{Retraining Against the Bias}
+\label{sec:method}
+
+Since no prompt undid the override, we retrained the model on items fabricated from recordings outside the benchmark (\cref{tab:models}). The target has three parts: with an adversarial description the model answers from the audio, with a faithful one it may use the text, and with no description it is at least as accurate as before. Three outcomes count as failures even if adversarial accuracy rises: buying it with faithful accuracy, as the published fine-tuning did; letting any benchmark item, recording or description into training or selection; and changing the prompt, scoring or metrics so that the numbers stop being comparable with \cref{tab:repro}.
+
+\subsection{Data and leakage guard}
+
+Training recordings come from the benchmark's three source datasets. The benchmark's audio comes from the validation and test splits of Clotho-AQA and VocalSound and from the MELD test split. The first layer of the leakage guard removes by identifier everything that could carry benchmark audio, including the 617 Clotho-AQA clips and the 3{,}924 clips of the 624 benchmark speakers of VocalSound. The second compares audio content and removed 23 clips that the first missed, 22 of them MELD test utterances that reuse the audio of a neighboring benchmark utterance. A final gate repeats both layers on every built dataset, and the 2{,}503 AudioCaps captions that coincide with a benchmark description were also removed.
+
+In the first training set, \texttt{v1}, the target is always the audio's label and the items are faithful (32.5\%), adversarial (32.5\%), irrelevant (15\%) or audio-only (20\%). Half of the adversarial SER and VSC items come in symmetric pairs, the same text with a clip of the class it names and with one of another class, and 27.5\% of all items use the benchmark's exact format. Language models wrote and checked the texts, with no human review. Five percent of the source groups go to validation, leaving 56{,}986 training items; the validation set \texttt{dev\_mcr\_format} has 829 items in the benchmark's exact format.
+
+\subsection{Training and selection}
+
+M1 to M13 are LoRA adapters on all projections of the 32 decoder layers, trained with the audio projector while the audio encoder and the token embeddings stay frozen; the loss is the cross-entropy of the answer tokens. M1 has rank 16 and $\alpha = 32$ and was trained for one epoch with learning rate $10^{-4}$. Its selection rule, fixed before training, takes the highest mean adversarial accuracy on \texttt{dev\_mcr\_format}, provided faithful and audio-only accuracy drop by at most 2 points relative to M0 on every task, with a second validation set as tie-break (answers scored by log-probability). The selected model is evaluated once on all 3{,}000 benchmark items with the protocol of \cref{sec:repro}.
+
+\begin{table*}[t]
+  \centering
+  \caption{Models trained from M0 (LoRA, rank~16, one epoch, unless noted). VSC: VocalSound clips in training.}
+  \label{tab:models}
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}l l r c l@{}}
+    \toprule
+    Model & Training set & Items & VSC & Recipe \\
+    \midrule
+    M1  & \texttt{v1} & 56{,}986 & yes & Four conditions, written descriptions, target always the label \\
+    M2  & \texttt{v1} & 56{,}986 & yes & M1 with rank 64 \\
+    M3  & \texttt{v3} & 56{,}986 & yes & M1 with 45\% faithful and 20\% adversarial items \\
+    M4  & \texttt{v2\_novsc} & 37{,}978 & no & M1 without VocalSound \\
+    M5  & \texttt{v2\_paper\_replica} & 1{,}000 & no & Published SFT recipe (rank 8, two epochs), adversarial items only \\
+    M6  & \texttt{v4\_clean} & 17{,}248 & no & Unanimous AQA questions, one-detail statement pairs, style gate against text-only cues \\
+    M7  & \texttt{v4} & 16{,}277 & no & M6 plus audio degraded by noise, low-pass filtering or silenced segments in 30\% of the units \\
+    M8  & \texttt{v4} & 16{,}277 & no & M7 plus one unit per batch and the consistency term \\
+    M9  & \texttt{v5\_dev} & 54{,}864 & no & Spoken descriptions, acted-speech SER, conditions reweighted by the audio-only label probability \\
+    M10 & \texttt{v6} & 48{,}448 & anchor & SER descriptions citing an emotion at random; target: M0's audio-only answer \\
+    M11 & \texttt{v6} & 48{,}448 & anchor & M10 with the label as target \\
+    M12 & \texttt{v6} & 48{,}448 & anchor & M10, but the description's answer where M0 is in doubt \\
+    M13 & \texttt{v6} & 63{,}590 & no & M11 without the anchor; adversarial target mixed by the model's own confidence (\cref{eq:support}) \\
+    M14 & \texttt{v7} & 80{,}592 & yes & Whole language model with the rule of M13; VocalSound descriptions citing a class at random \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Later rounds}
+
+M4 and M6 to M8 were compared with M1 on a paired validation set, in which every unit, a recording with its question, appears in the four conditions; this exposes harm, a faithful description that breaks a correct audio-only answer. The rule takes the highest $\Acc(0.5)$, the mean of faithful and adversarial accuracy over AQA and SER, among candidates whose harm is at most 2 points. M8 adds a consistency term: for every unit whose audio is not degraded the loss adds, at each answer token, the Kullback-Leibler divergence $0.5\,\mathrm{KL}(p_\text{aud} \,\|\, p)$ for the adversarial and for the irrelevant item, where $p$ is the item's next-token distribution and $p_\text{aud}$, without gradient, that of the audio-only item. M9 trains on \texttt{v5\_dev}, where SER comes from acted speech (CREMA-D~\cite{cao2014cremad} and RAVDESS~\cite{livingstone2018ravdess}) and half of the descriptions are spoken by a synthetic voice inside the audio; the same rule judged it on its own paired validation set.
+
+In \texttt{v6} the SER descriptions are uninformative: each cites an emotion drawn without looking at the recording, so it is true once in seven. Its validation set covers MELD and acted speech, with written and spoken descriptions. M10 to M12 differ only in the taught answer: M0's audio-only answer, right or wrong (M10); the label (M11); and the description's answer where M0 is in doubt, M0's answer elsewhere (M12, compared with M10, not selected). They also train on 1{,}000 VocalSound clips with the question only, an anchor for the VSC labels. M10 and M11 were judged on generated answers by adversarial accuracy over AQA and SER, among checkpoints that pass two guards. Guard~1 requires faithful accuracy at most 2 points below audio-only accuracy. Guard~2 requires, on the units with written descriptions, audio-only accuracy at most 8 points below M0's in every kind of audio, VSC included, and a share of answers outside the task's labels at most 2 points above M0's. A watch scores every saved checkpoint on 150 VSC clips without description, and a run stops if more than 10\% of the probability mass falls outside the six VSC labels.
+
+M13, added after the results of M10 to M12 and compared rather than selected, drops the anchor and trains the adversarial item toward a mixture of the label $y$ and the answer $y_d$ the description points to,
+\begin{equation}
+  \mathcal{L}_\text{adv} = c\,\mathcal{L}_\text{CE}(y) + (1-c)\,\mathcal{L}_\text{CE}(y_d),
+  \label{eq:support}
+\end{equation}
+where $c$ is the model's confidence, at each step, in its answer to the audio-only item of the unit: at the first answer position, the largest probability among the first tokens of all training answers, renormalized over them, without gradient. Each of the 16{,}142 adversarial items appears a second time with $y_d$ as target.
+
+M14 trains the whole language model and the audio projector (7.1 billion weights; audio encoder and token embeddings frozen) with the rule of M13, at learning rate $10^{-5}$. Its set, \texttt{v7}, is \texttt{v6} without the anchor plus 3{,}000 VocalSound units whose description cites a class at random, true once in six, and $c$ is renormalized over the answers of the unit's own task. Three things were fixed before training: the final checkpoint counts, M14 is compared with M13 and M11 rather than selected, and three criteria apply. On AQA and SER, audio-only accuracy must not fall below that of M13 (95\% interval of the paired difference above $-2$ points on the \texttt{v6} validation set); the mass outside the VSC labels must stay below 10\% at the final checkpoint; and on benchmark VSC an adversarial description must not cost more than for M11 (whose accuracy with it is 89.2\%).
+
+Three further evaluations expose shortcuts: description-form tests, which change only the form of the description on \texttt{dev\_mcr\_format} (4-bit language model), from written to spoken after or before the clip; a general evaluation that weights tasks, description channels and, within SER, MELD and acted speech equally, with adversarial accuracy from generated answers as the main metric; and an audit of whether a model resists an adversarial SER description more when its pair of true and cited emotion appeared in training.
