@@ -165,7 +165,15 @@ def parse_args(argv=None):
     parser.add_argument("--mcr-root", default=None, help="MCR-Bench folder (default: as lwim)")
     parser.add_argument("--meld-csv-dir", default=None, help="MELD CSVs (default: as lwim)")
     parser.add_argument("--ft-root", default="outputs/ft", help="training run folders")
-    parser.add_argument("--bootstrap", type=int, default=shortcuts.N_BOOTSTRAP, help="resamples")
+    parser.add_argument(
+        "--bootstrap", type=int, default=shortcuts.N_BOOTSTRAP, help="resamples of the clips"
+    )
+    parser.add_argument(
+        "--pair-bootstrap",
+        type=int,
+        default=lie_pairs.N_PAIR_BOOTSTRAP,
+        help="resamples of the pairs, for the interval by pair",
+    )
     parser.add_argument(
         "--out",
         default=None,
@@ -430,8 +438,9 @@ def pairs_of_form(train, task, channel, mcr_format):
 def shared_pairs(train_sets):
     """The pairs two training sets both have lies of: one entry per task and couple of sets
     with lies of the task, with the number of pairs of each set and the number they share. A
-    model whose set shares pairs with another set trained on part of the seen side of a split
-    by that set: it is not an independent control there."""
+    model whose set shares part of the pairs of the seen side of a split trained on lies with
+    that part: it is not an independent control there. One whose set has every pair of both
+    sides treats them alike (`sets_with_every_pair`)."""
     entries = []
     for task in CLASS_ORDER:
         pairs = {
@@ -451,12 +460,32 @@ def shared_pairs(train_sets):
     return entries
 
 
-def split_by_set(units_by_model, train, others, task, channel, mcr_format, n_boot):
+def sets_with_every_pair(train_sets):
+    """The training sets with every possible pair of a task (K classes give K * (K - 1)
+    pairs): one entry per task that has such a set, with the names of the sets and the number
+    of possible pairs. Such a set has lies with the pairs of both sides of any split of the
+    task, so no side is new to it."""
+    entries = []
+    for task, labels in CLASS_ORDER.items():
+        structures = {
+            name: lie_pairs.pair_structure(train["any"][task], labels)
+            for name, train in train_sets.items()
+            if task in train["any"]
+        }
+        complete = [name for name, s in structures.items() if s["pairs"] == s["possible_pairs"]]
+        if complete:
+            possible = structures[complete[0]]["possible_pairs"]
+            entries.append({"task": task, "sets": complete, "possible_pairs": possible})
+    return entries
+
+
+def split_by_set(units_by_model, train, others, task, channel, mcr_format, n_boot, n_pair_boot):
     """One group split by the pairs of one training set, for every model: the split by any lie
     of the set (`any`) and by its lies of the group's form (`form`), the own model's difference
     minus each control's, the pairs and the units of each side with those the training set of
     each control has too (`sides`; `others` maps a control to the pairs of its own set, by any
-    lie), and the three exposures (same form, another form only, never)."""
+    lie), and the three exposures (same form, another form only, never). `n_boot` resamples of
+    the clips and `n_pair_boot` of the pairs."""
     sets = {
         "any": lie_pairs.seen_pairs(train["any"].get(task, {})),
         "form": lie_pairs.seen_pairs(pairs_of_form(train, task, channel, mcr_format)),
@@ -469,7 +498,7 @@ def split_by_set(units_by_model, train, others, task, channel, mcr_format, n_boo
             continue
         report["sides"][scope] = lie_pairs.pair_sides(reference, pairs, others)
         splits = {
-            model: lie_pairs.split_metrics(units, pairs, n_boot=n_boot)
+            model: lie_pairs.split_metrics(units, pairs, n_boot=n_boot, n_pair_boot=n_pair_boot)
             for model, units in units_by_model.items()
         }
         report["splits"][scope] = {
@@ -569,8 +598,9 @@ def pair_listing(units_by_model, train_sets, task, channel, mcr_format):
     return listing
 
 
-def group_report(units, train_sets, n_boot):
-    """Everything about one group of one evaluation; `units[rule][model]` are its unit tables."""
+def group_report(units, train_sets, n_boot, n_pair_boot):
+    """Everything about one group of one evaluation; `units[rule][model]` are its unit tables.
+    `n_boot` resamples of the clips and `n_pair_boot` of the pairs."""
     reference = next(iter(units[RULES[0]].values()))
     task, channel = reference["task"].iloc[0], reference["channel"].iloc[0]
     formats = {None if pd.isna(flag) else bool(flag) for flag in reference["mcr_format"]}
@@ -596,7 +626,7 @@ def group_report(units, train_sets, n_boot):
                 if model != name and model in train_sets and task in train_sets[model]["any"]
             }
             by_set[name] = split_by_set(
-                units[rule], train, others, task, channel, mcr_format, n_boot
+                units[rule], train, others, task, channel, mcr_format, n_boot, n_pair_boot
             )
         report["rules"][rule] = {
             "by_set": by_set,
@@ -623,6 +653,7 @@ def build_payload(args):
     payload = {
         "bootstrap": args.bootstrap,
         "seed": shortcuts.BOOTSTRAP_SEED,
+        "pair_bootstrap": args.pair_bootstrap,
         "pair_seed": lie_pairs.PAIR_SEED,
         "rules": list(RULES),
         "class_order": {task: list(labels) for task, labels in CLASS_ORDER.items()},
@@ -633,6 +664,7 @@ def build_payload(args):
             for name, train in train_sets.items()
         },
         "shared_pairs": shared_pairs(train_sets),
+        "sets_with_every_pair": sets_with_every_pair(train_sets),
         "files": [file_tables(spec, args) for spec in tables],
         "evaluations": [],
     }
@@ -645,7 +677,9 @@ def build_payload(args):
                 rule: {m: table[table["group"] == group] for m, table in units[rule].items()}
                 for rule in RULES
             }
-            described["groups"][group] = group_report(of_group, train_sets, args.bootstrap)
+            described["groups"][group] = group_report(
+                of_group, train_sets, args.bootstrap, args.pair_bootstrap
+            )
         payload["evaluations"].append(described)
     return payload
 
@@ -838,15 +872,23 @@ def strata_note(splits):
 
 def sides_note(sides):
     """How many of the pairs present in a group are on each side of a split and, for each
-    control with a training set of its own, how many of the pairs and of the units of each
-    side that control trained on (`pair_sides` of `lwim.eval.lie_pairs`)."""
+    control with a training set of its own, how many of the pairs of each side that set has
+    too and how many units those pairs cover (`pair_sides` of `lwim.eval.lie_pairs`). The
+    units are those of the evaluation: no model trained on them. A set with every pair of
+    both sides is said so, since no side of the split is new to it."""
     seen, not_seen = sides["seen"], sides["not_seen"]
     parts = [f"Pairs present in this group: {seen['pairs']} seen, {not_seen['pairs']} not seen."]
     for control, shared in seen.get("also_in", {}).items():
         other = not_seen["also_in"][control]
+        if (shared["pairs"], other["pairs"]) == (seen["pairs"], not_seen["pairs"]):
+            parts.append(
+                f"{control}'s training set has every pair of both sides: no side of this split "
+                "is new to it."
+            )
+            continue
         parts.append(
-            f"{control} trained on {shared['pairs']} of these {seen['pairs']} pairs, "
-            f"{shared['units']} of the {seen['units']} seen units (not seen side: "
+            f"{control}'s training set has {shared['pairs']} of these {seen['pairs']} pairs, "
+            f"which cover {shared['units']} of the {seen['units']} seen units (not seen side: "
             f"{other['pairs']} of {not_seen['pairs']} pairs, {other['units']} of "
             f"{not_seen['units']} units)."
         )
@@ -1248,9 +1290,51 @@ def shared_text(payload):
     )
 
 
+def every_pair_text(payload):
+    """`SER r16 (42 pairs), VSC r16 and E2 (30 pairs)`: the training sets with every possible
+    pair of a task; empty when no set has them."""
+    parts = []
+    for entry in payload["sets_with_every_pair"]:
+        *first, last = entry["sets"]
+        names = f"{', '.join(first)} and {last}" if first else last
+        parts.append(f"{entry['task']} {names} ({entry['possible_pairs']} pairs)")
+    return ", ".join(parts)
+
+
+def narrower_by_pair(payload):
+    """(narrower, compared): among the differences of the headline tables that have both an
+    interval by clip and one by pair, how many have the narrower interval by pair. The headline
+    tables are those `group_lines` writes: under the first rule the splits by any lie and by
+    the lies of the form, under the second the splits by any lie, each only when it has units
+    on both sides; one difference per model and headline rate."""
+    narrower = compared = 0
+    scopes = {RULES[0]: ("any", "form"), RULES[1]: ("any",)}
+    for evaluation in payload["evaluations"]:
+        for report in evaluation["groups"].values():
+            for rule, rule_scopes in scopes.items():
+                for set_report in report["rules"][rule]["by_set"].values():
+                    for scope in rule_scopes:
+                        if not informative(set_report, scope):
+                            continue
+                        for split in set_report["splits"][scope].values():
+                            for rate in HEADLINE_RATES:
+                                entry = split["overall"]["difference"][rate]
+                                (clip_low, clip_high), (pair_low, pair_high) = (
+                                    entry["interval"],
+                                    entry["pair_interval"],
+                                )
+                                if None in (clip_low, pair_low):
+                                    continue
+                                compared += 1
+                                narrower += pair_high - pair_low < clip_high - clip_low
+    return narrower, compared
+
+
 def write_markdown(path, payload):
     first, second = RULES
     by_side, shared = pairs_per_side(payload), shared_text(payload)
+    every_pair = every_pair_text(payload)
+    narrower, compared = narrower_by_pair(payload)
     lines = [
         "# Lie pairs: which class the lies cite, and each model split by the pairs it saw",
         "",
@@ -1273,9 +1357,22 @@ def write_markdown(path, payload):
             'unseen pairs". The column "interval by pair" of the headline tables gives the '
             "interval of the same difference when the pairs are resampled instead: the pairs "
             "present in the group are drawn with replacement and every unit counts as often as "
-            f"its pair was drawn ({payload['bootstrap']} resamples, seed "
-            f"{payload['pair_seed']}). A resample that leaves a side without a unit the rate is "
-            "over is skipped, and the cell says how many were skipped when any was."
+            f"its pair was drawn ({payload['pair_bootstrap']} resamples, seed "
+            f"{payload['pair_seed']}; `pair_resample_counts` of `lwim.eval.lie_pairs` documents "
+            "the draws). A resample that leaves a side without a unit the rate is over is "
+            "skipped, and the cell says how many were skipped when any was. When a side has "
+            f"fewer than {lie_pairs.MIN_SIDE_PAIRS} pairs with a unit the rate is over, the "
+            "difference has no interval by pair (`-`): with one pair, the rate of the side is "
+            "the same in every resample that has it. The interval by pair ignores the sampling "
+            "of clips within a pair, so with few pairs on a side it can be narrower than the "
+            "interval by clip"
+            + (
+                f" (in the headline tables of this report, {narrower} of the {compared} "
+                "differences with both intervals)"
+                if compared
+                else ""
+            )
+            + "; read the wider of the two."
         ),
         (
             f"- Answer rules: `{first}` (the label the generated answer names; an answer that "
@@ -1297,12 +1394,22 @@ def write_markdown(path, payload):
             "- A control is independent of a split only when its own training treats the two "
             "sides alike: it has lies with the pairs of both sides, or of neither. A control "
             "whose training set was made by the same pairing function shares pairs with the "
-            "model under test, so it trained on part of the seen side itself and is not an "
-            "independent control"
+            "model under test, so it trained on lies with part of the seen pairs itself and is "
+            "not an independent control"
             + (f" (pairs two training sets share: {shared})" if shared else "")
-            + ". The line under each split heading says how many of the seen pairs and of the "
-            "seen units each control trained on (its training set has a lie with the pair, in "
-            "any channel and prompt format), with the not seen side beside, and the tables "
+            + (
+                ". A training set with every possible pair of a task (K classes give "
+                "K * (K - 1) pairs) shares pairs with every other set as well, but no side of a "
+                "split of that task is new to it: it has lies with the pairs of both sides, "
+                "which is what the first sentence asks of an independent control (training "
+                f"sets with every possible pair: {every_pair})"
+                if every_pair
+                else ""
+            )
+            + ". The line under each split heading says how many of the seen pairs the training "
+            "set of each control has (at least one lie with the pair, in any channel and prompt "
+            "format) and how many of the seen units those pairs cover, with the not seen side "
+            "beside, and the tables "
             '"Units by which training sets have their pair" split the units by both sets.'
         ),
         (
