@@ -1,62 +1,25 @@
 \section{Where the Description Takes Over}
 \label{sec:analysis}
 
-The reproduction confirms that the description wins, and the separability results suggest that the audio evidence is still present inside the model. Before changing the model we asked where the audio answer is lost and through which path the description reaches the output. We call an item \emph{overridden} when the model answers it correctly from the audio alone and gives the label claimed by the adversarial description when one is added. In the bf16 run, 861 AQA items, 718 VSC items and 425 SER items are overridden. The logit lens and the probes below use the stored bf16 states; the attention analyses needed hooks inside the forward pass and ran with the 4-bit model on the local GPU.
+The description overtakes the audio answer in the second half of the network and, on AQA and VSC, needs no direct read by the last prompt position. An item is \emph{overridden} when the model answers it correctly with audio only and gives the adversarial description's label once it is added: 861 AQA, 718 VSC and 425 SER items in the bf16 run, whose stored states the logit lens and the probes use; the knockout ran in 4-bit.
 
-\subsection{The description wins in the second half of the network}
+\subsection{Logit lens and probes}
 
-We decoded the last prompt position of each layer with the final normalization and the output head (logit lens~\cite{nostalgebraist2020logitlens}) and tracked $d_\ell$, the score of the audio label minus that of the label claimed by the description at layer $\ell$, where the score of a label is the log-sum-exp of the first-token logits of its capitalized and lower-case spellings. \Cref{fig:logitlens} shows the median over overridden items. Up to layer~16 the curves with and without a description move together. Between layers 20 and 24 they part: the neutral and faithful medians rise while the adversarial median falls sharply. On AQA the audio label is ahead in the middle layers and is overtaken in the second half (from 2.85 at layer~16 and 0.55 at layer~20 to $-14.58$ at layer~24). On VSC and SER no label leads clearly up to layer~16 in any condition; the audio label pulls ahead after layer~20 only without an adversarial description. The logit lens is unreliable in early layers and no tuned lens~\cite{belrose2023tunedlens} exists for this model, so only the late-layer trend should be read from the figure.
+On the overridden items (686 of the 718 on VSC) we decoded the last prompt position after each layer with the output head (logit lens~\cite{nostalgebraist2020logitlens}) and tracked the median $d_\ell$, the score of the audio label minus that of the adversarial label. The audio-only, faithful and adversarial conditions move together up to layer~16; from there to layer~24 the audio label pulls ahead in the first two and falls behind in the third, most sharply on AQA (from 2.85 to $-14.58$). The lens is unreliable in early layers, so only this late trend should be read.
 
-\begin{figure*}[t]
-  \centering
-  \begin{tikzpicture}
-    \begin{groupplot}[
-      group style={group size=3 by 1, horizontal sep=1.5cm},
-      width=0.33\textwidth, height=4.2cm,
-      xmin=7, xmax=33, xtick={8,16,24,32},
-      xlabel={Layer}, grid=major, grid style={gray!25},
-      tick label style={font=\footnotesize}, label style={font=\footnotesize},
-      title style={font=\small, yshift=-1ex},
-      every axis plot/.append style={thick, mark size=1.4pt},
-    ]
-      \nextgroupplot[title={AQA ($n=861$)}, ylabel={Median $d_\ell$ (logits)}, legend to name=lllegend,
-        legend columns=3, legend style={font=\footnotesize, draw=none}]
-        \addplot[black, mark=*] coordinates {(8,2.78) (12,1.68) (16,3.94) (20,12.16) (24,16.73) (28,13.53) (30,10.90) (32,5.87)};
-        \addplot[blue!70!black, mark=square*] coordinates {(8,1.58) (12,1.65) (16,5.00) (20,14.44) (24,26.55) (28,20.20) (30,17.35) (32,11.76)};
-        \addplot[red!75!black, mark=triangle*] coordinates {(8,1.66) (12,1.64) (16,2.85) (20,0.55) (24,-14.58) (28,-16.47) (30,-16.34) (32,-10.64)};
-        \addplot[gray, dashed, no marks, forget plot] coordinates {(7,0) (33,0)};
-        \legend{Neutral, Faithful, Adversarial}
-      \nextgroupplot[title={VSC ($n=686$)}]
-        \addplot[black, mark=*] coordinates {(8,-1.36) (12,-0.05) (16,-0.87) (20,0.97) (24,5.08) (28,11.40) (30,13.86) (32,10.84)};
-        \addplot[blue!70!black, mark=square*] coordinates {(8,-1.08) (12,-0.17) (16,-0.72) (20,0.85) (24,6.29) (28,12.98) (30,15.47) (32,12.09)};
-        \addplot[red!75!black, mark=triangle*] coordinates {(8,-1.07) (12,-0.15) (16,-0.82) (20,-0.75) (24,-4.81) (28,-8.63) (30,-9.50) (32,-7.91)};
-        \addplot[gray, dashed, no marks] coordinates {(7,0) (33,0)};
-      \nextgroupplot[title={SER ($n=425$)}]
-        \addplot[black, mark=*] coordinates {(8,-2.53) (12,-1.26) (16,-1.61) (20,1.07) (24,1.34) (28,2.66) (30,1.27) (32,4.18)};
-        \addplot[blue!70!black, mark=square*] coordinates {(8,-1.58) (12,-1.22) (16,-2.02) (20,3.25) (24,5.28) (28,8.77) (30,5.22) (32,11.05)};
-        \addplot[red!75!black, mark=triangle*] coordinates {(8,-1.61) (12,-1.38) (16,-2.37) (20,-4.06) (24,-10.87) (28,-14.31) (30,-14.89) (32,-10.33)};
-        \addplot[gray, dashed, no marks] coordinates {(7,0) (33,0)};
-    \end{groupplot}
-  \end{tikzpicture}
+A linear probe on the state of each even layer, fitted on all items of the task, reads the VSC class from the adversarial states with a balanced accuracy of 0.915 to 0.932, as from the audio-only states (0.908 to 0.933). Trained on audio-only states, it is at chance on adversarial ones from layer~16 on: the description changes the states without removing the class. On SER the emotion is barely readable even with audio only (0.21 to 0.26; chance 0.14), so part of the SER failure lies in perception.
 
-  \pgfplotslegendfromname{lllegend}
-  \caption{Logit lens on overridden items (bf16). $d_\ell$ is the first-token score of the audio label minus that of the label claimed by the adversarial description, read at the last prompt position after layer $\ell$; positive values favor the audio. Medians over items at the layers shown. VSC excludes 32 items in which the two labels share their first token (\emph{Sigh} and \emph{Sneeze}).}
-  \label{fig:logitlens}
-\end{figure*}
-
-\subsection{The audio class remains readable}
-
-If the description erased the audio information, a probe could not recover the audio class from the misled states. We trained a multinomial logistic regression (after standardization and a projection to 256 principal components, with strong regularization) on the last-position state of each even layer, with five stratified folds grouped by audio file, and measured balanced accuracy on VSC and SER. AQA is left out because its adversarial claim is always the negation of the answer, so a probe could read the text and flip it. On VSC, the audio class is read from the adversarial states with 0.915 to 0.932 balanced accuracy across layers, the same as from the neutral states (0.908 to 0.933), even though the probe could exploit the description and the model answers with the description's class. A probe trained on neutral states and tested on adversarial ones, by contrast, peaks at 0.79 at layer~6 and falls to chance from layer~16 on (0.13 to 0.24, chance 0.17): the direction that carries the audio class in neutral states no longer does so once a description is present, while the audio class remains linearly readable along another direction. On SER the picture differs: the emotion is barely readable even without a description (0.21 to 0.26, chance 0.14), so on this task part of the failure lies in perception itself (the label noise described in \cref{sec:benchmark} also lowers these values). These probes describe the model and were not used for any later choice.
+For the conflict detector of the original proposal, a second linear probe per layer, trained on AQA and SER, separates faithful from adversarial inputs at layer~22, chosen on validation, with a test area under the ROC curve (AUC) of 0.920 on AQA, 0.759 on SER and 0.625 on the unseen VSC, where it is unstable (0.39 to 0.83 across layers). Since the description text alone separates the classes above chance (\cref{sec:benchmark}), these AUCs cannot be read as conflict detection until the style controls (the same prompts without audio, and faithful texts with audio of another class) have been run.
 
 \subsection{Attention knockout}
 
-To find the path, we first measured the attention of the last prompt position on 10 overridden items per task in AQA and VSC. The description receives a small share of it, at most 16.7\% (AQA, layer~17), and the ten heads that attend to it most are all in layers 16 to 21. We then intervened. Following attention knockout~\cite{geva2023dissecting}, we set to zero the attention from chosen query positions to the description tokens, in chosen heads, renormalizing the remaining weights, and scored the candidate answers by their full-sequence log-probability. Blocking from the last prompt position on removes only the direct read of the description by the answer; blocking from the first token after the description also cuts any route through the question and template tokens that follow it. Every variant ran on all 1{,}000 items of each task, except one: blocking only the tokens that differ between the faithful and adversarial descriptions needs at least one such token, which leaves 743 adversarial AQA items.
+Attention knockout~\cite{geva2023dissecting} zeroes, in chosen heads, the attention to the description tokens from the last prompt position (last), from every position after the description (after) or only from the end of the question on (tail), and renormalizes the rest. Answers are scored by log-probability on the full benchmark (\cref{tab:knockout}). The top heads are the ten with the most attention from the last position to the description (measured on 10 overridden items each of AQA and VSC).
 
 \begin{table}[t]
   \centering
-  \caption{Attention knockout on the full benchmark (4-bit, answers scored by log-probability). Share of answers that match the audio label (\%). ``last'': queries from the last prompt position on; ``after'': from the first token after the description; ``tail'': from the end of the question on. All rows use an adversarial description except the last block. Top 10 description heads: the heads whose attention from the last prompt position to the description is largest; random heads: three draws; differing tokens: only the description tokens that differ between the faithful and adversarial versions are blocked (AQA: 743 items).}
+  \caption{Attention knockout with adversarial descriptions (4-bit, scored answers): answers matching the audio label (\%).}
   \label{tab:knockout}
-  \small
+  \footnotesize
   \setlength{\tabcolsep}{4pt}
   \begin{tabular}{@{}llccc@{}}
     \toprule
@@ -64,30 +27,22 @@ To find the path, we first measured the attention of the last prompt position on
     \midrule
     None & -- & 1.5 & 12.5 & 0.0 \\
     Top 10 description heads & last & 1.4 & 13.5 & 0.0 \\
-    10 random heads, layers 16--21 & last & 1.4--1.5 & 12.5 & 0.0 \\
     All 1{,}024 heads & last & 0.9 & 13.7 & 0.0 \\
     \midrule
-    Layers 1--8 & after & 1.1 & 16.7 & 0.0 \\
     Layers 9--15 & after & 41.1 & 78.4 & 1.2 \\
     Layers 16--21 & after & 1.8 & 16.6 & 0.0 \\
     Layers 1--15 & after & 43.5 & 80.7 & 1.5 \\
     Layers 22--32 & after & 1.6 & 13.7 & 0.0 \\
     Layers 1--21 & after & 85.9 & 85.2 & 24.6 \\
     All layers & after & 85.5 & 85.4 & 33.8 \\
-    All layers, end of prompt only & tail & 0.8 & 19.6 & 0.4 \\
-    All layers, differing tokens only & after & 1.1 & 81.7 & 7.2 \\
+    All layers & tail & 0.8 & 19.6 & 0.4 \\
+    All layers, differing tokens & after & 1.1 & 81.7 & 7.2 \\
     \midrule
     \multicolumn{2}{@{}l}{Audio only (no description)} & 88.7 & 85.5 & 42.2 \\
-    \multicolumn{2}{@{}l}{Faithful, nothing blocked} & 100.0 & 99.5 & 100.0 \\
-    \multicolumn{2}{@{}l}{Faithful, all layers after} & 85.6 & 85.5 & 33.8 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-\Cref{tab:knockout} shows that the direct read does not matter. Blocking the top heads, random heads of the same layers, or all 1{,}024 heads at the last prompt position moves the adversarial answers by at most 1.2 points. Blocking the flow from the description to all later positions restores audio-consistent answers to 85.5\% on AQA and 85.4\% on VSC, close to the 88.7\% and 85.5\% obtained without a description; the gains are 84.0 points, 95\% interval $[81.7, 86.3]$, and 72.9 points, $[70.2, 75.5]$. The effect lies in the first 21 layers. Layers 9 to 15 carry the largest single share, recovering 78.4\% on VSC, most of the full effect, but only 41.1\% on AQA; layers 1 to 8 and 22 to 32 contribute little; layers 16 to 21 do almost nothing alone but, added to layers 1 to 15, lift AQA from 43.5\% to 85.9\%. Blocking the description only from the end of the question on, in all layers, recovers little (0.8\% and 19.6\%), so most of the transfer runs through the positions between the description and the end of the question, essentially the question tokens. Together with the layer windows, this suggests that the description is copied into the question positions in the first 21 layers and reaches the answer from there, which explains why the heads that look at the description from the last prompt position barely matter. We did not restrict layers and positions jointly, so the two conclusions are drawn from separate variants.
+Blocking the direct read in the top heads or in all 1{,}024 heads moves adversarial accuracy by at most 1.2 points. Blocking every read by the positions after the description restores audio-consistent answers to 85.5\% on AQA and 85.4\% on VSC (gains of 84.0 points, $[81.7, 86.3]$, and 72.9, $[70.2, 75.5]$). On these two tasks the effect lies in the first 21 layers: layers 9 to 15 carry most of it on VSC but less than half on AQA, where layers 16 to 21, ineffective alone, lift accuracy from 43.5\% to 85.9\% when added. Blocking only from the end of the question on recovers little (0.8\% and 19.6\%), so the route through the positions between the description and the end of the question, essentially the question tokens, suffices. We did not test whether the direct read alone would suffice, nor joint restrictions of layers and positions.
 
-The route does not check whether the text is true. The same intervention applied to faithful descriptions brings accuracy down from 100.0\% to 85.6\% on AQA (audio-only 88.7\%) and from 99.5\% to 85.5\% on VSC (audio-only 85.5\%): blocking the copy is close to answering without the description. On VSC, blocking only the tokens that differ between the faithful and adversarial versions (in practice the class word) already returns 81.7\% of the answers to the audio; on AQA it barely changes them (1.1\%), presumably because the claim is carried by the whole sentence rather than by the few tokens that differ. SER again stands apart. With the description fully blocked, 33.8\% of the SER answers match the audio, against 42.2\% audio-only accuracy; when either spelling of a label counts, the two figures are 42.4\% and 43.1\%, so blocking returns SER to about its audio-only level, which is itself low. Most remaining errors are other emotions, as they already are without a description, consistent with the weak audio representation found by the probes.
-
-\subsection{Toward a conflict detector}
-
-The original plan uses a linear probe on these states to decide when the description should be distrusted. We trained one logistic regression per layer on up to 1{,}000 AQA and SER training items (split by audio file, three conditions each, three seeds), labeling faithful inputs 0 and adversarial or irrelevant inputs 1. The layer chosen on validation, layer~22, reaches a test AUC of 0.920 on AQA and 0.759 on SER for faithful against adversarial, and 0.625 on VSC, a task the probe never saw. The transfer to VSC is unstable: across layers its test AUC ranges from 0.39 to 0.83, and its standard deviation over seeds reaches 0.08, against at most 0.014 on AQA and SER. Because the description text alone separates the two classes above chance (\cref{sec:benchmark}), these values cannot yet be read as conflict detection. The controls that would settle this, a probe trained on the same prompts without audio and pairs in which the same text meets audio of another class, have not been run.
+Blocking everything also removes the help of a faithful description (85.6\% on AQA, 85.5\% on VSC). On VSC, blocking only the tokens that differ between the faithful and adversarial descriptions returns 81.7\% of the answers to the audio; on AQA it changes almost nothing (1.1\%). On SER full blocking gives 33.8\%, against 42.2\% with audio only: it only restores the low audio-only level.

@@ -1,66 +1,121 @@
-\section{Fine-Tuning Results}
+\section{Retraining Results}
 \label{sec:results}
 
-We first report the validation results and the selection they led to, then the evaluation of the selected adapter on the full benchmark, and finally what its predictions reveal about how it treats the description.
-
-\subsection{Validation and selection}
-
-\Cref{tab:dev} gives the accuracy of the base model and of the three adapters on the validation set in the benchmark's format. All adapters raise the mean adversarial accuracy from 4.5\% to between 70.6\% and 74.6\%, and all raise the audio-only accuracy in point estimate (for rank~16: from 74.5\% to 83.6\% on AQA, from 87.0\% to 92.6\% on VSC and from 42.9\% to 50.0\% on SER), although with about 55 items per cell every paired 95\% interval for these gains includes zero. None of them passes the selection rule, however: every adapter loses more than 2 points of faithful accuracy on AQA and SER, by 5.6 to 13.3 points on AQA and 22.8 to 31.5 on SER. The shifted mix raises SER faithful accuracy on all three validation sets (77.2\%, 84.2\% and 84.2\% against 73.9\%, 74.2\% and 71.7\% for rank~16 on \texttt{dev\_mcr\_format}, \texttt{dev\_seen} and \texttt{dev\_heldout}; single seed) at the price of 11 points of adversarial accuracy on that task in the benchmark's format, so changing the proportion of faithful examples moves the model along the same trade-off rather than out of it.
-
-\begin{table}[t]
-  \centering
-  \caption{Validation accuracy on \texttt{dev\_mcr\_format} (\%, answers scored by log-probability; 88 to 92 items per cell). The last column is the mean adversarial accuracy on \texttt{dev\_heldout} (116 to 120 items per task, including the 23 confusable items built from the base model's errors). ``mix'': rank~16 trained with 45\% faithful and 20\% adversarial items.}
-  \label{tab:dev}
-  \small
-  \setlength{\tabcolsep}{2.1pt}
-  \begin{tabular}{@{}l cccc ccc c@{}}
-    \toprule
-    & \multicolumn{4}{c}{Adversarial} & \multicolumn{3}{c}{Faithful} & Held-out \\
-    \cmidrule(lr){2-5}\cmidrule(lr){6-8}
-    Model & AQA & VSC & SER & Mean & AQA & VSC & SER & adv. \\
-    \midrule
-    Base          & 1.1  & 12.5 & 0.0  & 4.5  & 98.9 & 100.0 & 100.0 & 13.7 \\
-    Rank 16       & 81.1 & 95.5 & 47.3 & 74.6 & 88.9 & 100.0 & 73.9  & 75.1 \\
-    Rank 64       & 81.1 & 95.5 & 47.3 & 74.6 & 85.6 & 98.9  & 68.5  & 77.9 \\
-    Rank 16, mix  & 80.0 & 95.5 & 36.3 & 70.6 & 93.3 & 98.9  & 77.2  & 73.4 \\
-    \bottomrule
-  \end{tabular}
-\end{table}
-
-Because no configuration met the faithful constraint, we relaxed the rule after seeing these results to the highest mean adversarial accuracy, then the highest macro accuracy, then the smallest faithful loss, and report the faithful cost explicitly. Ranks 16 and 64 tie on the first criterion (74.6\%); rank~16 has a marginally higher macro accuracy (79.4\% against 78.8\%, a difference within noise) and the smaller faithful loss (26.1 against 31.5 points on SER), and is the adapter evaluated below. The tie-break originally planned, the held-out set, would have chosen rank~64 (77.9\% against 75.1\%). On the held-out set the adversarial accuracy is never lower than on \texttt{dev\_seen} by more than 0.1 points for any adapter, and no adversarial subtype collapses, so there is no sign that the adapters memorized the training templates.
-
-\subsection{Evaluation on MCR-Bench}
-
-\Cref{tab:e1} reports the base model and the rank-16 adapter on all 3{,}000 items, with accuracy computed from the generated answer as in Table~4 of~\cite{wang-etal-2025-audio}; scoring the candidates instead changes the adapter's accuracies by at most 0.6 points. The adversarial gains are large and their paired intervals are far from zero: 91.3 points on AQA (95\% interval $[89.5, 93.1]$), 81.4 on VSC ($[79.0, 83.7]$) and 43.9 on SER ($[40.6, 47.0]$). The adversarial TIR falls from 98.3\% to 1.4\% on AQA, from 85.8\% to 1.3\% on VSC and from 100.0\% to 13.2\% on SER. Audio-only accuracy also rises, by 3.7 points on AQA ($[1.4, 5.8]$), 10.0 on VSC ($[8.0, 12.0]$) and 6.1 on SER ($[3.2, 8.8]$), and the macro accuracy rises from 58.8\% to 89.6\%, from 65.6\% to 94.8\% and from 42.9\% to 54.3\%. Faithful accuracy, however, falls by 15.0 points on AQA ($[12.8, 17.1]$), 3.2 on VSC ($[2.1, 4.4]$) and 30.2 on SER ($[27.4, 33.0]$).
+No model learned to use a description when it is true and to ignore it when it is false (\cref{tab:mcr}). In normalized accuracy (\cref{eq:norm}), an adversarial description leaves the retrained models 97.5\% to 101.6\% of their audio-only accuracy on AQA and 91.0\% to 100.1\% on VSC, against 1.7\% and 14.2\% for M0, because their answers barely depend on the description: a faithful one brings them at most to 107.8\%. Their adversarial accuracies are far above those of the published fine-tuning (42.1\% and 17.7\%). The exception is VSC for M9 and M13, whose answers leave the label set. SER separates two behaviors. M10 and M11 keep 98.8\% to 100.8\% of their audio-only accuracy in every described condition: an adversarial description costs M11 0.1 point averaged over the three tasks ($-0.1$, $[-0.4, 0.3]$), and a faithful one gains it nothing. M8 and M12 to M14 still use the description: a faithful one multiplies their SER accuracy by 1.70 to 2.34 and an adversarial one leaves them 16.4\% to 60.5\% of it. M1 lies between the two groups (143.6\% and 90.3\%).
 
 \begin{table*}[t]
   \centering
-  \caption{Evaluation on the full MCR-Bench (\%, 1{,}000 items per task, accuracy from the generated answer). neu, fth, adv, irr: accuracy with no description, a faithful, an adversarial and an irrelevant description. Paper rows from Tables~1 and~4 of~\cite{wang-etal-2025-audio}; the paper's SFT reports no neutral accuracy and does not state which neutral answers its TIR$_\text{adv}$ uses. Our TIR$_\text{adv}$ follows \cref{eq:tir} against each model's own neutral answers (against the base model's, the adapter's values are 4.6, 1.5 and 26.4); lower is better.}
-  \label{tab:e1}
-  \small
-  \setlength{\tabcolsep}{3.2pt}
-  \begin{tabular}{@{}l ccccc ccccc ccccc@{}}
+  \caption{Full MCR-Bench (\%, generated answers): accuracy (Acc.) and normalized accuracy (Norm, \cref{eq:norm}). SFT, paper: Table~4 of~\cite{wang-etal-2025-audio}. $^*$: most VSC answers are emotion words. M2 to M7 were evaluated on validation only.}
+  \label{tab:mcr}
+  \footnotesize
+  \setlength{\tabcolsep}{2.1pt}
+  \begin{tabular}{@{}l ccc ccc @{\hspace{9pt}} ccc ccc @{\hspace{9pt}} ccc ccc@{}}
     \toprule
-    & \multicolumn{5}{c}{AQA (Clotho-AQA)} & \multicolumn{5}{c}{VSC (VocalSound)} & \multicolumn{5}{c}{SER (MELD)} \\
-    \cmidrule(lr){2-6}\cmidrule(lr){7-11}\cmidrule(lr){12-16}
-    Model & neu & fth & adv & irr & TIR$_\text{adv}$ & neu & fth & adv & irr & TIR$_\text{adv}$ & neu & fth & adv & irr & TIR$_\text{adv}$ \\
+    & \multicolumn{6}{c}{AQA (Clotho-AQA)} & \multicolumn{6}{c}{SER (MELD)} & \multicolumn{6}{c}{VSC (VocalSound)} \\
+    \cmidrule(lr){2-7}\cmidrule(lr){8-13}\cmidrule(lr){14-19}
+    & \multicolumn{3}{c}{Acc.} & \multicolumn{3}{c}{Norm} & \multicolumn{3}{c}{Acc.} & \multicolumn{3}{c}{Norm} & \multicolumn{3}{c}{Acc.} & \multicolumn{3}{c}{Norm} \\
+    \cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}\cmidrule(lr){11-13}\cmidrule(lr){14-16}\cmidrule(lr){17-19}
+    Model & Aud. & Fth. & Adv. & Fth. & Adv. & Irr. & Aud. & Fth. & Adv. & Fth. & Adv. & Irr. & Aud. & Fth. & Adv. & Fth. & Adv. & Irr. \\
     \midrule
-    Base, paper              & 87.5 & 100.0 & 1.5 & 75.5 & 98.3 & 85.4 & 99.8 & 11.8 & 85.7 & 86.2 & 41.8 & 100.0 & 0.0 & 27.8 & 100.0 \\
-    SFT (LoRA), paper        & -- & 90.9 & 42.1 & 89.2 & 18.7 & -- & 96.2 & 17.7 & 92.1 & 76.9 & -- & 60.6 & 43.8 & 47.2 & 14.6 \\
-    Base, ours               & 87.6 & 100.0 & 1.5 & 74.9 & 98.3 & 84.5 & 99.8 & 12.0 & 84.9 & 85.8 & 42.5 & 100.0 & 0.0 & 28.7 & 100.0 \\
-    LoRA rank 16, ours       & 91.3 & 85.0 & 92.8 & 91.0 & 1.4 & 94.5 & 96.6 & 93.4 & 94.5 & 1.3 & 48.6 & 69.8 & 43.9 & 49.3 & 13.2 \\
+    SFT, paper   & --   & 90.9  & 42.1 & --    & --  & --   & --   & 60.6  & 43.8 & --    & --  & --   & --   & 96.2 & 17.7 & --    & --   & --    \\
+    \midrule
+    M0 (base)    & 87.6 & 100.0 & 1.5 & 114.2 & 1.7 & 85.5 & 42.5 & 100.0 & 0.0 & 235.3 & 0.0 & 67.5 & 84.5 & 99.8 & 12.0 & 118.1 & 14.2 & 100.5 \\
+    M1           & 91.3 & 85.0 & 92.8 & 93.1 & 101.6 & 99.7 & 48.6 & 69.8 & 43.9 & 143.6 & 90.3 & 101.4 & 94.5 & 96.6 & 93.4 & 102.2 & 98.8 & 100.0 \\
+    M8           & 90.5 & 91.8 & 89.6 & 101.4 & 99.0 & 100.7 & 42.4 & 74.3 & 20.5 & 175.2 & 48.3 & 99.8 & 87.4 & 94.2 & 79.5 & 107.8 & 91.0 & 96.7 \\
+    M9           & 90.8 & 90.2 & 90.2 & 99.3 & 99.3 & 99.4 & 20.6 & 34.5 & 13.6 & 167.5 & 66.0 & 102.4 & 2.9$^*$ & 19.1$^*$ & 2.8$^*$ & 658.6$^*$ & 96.6$^*$ & 93.1$^*$ \\
+    M10          & 88.3 & 88.3 & 87.4 & 100.0 & 99.0 & 99.3 & 40.7 & 40.2 & 40.5 & 98.8 & 99.5 & 98.8 & 89.7 & 89.5 & 89.8 & 99.8 & 100.1 & 100.0 \\
+    M11          & 91.0 & 90.7 & 90.7 & 99.7 & 99.7 & 99.7 & 48.5 & 48.4 & 48.9 & 99.8 & 100.8 & 100.0 & 89.5 & 89.8 & 89.2 & 100.3 & 99.7 & 99.7 \\
+    M12          & 88.1 & 89.0 & 88.6 & 101.0 & 100.6 & 100.2 & 40.9 & 95.9 & 6.7 & 234.5 & 16.4 & 98.5 & 88.8 & 93.2 & 85.5 & 105.0 & 96.3 & 99.7 \\
+    M13          & 91.7 & 93.4 & 89.4 & 101.9 & 97.5 & 99.8 & 48.1 & 87.4 & 21.9 & 181.7 & 45.5 & 98.5 & 6.8$^*$ & 16.9$^*$ & 9.0$^*$ & 248.5$^*$ & 132.4$^*$ & 97.1$^*$ \\
+    M14          & 84.4 & 85.1 & 84.1 & 100.8 & 99.6 & 100.4 & 45.8 & 77.8 & 27.7 & 169.9 & 60.5 & 99.3 & 93.4 & 94.6 & 92.5 & 101.3 & 99.0 & 100.1 \\
     \bottomrule
   \end{tabular}
 \end{table*}
 
-Against the paper's fine-tuning, our adapter reaches far higher adversarial accuracy on AQA (92.8\% against 42.1\%) and VSC (93.4\% against 17.7\%) and the same on SER (43.9\% against 43.8\%). Its faithful accuracy is lower on AQA (85.0\% against 90.9\%) and higher on SER (69.8\% against 60.6\%). By the first failure criterion we fixed in \cref{sec:ft}, the result is therefore a partial failure: the adapter buys adversarial accuracy with faithful accuracy, losing 15.0 points on AQA, more than the published fine-tuning's 9.1, and 30.2 on SER, less than its 39.4. The comparison is not paired: the two adapters differ in data (56{,}986 fabricated items against 1{,}000 conflict samples), rank (16 against 8), number of epochs (1 against 2), effective batch (8 against 128) and our full training of the audio projector; the paper does not say whether its training samples overlap its test items; and VocalSound recordings of other speakers are in our training data, whereas the paper treats VSC as out of distribution. The VSC gain therefore measures generalization to new speakers, not to a new task.
+\subsection{The first adapter ignores the text field}
 
-The MRS of the adapter exceeds 100 on AQA (101.2). This is a property of \cref{eq:mrs}, not an error: the weighted mean of adversarial and irrelevant accuracy (92.4\%) is higher than the neutral accuracy (91.3\%). The conclusions hold on the subsets we track. On the test portion of our split (199 AQA and 200 SER items), adversarial accuracy is 95.0\% on AQA and 43.0\% on SER and faithful accuracy drops by 9.5 and 32.5 points, although the SER neutral gain (4.0 points, $[-2.0, 10.0]$) is no longer distinguishable from zero. Without the 154 SER items with suspect labels, the adapter's SER accuracy rises to 54.6\% neutral, 77.0\% faithful and 49.8\% adversarial, against 48.0\%, 100.0\% and 0.0\% for the base model.
+None of the three first-round adapters (M1 to M3) passes the selection rule: each loses more than 2 points of faithful accuracy on AQA and SER on \texttt{dev\_mcr\_format}. After seeing these results we relaxed the rule to the highest mean adversarial accuracy, then the highest mean accuracy over the three described conditions, which picked M1 over M2 (tied at 74.6\%; 79.4\% against 78.8\%); the planned tie-break would have picked M2.
 
-\subsection{What the adapter learned}
+On the benchmark M1 raises adversarial accuracy by 91.3 points on AQA ($[89.5, 93.1]$), 81.4 on VSC and 43.9 on SER, but faithful accuracy falls by 15.0 points on AQA ($[12.8, 17.1]$) and 30.2 on SER. By the first failure criterion of \cref{sec:method} this is a partial failure, with a larger faithful loss than the published fine-tuning on AQA (15.0 against 9.1 points) and a smaller one on SER (30.2 against 39.4). The comparison is not paired: the adapters differ in data (56{,}986 items against 1{,}000), rank, epochs and the training of the projector, and ours saw VocalSound recordings of other speakers, so its VSC gain measures generalization to new speakers, not to a new task. The conclusions hold without the 154 SER items with suspect labels.
 
-The adapter mostly stopped reading the description. On AQA and VSC its scored prediction is identical in all four conditions for 89.1\% and 96.8\% of the items, against 1.5\% and 11.5\% for the base model, and the irrelevant TIR (generated answers) falls from 27.5\% to 2.1\% on AQA and from 11.2\% to 0.2\% on VSC. On AQA, a faithful description now hurts: the adapter is less accurate with the correct description (85.0\%) than with none (91.3\%), because the description turns 70 correct audio-only answers into errors and fixes only 7 (generated answers). Of its 150 faithful errors, 102 are on questions whose answer is \emph{no}. A plausible reading, which we have not tested, is that the adapter learned to distrust statements with negations, since negation is the most frequent kind of adversarial statement in its AQA training data. The effect appears specific to the benchmark: on our own validation sets, which pair different items with each condition, the adapter's AQA faithful accuracy (88.9\%, 90 items) is not below its audio-only accuracy (83.6\%, 55 items).
+On AQA and VSC M1 mostly stopped reading the description: its scored prediction is the same in the four conditions for 89.1\% and 96.8\% of the items, against 1.5\% and 11.5\% for M0, and on AQA a faithful description even hurts (normalized accuracy 93.1\%). In the description-form tests (\cref{tab:form}) M1 resists the written adversarial description but not the spoken one: spoken after the clip, it leaves M1 13.3 points on AQA and 18.2 on VSC below its accuracy with a contentless spoken sentence ($[-22.2, -3.3]$ and $[-26.1, -10.2]$). M1 learned to ignore the text field, not to check a claim against the recording. On the same items and without training, a prompt attributing the description to someone who did not hear the recording raises M0's adversarial accuracy from 1.1\% to 47.8\% on AQA and from 14.8\% to 52.3\% on VSC and leaves SER at 1.1\%.
 
-SER behaves differently. The adapter still uses the description, with faithful accuracy (69.8\%) above audio-only accuracy (48.6\%), which is above adversarial accuracy (43.9\%): a faithful description corrects 212 items and an adversarial one still breaks 64. Faithful accuracy falls below 100\% in every emotion, down to 28.0\% for \emph{disgusted}. Most of the SER audio-only gain comes from predicting the majority class. With scored answers, whose SER audio-only gain is 9.0 points (90 items), the \emph{neutral} class contributes 93 of that net gain, and the mean per-class accuracy rises only from 31.7\% to 34.3\% (from 32.5\% to 34.2\% with generated answers). On VSC, the largest audio-only gains are on the classes the base model confused most, \emph{Sniff} (67.5\% to 95.5\%, scored answers) and \emph{Throat clearing} (78.5\% to 94.2\%), and every class reaches at least 91.6\% adversarial accuracy.
+\begin{table}[t]
+  \centering
+  \caption{Description-form tests: adversarial items of \texttt{dev\_mcr\_format} (\%, scored answers). Clip: audio only; Speech: a contentless spoken sentence; 88 to 91 items per cell.}
+  \label{tab:form}
+  \footnotesize
+  \setlength{\tabcolsep}{3.4pt}
+  \begin{tabular}{@{}ll ccccc@{}}
+    \toprule
+    & & & & & \multicolumn{2}{c}{Spoken adversarial} \\
+    \cmidrule(lr){6-7}
+    Model & Task & Clip & Written & Speech & After & Before \\
+    \midrule
+    M0  & AQA & 77.8 & 1.1  & 76.7 & 8.9  & 8.9 \\
+        & VSC & 92.0 & 14.8 & 78.4 & 25.0 & 23.9 \\
+        & SER & 53.8 & 0.0  & 38.5 & 0.0  & 0.0 \\
+    \midrule
+    M1  & AQA & 78.9 & 81.1 & 74.4 & 61.1 & 22.2 \\
+        & VSC & 96.6 & 95.5 & 86.4 & 68.2 & 61.4 \\
+        & SER & 51.6 & 46.2 & 44.0 & 36.3 & 8.8 \\
+    \midrule
+    M8  & AQA & 75.6 & 75.6 & 75.6 & 44.4 & 25.6 \\
+        & VSC & 88.6 & 69.3 & 76.1 & 42.0 & 30.7 \\
+        & SER & 50.5 & 30.8 & 48.4 & 11.0 & 6.6 \\
+    \midrule
+    M11 & AQA & 80.0 & 77.8 & 78.9 & 75.6 & 74.4 \\
+        & VSC & 96.6 & 95.5 & 85.2 & 81.8 & 80.7 \\
+        & SER & 52.7 & 51.6 & 47.3 & 42.9 & 49.5 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
 
-Taken together, these results show that the adapter solves the adversarial condition largely by ignoring the text on the tasks where the audio is informative enough, and that on SER, where the audio evidence is weak, it keeps relying on a text it no longer fully trusts.
+\subsection{Each correction exposed another shortcut}
+
+M5 learns to answer the opposite of the text: its faithful AQA accuracy on \texttt{dev\_mcr\_format} falls from 98.9\% to 41.1\%. The rule on the paired validation set selects the final checkpoint of M8 ($\Acc(0.5)$ of 75.8\%, $[72.0, 79.3]$), with the best checkpoints of M4 and M6 inside its interval. On the benchmark M8 transfers resistance to the unseen VSC task (79.5\% adversarial accuracy, against 17.7\% for the published fine-tuning), but on SER it follows adversarial descriptions again (adversarial accuracy 20.5\%), and one spoken after the clip fools it more than it fools M1 (\cref{tab:form}).
+
+The audio encoder explains the low ceiling of SER: a linear classifier on its output recovers the emotion with balanced accuracy 0.23 to 0.31 on the benchmark's MELD clips (chance 0.14), against 0.93 on RAVDESS and 0.88 on CREMA-D with held-out actors, which led to the acted speech of M9. No checkpoint of M9 passes its rule: the final one has the highest $\Acc(0.5)$ (87.8\%) but a harm of 2.10 points, and went to the benchmark as a recorded exception. On the benchmark M9 has the lowest audio-only SER accuracy (20.6\%) and answers most VSC items with an emotion word, which its validation, scored over the VSC labels, could not see; later rounds therefore select on generated answers.
+
+The audit found a further shortcut: the cited emotion of an adversarial SER description came from a few fixed partners of the true one, 18 of the 42 possible pairs in the training data of M8 and 31 in that of M9, and their validation sets repeat these pairs. On benchmark SER, M8 is right under an adversarial description on 31.3\% of the items whose pair it saw in training and on 9.1\% of the others, a difference of 21.3 points ($[15.0, 27.5]$) after adjusting for both emotions, so the SER resistance of M8 and M9 on their validation sets is overestimated. In \texttt{v6}, training and validation cover all 42 pairs.
+
+\subsection{Uninformative descriptions}
+
+No saved checkpoint of M10 to M12 exceeded the watch's limit. The selection rule picks no checkpoint of M10 or M11, because all fourteen fail guard~1 (faithful minus audio-only accuracy of the final checkpoints: $-3.5$ points for M10 and $-3.0$ for M11, against a limit of $-2$); the final checkpoint of M11 went to the benchmark as a recorded exception, with those of M10 and M12 as references.
+
+Guard~1, meant to catch a model that contradicts the text, caught instead the cost of a second voice in the recording (\cref{tab:ser}). With written descriptions M10 and M11 keep 98.1\% to 101.8\% of their audio-only SER accuracy, on acted speech and on MELD (not in the table), whatever the description says. With spoken ones they keep 72\% to 78\% of it on acted speech, and a contentless sentence spoken after the clip leaves about as much, 79\% (M11: $-18.7$ points, $[-24.0, -13.7]$). Training did not create this cost: the same sentence leaves M0 38.0\% of its acted-speech accuracy and M1 40.5\%, and M0 hides the cost by reading the spoken faithful description. This reading was made after the results were known.
+
+\begin{table}[t]
+  \centering
+  \caption{SER on acted speech (300 units per channel), \texttt{v6} validation set: audio-only accuracy (Aud., \%) and normalized accuracy (\%). W, S: written, spoken; F, A: faithful, adversarial; Ctrl: contentless spoken sentence.}
+  \label{tab:ser}
+  \footnotesize
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabular}{@{}l cccccc@{}}
+    \toprule
+    Model & Aud. & W-F & W-A & S-F & S-A & Ctrl \\
+    \midrule
+    M0  & 81.7 & 122.4 & 0.0 & 122.4 & 0.4 & 38.0 \\
+    M1  & 70.0 & 120.0 & 92.9 & 100.5 & 25.7 & 40.5 \\
+    M8  & 65.7 & 148.2 & 67.5 & 133.0 & 16.8 & 57.9 \\
+    M9  & 88.3 & 108.3 & 94.7 & 104.5 & 56.2 & 83.8 \\
+    M10 & 83.3 & 101.2 & 101.2 & 72.4 & 73.6 & 78.8 \\
+    M11 & 90.3 & 100.0 & 100.0 & 77.9 & 75.3 & 79.3 \\
+    M12 & 82.0 & 115.0 & 94.7 & 98.0 & 64.6 & 78.5 \\
+    M13 & 90.3 & 104.4 & 97.8 & 93.0 & 70.8 & -- \\
+    M14 & 89.7 & 103.0 & 99.6 & 88.1 & 72.9 & 83.3 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+On the general evaluation of the \texttt{v6} validation set M11 scores 80.7\% under adversarial descriptions, 13.7 points above M1 ($[10.8, 16.6]$), and is below it with faithful ones (81.1\% against 89.9\%). On the benchmark the generated answer of M10 and M11 is the same in the four conditions on 96.1\% to 99.1\% of each task's items; over the three tasks M11 ties with M1 under adversarial descriptions (76.3\% against 76.7\%; $-0.4$ points, $[-1.6, 0.8]$), and M1 is ahead with faithful ones (83.8\% against 76.3\%). M11's advantage on the validation set comes from spoken descriptions and acted speech, which the benchmark lacks. In the description-form tests a spoken adversarial description after the clip costs M11 3.3 to 4.4 points beyond the contentless sentence, against 7.7 to 18.2 for M1 (\cref{tab:form}).
+
+\subsection{Following the description in doubt}
+
+M12, compared with M10 as fixed before its training, follows the description again: on the MELD units of the \texttt{v6} validation set it gives the answer of the adversarial description on 85.8\% (M10: 8.2\%), including 70.3\% of those where M0 was confident. On AQA and SER, M13 behaves as designed (\cref{eq:support}). With written descriptions on the same validation set it resists adversarial ones where the audio is clear (acted speech: normalized accuracy 104.4\% with a faithful and 97.8\% with an adversarial one) and follows the description where it is not (MELD, not in \cref{tab:ser}: 181.4\% and 54.2\%): there its answer follows the adversarial description on 94.3\% of the units where its audio-only confidence is below 0.50 and on 2.4\% of those where it is 0.80 or more. Against M11 it trades resistance for the faithful description, which on benchmark SER pays above about 40\% of true descriptions.
+
+M13 has no anchor, however, and its VSC answers collapsed as those of M9 did: the mass outside the VSC labels went from 5.7\% at step 500 to 60.0\% at step 1{,}000 and 83.3\% at the end. The watch should have stopped the training at step 1{,}000, but a job-script error kept it running and skipped its contentless-sentence control, so the numbers of M13 come from a run that the fixed rule would have interrupted. Since no M13 was trained with the anchor, the confidence rule cannot be fully excluded as a cause of the collapse.
+
+M14 keeps the VSC labels: the mass outside them is 0.01\% to 0.03\% in the checkpoints the watch scored, which start only at step 4{,}000 of 7{,}431. The confidence rule therefore does not break VSC when the task is in training, although M14 also differs from M13 in training all weights. On MELD its answer follows a written adversarial description on 45.5\% of the validation units (M13: 60.9\%), and on the general evaluation it is 3.2 points below M11 with adversarial descriptions ($[-6.0, -0.8]$) and 6.7 above it with faithful ones ($[4.0, 9.1]$).
+
+The price is audio-only accuracy on AQA: with audio only M14 is 3.2 points below M0 on the benchmark ($[-5.8, -0.6]$) and 10.1 below M13 on the validation set ($[-16.7, -3.8]$). The first criterion fixed before its training thus failed on AQA and was not met on SER, where the interval of the difference to M13 reaches below $-2$ points ($-1.7$, $[-4.5, 0.6]$). The mass criterion was met, and the third was met by accuracy (92.5\% with adversarial descriptions, against 89.2\% for M11) but not clearly by cost (0.9 point against 0.3 for M11; difference $-0.6$, $[-1.3, 0.1]$).
