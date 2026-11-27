@@ -202,14 +202,16 @@ FOLLOW_SUFFIX = "#follow"
 
 
 def support_rows(train_rows):
-    """The training rows of model M13. Every row of `train_rows` keeps the label as its answer.
-    A described item whose description points to another answer (a lie: in SER the class it
-    cites, in AQA the other answer) is followed by a twin with that answer, the same text,
-    audio, unit and answer weight, `follows` true and the item id plus `FOLLOW_SUFFIX`. The
+    """The training rows of model M13 (and of model M14 on `v7`). Every row of `train_rows`
+    keeps the label as its answer. A described item whose description points to another answer
+    (a lie: in SER and VSC the class it cites, in AQA the other answer) is followed by a twin
+    with that answer, the same text, audio, unit and answer weight, `follows` true and the item
+    id plus `FOLLOW_SUFFIX`. The
     trainer weighs the two by the model's own confidence in the unit's neutral item, c for the
     label and 1 - c for the twin (`lwim.ft.trainer`, `support_mix`). A true description points
     to the label, so its item has no twin. Every row gets `label` and `follows`. The anchor
-    items are left out: the set has no VocalSound clip."""
+    items are left out: the M13 set has no VocalSound clip (`v7` has its VocalSound clips as
+    described train units, and no anchor)."""
     rows = []
     for row in train_rows:
         if str(row["item_id"]).endswith(FOLLOW_SUFFIX):

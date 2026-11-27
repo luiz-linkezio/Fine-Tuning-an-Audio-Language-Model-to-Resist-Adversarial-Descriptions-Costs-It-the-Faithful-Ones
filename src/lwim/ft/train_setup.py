@@ -7,13 +7,21 @@ Two modes:
           encoder and the input embeddings frozen.
 
 Trainable weights are kept in fp32 (the Trainer computes in bf16 under autocast on the GPU), so
-small updates are not rounded away by bf16 weights.
+small updates are not rounded away by bf16 weights. In both modes the key/value cache is off in
+training (`disable_kv_cache`, D31).
+
+Callbacks: `TimeBudgetCallback` stops training at the time budget, on SIGUSR1 or when a stop
+file appears, at the same step on every process; `FullCheckpointCallback` writes the whole
+model every few steps in full mode; `RotaryBufferCheck` checks the rotary buffers before the
+first step; `JsonlLogCallback` keeps the log.
 """
 
 import json
 import math
 import os
+import re
 import resource
+import shutil
 import signal
 import time
 from pathlib import Path
@@ -28,6 +36,7 @@ from transformers import TrainerCallback
 from lwim.data.mcr_bench import ANSWERS, load_audio
 from lwim.ft.collate import CONDITIONS, encode_example
 from lwim.ft.spoken import SPOKEN_CHANNELS, compose
+from lwim.ft.trainer import answer_lookup
 
 LORA_TARGET_REGEX = (
     r".*language_model\.layers\.\d+\.(self_attn\.(q|k|v|o)_proj|mlp\.(gate|up|down)_proj)"
@@ -118,24 +127,63 @@ def read_train_items(data_dir, file_name="train.jsonl"):
     return items.reset_index(drop=True)
 
 
-def answer_first_tokens(items, tokenizer):
-    """The first token id of every answer of the training items, sorted and without repeats:
-    where the support mix of model M13 reads the model's confidence in its own answer
-    (`lwim.ft.trainer.own_confidence`). The answers are tokenized as `encode_example` does.
-    Raises when two answers of one task start with the same token (Sigh and Sneeze in VSC): the
-    first token would not tell them apart."""
-    first_tokens = set()
+def answer_token_paths(items, tokenizer):
+    """{task: {answer: token ids}} of the answers of the training items, tokenized as
+    `encode_example` does (without the end of turn): where the support mix of models M13 and
+    M14 reads the model's confidence in its own answer (`lwim.ft.trainer.own_confidence`).
+
+    Raises when two answers of one task share their first two tokens, or when two tasks have
+    answers with the same first token (`lwim.ft.trainer.answer_lookup`). Sigh and Sneeze in VSC
+    share their first token only, which `own_confidence` resolves at the second position."""
+    paths = {}
     for task, answers in items.groupby("task")["answer"]:
-        of_task = {}
-        for answer in sorted(set(answers)):
-            token = tokenizer(answer, add_special_tokens=False)["input_ids"][0]
-            if token in of_task:
-                raise ValueError(
-                    f"{task}: {of_task[token]!r} and {answer!r} have the same first token"
-                )
-            of_task[token] = answer
-        first_tokens |= set(of_task)
-    return sorted(first_tokens)
+        paths[str(task)] = {
+            answer: [
+                int(token) for token in tokenizer(answer, add_special_tokens=False)["input_ids"]
+            ]
+            for answer in sorted(set(answers))
+        }
+    answer_lookup(paths)
+    return paths
+
+
+def disable_kv_cache(model):
+    """Turns the key/value cache off for training (D31: under activation checkpointing the
+    recomputed forward appended its keys to the cache of the first one, "expanded size of the
+    tensor (1682) must match the existing size (841)").
+
+    Sets `use_cache` False on the model's config, on its `text_config` when there is one and on
+    the config of every submodule that has the attribute. Returns {"use_cache": value,
+    "text_config": value} with the values before (None where the config had no attribute), for
+    `restore_use_cache` on a saved config.
+    """
+    config = model.config
+    original = {"use_cache": getattr(config, "use_cache", None)}
+    config.use_cache = False
+    text_config = getattr(config, "text_config", None)
+    if text_config is not None:
+        original["text_config"] = getattr(text_config, "use_cache", None)
+        text_config.use_cache = False
+    for module in model.modules():
+        module_config = getattr(module, "config", None)
+        if module_config is not None and hasattr(module_config, "use_cache"):
+            module_config.use_cache = False
+    return original
+
+
+def restore_use_cache(config_path, original):
+    """Writes back into a saved config.json the `use_cache` values `disable_kv_cache` returned,
+    so a saved model loads with the cache settings of the base model (a None removes the key)."""
+    config = json.loads(Path(config_path).read_text())
+    places = [(config, original.get("use_cache"))]
+    if "text_config" in original and isinstance(config.get("text_config"), dict):
+        places.append((config["text_config"], original["text_config"]))
+    for place, value in places:
+        if value is None:
+            place.pop("use_cache", None)
+        else:
+            place["use_cache"] = value
+    Path(config_path).write_text(json.dumps(config, indent=2, sort_keys=True) + "\n")
 
 
 def _resolve_speech_paths(items, data_dir):
@@ -262,23 +310,37 @@ class TrainItems(Dataset):
         return example
 
 
+STOP_REASONS = ("signal", "time_budget", "stop_file")
+
+
 class TimeBudgetCallback(TrainerCallback):
-    """Stops training when less than `margin_s` seconds are left before `deadline_unix`.
+    """Stops training when less than `margin_s` seconds are left before `deadline_unix`, on a
+    request, or when the stop file exists.
 
     `request_stop` (installed as the SIGUSR1 handler by `install_signal`) stops at the end of the
-    current step as well. With several processes the decision is shared: if any process wants to
-    stop, all stop at the same step, so none waits forever in a collective.
+    current step as well. With `stop_file`, the main process checks after every optimizer step
+    whether that path exists. With several processes the decision is shared (an all-reduce of
+    the three flags with MAX, which also carries the main process's stop-file check to the
+    others): if any process wants to stop, all stop at the same step, so none waits forever in a
+    collective. The first stop is recorded in `stopped_by` (the reasons, in `STOP_REASONS`
+    order) and `stop_step`. The same all-reduce shares `near_deadline`: less than twice the
+    margin is left, which `FullCheckpointCallback` reads to skip a periodic checkpoint that
+    would eat into the margin of the final save.
 
     With `save_on_stop`, the stop also asks the Trainer for a checkpoint of that step
     (`checkpoint-<step>/`, optimizer state included), which the Trainer writes before it leaves
     the loop, so the run can resume from where the budget stopped it (LoRA).
     """
 
-    def __init__(self, deadline_unix, margin_s=600, save_on_stop=False):
+    def __init__(self, deadline_unix, margin_s=600, save_on_stop=False, stop_file=None):
         self.deadline_unix = deadline_unix
         self.margin_s = margin_s
         self.save_on_stop = save_on_stop
+        self.stop_file = None if stop_file is None else Path(stop_file)
         self.stop_requested = False
+        self.stopped_by = None
+        self.stop_step = None
+        self.near_deadline = False
 
     def request_stop(self, *_):
         self.stop_requested = True
@@ -286,23 +348,106 @@ class TimeBudgetCallback(TrainerCallback):
     def install_signal(self, signum=signal.SIGUSR1):
         signal.signal(signum, self.request_stop)
 
-    def _should_stop(self):
-        stop = self.stop_requested or time.time() >= self.deadline_unix - self.margin_s
+    def _stop_reasons(self, is_main=True):
+        """The reasons to stop now, the same on every process."""
+        now = time.time()
+        flags = [
+            self.stop_requested,
+            now >= self.deadline_unix - self.margin_s,
+            is_main and self.stop_file is not None and self.stop_file.exists(),
+            now >= self.deadline_unix - 2 * self.margin_s,  # near_deadline, not a stop reason
+        ]
         if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
             device = "cpu"
             if dist.get_backend() == "nccl":
                 device = torch.device("cuda", torch.cuda.current_device())
-            flag = torch.tensor(float(stop), device=device)
-            dist.all_reduce(flag, op=dist.ReduceOp.MAX)
-            stop = bool(flag.item())
-        return stop
+            shared = torch.tensor([float(flag) for flag in flags], device=device)
+            dist.all_reduce(shared, op=dist.ReduceOp.MAX)
+            flags = [bool(flag) for flag in shared.tolist()]
+        *flags, self.near_deadline = flags
+        return [reason for reason, flag in zip(STOP_REASONS, flags, strict=True) if flag]
+
+    def _should_stop(self):
+        return bool(self._stop_reasons())
 
     def on_step_end(self, args, state, control, **kwargs):
-        if self._should_stop():
+        reasons = self._stop_reasons(state.is_world_process_zero)
+        if reasons:
             control.should_training_stop = True
             if self.save_on_stop:
                 control.should_save = True
+            if self.stopped_by is None:
+                self.stopped_by, self.stop_step = reasons, state.global_step
+                if state.is_world_process_zero:
+                    print(f"step {state.global_step}: training stops ({', '.join(reasons)})")
         return control
+
+
+FULL_CHECKPOINT_MARKER = "checkpoint_complete.json"  # the last file of a full-mode checkpoint
+FULL_CHECKPOINT_NAME = re.compile(r"checkpoint-(\d+)")
+
+
+def complete_full_checkpoints(out):
+    """{step: folder} of the checkpoint-<step>/ folders in `out` that hold the marker."""
+    folders = {}
+    for path in Path(out).glob("checkpoint-*"):
+        match = FULL_CHECKPOINT_NAME.fullmatch(path.name)
+        if match and path.is_dir() and (path / FULL_CHECKPOINT_MARKER).is_file():
+            folders[int(match.group(1))] = path
+    return folders
+
+
+class FullCheckpointCallback(TrainerCallback):
+    """Every `save_steps` optimizer steps, the whole model into `<out>/checkpoint-<step>/` (full
+    mode; the Trainer's own checkpoints are off there).
+
+    `save_fn(folder)` writes the weights and the config; it runs on every process, because
+    under FSDP2 gathering the full state dict is a collective, and only the main process writes.
+    Then the main process writes `FULL_CHECKPOINT_MARKER` last, so a folder without it was cut
+    short, and keeps the newest `keep` complete checkpoints (0 keeps all of them); folders
+    without the marker are left alone. No optimizer state: these checkpoints are for evaluation
+    (`scripts/run_inference.py --checkpoint`), not for resuming. Nothing is written at the step
+    where training stops (the planned end, the time budget or the stop file), since the final
+    weights follow; this callback must therefore come after the ones that stop training. With
+    `budget` (the run's `TimeBudgetCallback`), a checkpoint is also skipped when less than twice
+    the save margin is left (`near_deadline`, the same on every process), so that the final save
+    keeps its whole margin.
+    """
+
+    def __init__(self, out, save_steps, keep, save_fn, budget=None):
+        if save_steps <= 0:
+            raise ValueError(f"save_steps must be > 0, got {save_steps}")
+        if keep < 0:
+            raise ValueError(f"keep must be >= 0, got {keep}")
+        self.out = Path(out)
+        self.save_steps = save_steps
+        self.keep = keep
+        self.save_fn = save_fn
+        self.budget = budget
+        self.skipped = []  # steps whose checkpoint was skipped near the deadline
+
+    def on_step_end(self, args, state, control, **kwargs):
+        step = state.global_step
+        if step % self.save_steps == 0 and not control.should_training_stop:
+            if self.budget is not None and self.budget.near_deadline:
+                self.skipped.append(step)
+                if state.is_world_process_zero:
+                    print(f"step {step}: checkpoint skipped, the deadline is near")
+            else:
+                self.save(step, state.is_world_process_zero)
+        return control
+
+    def save(self, step, is_main=True):
+        folder = self.out / f"checkpoint-{step}"
+        self.save_fn(folder)
+        if not is_main:
+            return
+        marker = {"step": step, "time": time.time()}
+        (folder / FULL_CHECKPOINT_MARKER).write_text(json.dumps(marker) + "\n")
+        if self.keep:
+            complete = sorted(complete_full_checkpoints(self.out).items())
+            for _, old in complete[: -self.keep]:
+                shutil.rmtree(old)
 
 
 class JsonlLogCallback(TrainerCallback):

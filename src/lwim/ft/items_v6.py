@@ -31,9 +31,21 @@ and the paired validation of AQA), with these changes:
   control to `dev_spoken_control`, as in `v5`;
 - every described SER or VSC item carries `cited`, the class its description cites.
 
+The `v7` set (model M14, D55) is `make_items_v6` with `vsc_train_units`: VocalSound clips of the
+train side (`select_units`, drawn with their own random stream) become described train units
+built exactly as the SER ones (`_train_classes`), in one source group, `vocalsound`: two
+described items citing classes drawn with `balanced_cited` within each stratum (a class cited
+is the clip's 1 time in 6), the irrelevant item and the neutral item, written and spoken
+channels half and half, the same degraded and MCR-format shares, negation flags, voices and
+excluded styles (`SER_EXCLUDED_STYLES`). It takes no anchor (the described units already carry
+the neutral item). Without `vsc_train_units` the output is the `v6` set unchanged; with it,
+the validation, control, degraded and anchor frames are still those of `v6` (same item ids),
+and only the train frame changes (its order and numbering too, since it holds more rows).
+`v7` keeps the `FT6` id prefixes.
+
 Ids: `FT6-`, `FT6D-` (degraded), `FT6P-` (`dev_paired`), `FT6PD-` (its degraded copies),
-`FT6C-` (spoken control), `FT6A-` (anchor). All draws use `random.Random` seeded by strings over sorted inputs, so the same
-inputs give the same items whatever their order.
+`FT6C-` (spoken control), `FT6A-` (anchor). All draws use `random.Random` seeded by strings
+over sorted inputs, so the same inputs give the same items whatever their order.
 """
 
 from collections import Counter
@@ -164,6 +176,13 @@ def group_of(source):
     raise ValueError(f"{source!r} is not a SER source of v6")
 
 
+def vsc_group_of(source):
+    """The VSC source group of a source: VocalSound is the only one."""
+    if source != VSC_SOURCE:
+        raise ValueError(f"{source!r} is not a VSC source of v7")
+    return VSC_SOURCE
+
+
 def _described_rows(texts, unit, mcr_format, described, caption, voice=None, position=None):
     """The rows of a unit with any number of described items, in the order described items,
     irrelevant, neutral: written (the description in the prompt) without a voice, spoken with
@@ -201,11 +220,13 @@ def _described_rows(texts, unit, mcr_format, described, caption, voice=None, pos
     return rows
 
 
-def _train_ser(units, bank, heldout, captions, seed):
-    """(rows, report) of the SER train units of `v6`: four items per unit, the two described
-    ones citing classes balanced within each stratum (`balanced_cited`)."""
-    rng = _rng(seed, "v6", "train", "SER")
-    groups = [group_of(unit.source) for unit in units]
+def _train_classes(task, units, group_names, group_fn, bank, heldout, captions, seed, rng):
+    """(rows, report) of the SER or VSC train units (`task`): four items per unit, the two
+    described ones citing classes balanced within each stratum (`balanced_cited`). `group_fn`
+    gives the source group of a source, `group_names` the groups of the report in order, and
+    `rng` the task's random stream (SER keeps the one of `v6`)."""
+    classes = ANSWERS[task]
+    groups = [group_fn(unit.source) for unit in units]
     by_group_label = {}
     for i, unit in enumerate(units):
         by_group_label.setdefault((groups[i], unit.label), []).append(i)
@@ -230,7 +251,7 @@ def _train_ser(units, bank, heldout, captions, seed):
             members = [i for i in stratum if (i in spoken) == channel_flag]
             for i in _pick(members, MCR_FORMAT_SHARE, rng):
                 mcr_flags[i] = True
-    texts = _UnitTexts("SER", bank, heldout, captions, rng)
+    texts = _UnitTexts(task, bank, heldout, captions, rng)
 
     cells = {}
     for i, unit in enumerate(units):
@@ -240,11 +261,11 @@ def _train_ser(units, bank, heldout, captions, seed):
     for key in sorted(cells):
         members = cells[key]
         rng.shuffle(members)
-        for i, classes in zip(members, balanced_cited(len(members), ANSWERS["SER"], rng)):
-            cited[i] = classes
+        for i, two in zip(members, balanced_cited(len(members), classes, rng)):
+            cited[i] = two
 
     rows, kinds = [], Counter()
-    pairs = {group: Counter() for group in SER_GROUPS}
+    pairs = {group: Counter() for group in group_names}
     for i, unit in enumerate(units):
         described = []
         for label in cited[i]:
@@ -279,12 +300,9 @@ def _train_ser(units, bank, heldout, captions, seed):
                     sorted(Counter(u.label for u, g in zip(units, groups) if g == group).items())
                 ),
                 # {true class: {cited class: described items}}
-                "cited": {
-                    true: {c: pairs[group][(true, c)] for c in ANSWERS["SER"]}
-                    for true in ANSWERS["SER"]
-                },
+                "cited": {true: {c: pairs[group][(true, c)] for c in classes} for true in classes},
             }
-            for group in SER_GROUPS
+            for group in group_names
         },
         "described_items": n_described,
         "true_descriptions": n_true,
@@ -395,6 +413,7 @@ def make_items_v6(
     captions,
     ser_units_per_group: int = SER_UNITS_PER_GROUP,
     anchor_units: int = 0,
+    vsc_train_units: int = 0,
     meld_dev_per_class: int = MELD_DEV_PER_CLASS,
     all_pairs: bool = True,
     dev_share: float = DEV_SHARE,
@@ -404,9 +423,18 @@ def make_items_v6(
     """The `v6` items of `pool` (the guarded source rows, with `unanimous` on the ClothoAQA
     rows, the MELD rows and the CREMA-D and RAVDESS rows). `pairs` are the `AqaPairRow` of the
     ClothoAQA pair bank, `captions` the irrelevant descriptions. `anchor_units` VocalSound
-    clips of the train side go to the anchor (0: no anchor). With `all_pairs` (the default) the
+    clips of the train side go to the anchor (0: no anchor). `vsc_train_units` VocalSound
+    clips of the train side become described train units, built as the SER ones (0: none, the
+    `v6` set; more: the `v7` set, which takes no anchor). With `all_pairs` (the default) the
     build fails when a SER or VSC cell of `dev_paired` lacks a (true, cited) pair. `dev_files_cap`
     is the per-task cap the old dev files are drawn with, as in `v5`."""
+    if vsc_train_units < 0 or anchor_units < 0:
+        raise ValueError("vsc_train_units and anchor_units cannot be negative")
+    if vsc_train_units and anchor_units:
+        raise ValueError(
+            "vsc_train_units and anchor_units exclude each other: the described VSC units "
+            "already carry the neutral item"
+        )
     dev_paired_units = {**DEV_PAIRED_UNITS, **(dev_paired_units or {})}
     sort_columns = [c for c in ("task", "source", "clip_id", "question") if c in pool]
     pool = pool.sort_values(sort_columns, kind="mergesort", na_position="last")
@@ -474,7 +502,17 @@ def make_items_v6(
         kept += select_units("SER", of_group, ser_units_per_group, rng)
     if kept:
         kept = sorted(kept, key=lambda u: (u.source, u.clip_id))
-        rows, task_report = _train_ser(kept, bank, heldout, captions_of("SER"), seed)
+        rows, task_report = _train_classes(
+            "SER",
+            kept,
+            tuple(SER_GROUPS),
+            group_of,
+            bank,
+            heldout,
+            captions_of("SER"),
+            seed,
+            _rng(seed, "v6", "train", "SER"),
+        )
         train_rows += rows
         report["train"]["SER"] = {
             "available": available,
@@ -507,7 +545,8 @@ def make_items_v6(
             "pairs": _pair_counts(chosen, cited),
         }
 
-    # VSC: the paired validation with every pair, and the optional anchor of the train side
+    # VSC: the paired validation with every pair, and the optional anchor or described train
+    # units (v7) of the train side
     vsc_pool = usable[usable["source"] == VSC_SOURCE]
     units, _ = _units(vsc_pool, pairs, "VSC")
     train_units, dev_units = sides(_as_v5(units))
@@ -525,6 +564,26 @@ def make_items_v6(
             "units": len(chosen),
             "spoken_units": len(control),
             "pairs": _pair_counts(chosen, cited),
+        }
+    if vsc_train_units:
+        kept = select_units("VSC", train_units, vsc_train_units, _rng(seed, "v7", "select", "VSC"))
+        kept = sorted(kept, key=lambda u: (u.source, u.clip_id))
+        rows, task_report = _train_classes(
+            "VSC",
+            kept,
+            (VSC_SOURCE,),
+            vsc_group_of,
+            bank,
+            heldout,
+            captions_of("VSC"),
+            seed,
+            _rng(seed, "v7", "train", "VSC"),
+        )
+        train_rows += rows
+        report["train"]["VSC"] = {
+            "available": {VSC_SOURCE: len(train_units)},
+            "cap_per_group": vsc_train_units,
+            **task_report,
         }
     if anchor_units:
         chosen = select_units(

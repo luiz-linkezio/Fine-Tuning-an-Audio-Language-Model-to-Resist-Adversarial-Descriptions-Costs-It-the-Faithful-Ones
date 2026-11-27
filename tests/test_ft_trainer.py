@@ -1,13 +1,15 @@
 """Tests for `lwim.ft.trainer.AnswerOnlyTrainer`: its loss is the cross-entropy over the labelled
 positions only, computed without the full logits, and it is divided by `num_items_in_batch`;
-the consistency term (KL to the detached neutral item, clean units only), the unit sampler, and
-the neutral-guided weights and per-unit answer weights of the cross-entropy (D37).
+the consistency term (KL to the detached neutral item, clean units only), the unit sampler (also
+sharded by accelerate for two processes), the neutral-guided weights and per-unit answer weights
+of the cross-entropy (D37), and the support mix with the per-task confidence (D53, D55).
 
 A tiny Qwen2-Audio (2 layers, hidden size 64, the real tokenizer's vocabulary) runs on the CPU.
 The inputs come from the real processor of the pinned revision in the local Hugging Face cache;
 the tests are skipped when it is not there.
 """
 
+import math
 import warnings
 
 import numpy as np
@@ -27,6 +29,7 @@ with warnings.catch_warnings():
     from lwim.ft.trainer import (
         AnswerOnlyTrainer,
         UnitBatchSampler,
+        answer_lookup,
         consistency_kl,
         consistency_kl_rows,
         neutral_weights,
@@ -447,13 +450,52 @@ def test_consistency_needs_grouping(tiny_model, tmp_path):
         AnswerOnlyTrainer(model=tiny_model, args=args, consistency_beta=0.5)
 
 
-def test_grouping_refuses_several_processes(tiny_model, tmp_path, monkeypatch):
+def test_grouping_accepts_several_processes(tiny_model, tmp_path, monkeypatch):
+    """The trainer no longer refuses grouping with several processes (the full mode under
+    FSDP2); scripts/train_ft.py still refuses it with LoRA."""
     from transformers import TrainingArguments
 
     args = TrainingArguments(output_dir=str(tmp_path), use_cpu=True, report_to=[])
     monkeypatch.setattr(TrainingArguments, "world_size", property(lambda self: 2))
-    with pytest.raises(ValueError, match="one process only"):
-        AnswerOnlyTrainer(model=tiny_model, args=args, group_by_unit=True)
+    trainer = AnswerOnlyTrainer(model=tiny_model, args=args, group_by_unit=True)
+    assert trainer.group_by_unit is True
+
+
+@pytest.mark.parametrize("n_units", [7, 8])
+def test_unit_sampler_sharded_by_accelerate_for_two_processes(n_units):
+    """accelerate 1.15 wraps a batch sampler without batch_size in BatchSamplerShard
+    (split_batches=False, even_batches=True): whole units go round robin to the processes, both
+    processes get the same number of batches, and only the at most one wrap-around batch at the
+    end of an odd epoch repeats a unit."""
+    from accelerate.data_loader import BatchSamplerShard
+
+    sizes = [3, 4, 5, 4, 3, 4, 5, 3]
+    unit_indices = [unit for unit in range(n_units) for _ in range(sizes[unit])]
+    units = {}
+    for index, unit in enumerate(unit_indices):
+        units.setdefault(unit, []).append(index)
+    sampler = UnitBatchSampler(unit_indices, seed=3)
+    shards = [
+        BatchSamplerShard(sampler, num_processes=2, process_index=rank, split_batches=False)
+        for rank in range(2)
+    ]
+    assert all(shard.even_batches and shard.batch_size is None for shard in shards)
+    for epoch in range(2):
+        sampler.set_epoch(epoch)  # what the Trainer reaches through the shard
+        batches = [list(shard) for shard in shards]
+        assert len(batches[0]) == len(batches[1]) == len(shards[0]) == math.ceil(n_units / 2)
+        trained = []
+        for rank_batches in batches:
+            for batch in rank_batches:
+                unit = unit_indices[batch[0]]
+                assert batch == units[unit]  # exactly one whole unit
+                trained.append(unit)
+        assert sorted(set(trained)) == list(range(n_units))
+        repeats = len(trained) - n_units
+        assert repeats == n_units % 2
+        if repeats:  # the last batch of the second process is the epoch's first unit again
+            order = [unit_indices[batch[0]] for batch in sampler]
+            assert unit_indices[batches[1][-1][0]] == order[0]
 
 
 def test_unit_sampler_yields_whole_units_once_per_epoch():
@@ -760,10 +802,24 @@ def support_units():
     return logits, token_rows, condition_ids, unit_indices, follows
 
 
+THREE_ANSWERS = {"T": {"a": [2, 1], "b": [5, 1], "c": [9, 1]}}
+
+
+def support_targets(first=(2, 5)):
+    """Targets of `support_units`: every row answers [2, 1], the neutral item of unit 1 starts
+    with `first[1]` (unit 0 with `first[0]`)."""
+    targets = torch.tensor([2, 1]).repeat(6)
+    targets[8], targets[10] = first
+    return targets
+
+
 def test_own_confidence_is_the_top_share_among_the_first_answer_tokens():
     logits, token_rows, condition_ids, unit_indices, _ = support_units()
+    targets = support_targets()
     first_tokens = torch.tensor([2, 5, 9])
-    confidence = own_confidence(logits, token_rows, condition_ids, unit_indices, first_tokens)
+    confidence = own_confidence(
+        logits, token_rows, targets, condition_ids, unit_indices, THREE_ANSWERS
+    )
     assert set(confidence) == {0, 1}
     for unit, row in ((0, 4), (1, 5)):
         first = logits[2 * row].detach()  # the first answer position of the unit's neutral item
@@ -775,7 +831,7 @@ def test_own_confidence_is_the_top_share_among_the_first_answer_tokens():
     # tokens outside the answers get
     peaked = logits.detach().clone()
     peaked[8] = torch.tensor([9.0, 9.0, 0.0, 9.0, 9.0, 12.0, 9.0, 9.0, 9.0, 0.0, 9.0])
-    sure = own_confidence(peaked, token_rows, condition_ids, unit_indices, first_tokens)
+    sure = own_confidence(peaked, token_rows, targets, condition_ids, unit_indices, THREE_ANSWERS)
     assert float(sure[0]) > 0.99
 
 
@@ -783,7 +839,112 @@ def test_own_confidence_needs_one_neutral_item_per_unit():
     logits, token_rows, condition_ids, unit_indices, _ = support_units()
     condition_ids[5] = CONDITIONS.index("irrelevant")
     with pytest.raises(ValueError, match="0 neutral items"):
-        own_confidence(logits, token_rows, condition_ids, unit_indices, torch.tensor([2, 5]))
+        own_confidence(
+            logits, token_rows, support_targets(), condition_ids, unit_indices, THREE_ANSWERS
+        )
+
+
+def test_own_confidence_needs_a_known_first_token():
+    logits, token_rows, condition_ids, unit_indices, _ = support_units()
+    with pytest.raises(ValueError, match="unit 1: the neutral item's answer starts with token 7"):
+        own_confidence(
+            logits, token_rows, support_targets((2, 7)), condition_ids, unit_indices,
+            THREE_ANSWERS,
+        )  # fmt: skip
+
+
+# Answers with the token ids of the real tokenizer (see `lwim.ft.train_setup.answer_token_paths`).
+VSC_PATHS = {
+    "Laughter": [8747, 7340],
+    "Sigh": [50, 1090],
+    "Cough": [34, 1384],
+    "Throat clearing": [1001, 17804, 32750],
+    "Sneeze": [50, 33091, 2986],
+    "Sniff": [20720, 3092],
+}
+AQA_PATHS = {"yes": [9693], "no": [2152]}
+VSC_FIRST = [8747, 50, 34, 1001, 20720]  # the distinct first tokens of VSC
+
+
+def one_neutral_unit(first_logits, second_logits, answer):
+    """The neutral item of one unit (the only row of the batch), its answer `answer`: logits at
+    its first two answer positions over a vocabulary of 90,000 tokens, its targets and rows."""
+    logits = torch.full((len(answer) + 1, 90000), -30.0)
+    for token, value in first_logits.items():
+        logits[0, token] = value
+    for token, value in second_logits.items():
+        logits[1, token] = value
+    targets = torch.tensor([*answer, 151645])
+    token_rows = torch.zeros(len(targets), dtype=torch.long)
+    condition_ids = torch.tensor([CONDITIONS.index("neutral")])
+    return logits, token_rows, targets, condition_ids, torch.tensor([0])
+
+
+def test_own_confidence_splits_sigh_and_sneeze_at_the_second_token():
+    """Label Sigh, mass of the first token mostly on S (Sigh and Sneeze): S is split between
+    them by the second position, c = p(S) * max(q)."""
+    first = {8747: 0.0, 50: 3.0, 34: 1.0, 1001: 0.0, 20720: -1.0}
+    second = {1090: 0.5, 33091: 1.5}
+    unit = one_neutral_unit(first, second, VSC_PATHS["Sigh"])
+    (c,) = own_confidence(*unit, {"VSC": VSC_PATHS, "AQA": AQA_PATHS}).values()
+    p_s = torch.softmax(torch.tensor([first[t] for t in VSC_FIRST]), dim=0)[1]
+    q = torch.softmax(torch.tensor([0.5, 1.5]), dim=0)
+    assert torch.allclose(c, p_s * q.max(), atol=1e-6)
+    assert float(c) < float(p_s)  # the split lowers the confidence below the shared token's
+    # The same unit labelled Sneeze reads the same two positions and gives the same c.
+    sneeze = one_neutral_unit(first, second, VSC_PATHS["Sneeze"])
+    (c_sneeze,) = own_confidence(*sneeze, {"VSC": VSC_PATHS}).values()
+    assert torch.allclose(c_sneeze, c, atol=1e-6)
+
+
+def test_own_confidence_counts_a_shared_first_token_once_for_another_label():
+    """Label Cough, mass on S: the group Sigh/Sneeze is one candidate with p(S), whatever the
+    second position holds (the target there is Cough's second token)."""
+    first = {8747: 0.0, 50: 3.0, 34: 1.0, 1001: 0.0, 20720: -1.0}
+    # An even split of the group's second tokens: splitting the group here would give p(S) / 2.
+    unit = one_neutral_unit(first, {1090: 0.0, 33091: 0.0, 1384: 5.0}, VSC_PATHS["Cough"])
+    (c,) = own_confidence(*unit, {"VSC": VSC_PATHS}).values()
+    p = torch.softmax(torch.tensor([first[t] for t in VSC_FIRST]), dim=0)
+    assert torch.allclose(c, p[1], atol=1e-6) and float(p[1]) == float(p.max())
+    # With the mass on Cough, c is Cough's share.
+    on_cough = {**first, 34: 4.0}
+    (c,) = own_confidence(
+        *one_neutral_unit(on_cough, {}, VSC_PATHS["Cough"]), {"VSC": VSC_PATHS}
+    ).values()
+    p = torch.softmax(torch.tensor([on_cough[t] for t in VSC_FIRST]), dim=0)
+    assert torch.allclose(c, p[2], atol=1e-6)
+
+
+def test_own_confidence_renormalises_within_the_task_of_the_unit():
+    """An AQA unit and a SER unit in one call: each c is the top share among its own task's
+    first tokens, however much mass the other task's answers get."""
+    ser = {"sad": [82114], "happy": [56521], "angry": [524, 884], "neutral": [59568]}
+    paths = {"AQA": AQA_PATHS, "SER": ser, "VSC": VSC_PATHS}
+    first = {9693: 1.0, 2152: 0.0, 82114: 6.0, 56521: 6.0, 8747: 6.0}  # yes, no, others high
+    aqa_unit = one_neutral_unit(first, {}, AQA_PATHS["yes"])
+    (c,) = own_confidence(*aqa_unit, paths).values()
+    assert torch.allclose(c, torch.softmax(torch.tensor([1.0, 0.0]), dim=0)[0], atol=1e-6)
+    first = {82114: 2.0, 56521: 1.0, 524: 0.0, 59568: -1.0, 9693: 8.0}
+    ser_unit = one_neutral_unit(first, {}, ser["happy"])
+    (c,) = own_confidence(*ser_unit, paths).values()
+    shares = torch.softmax(torch.tensor([2.0, 1.0, 0.0, -1.0]), dim=0)
+    assert torch.allclose(c, shares.max(), atol=1e-6)  # sad's share: c is not the label's
+
+
+def test_answer_lookup_refuses_answers_it_cannot_tell_apart():
+    task_of, tasks = answer_lookup({"VSC": VSC_PATHS, "AQA": AQA_PATHS})
+    assert task_of[50] == "VSC" and task_of[9693] == "AQA"
+    firsts, groups = tasks["VSC"]
+    assert firsts == sorted(VSC_FIRST)
+    assert groups == {50: [("Sigh", 1090), ("Sneeze", 33091)]}
+    with pytest.raises(ValueError, match="same first two tokens"):
+        answer_lookup({"VSC": {"Sigh": [50, 1090], "Sighs": [50, 1090, 82]}})
+    with pytest.raises(ValueError, match="same first two tokens"):  # one token: end of turn
+        answer_lookup({"X": {"a": [7], "b": [7, 151645]}})
+    with pytest.raises(ValueError, match="AQA and VSC have answers with the same first token 50"):
+        answer_lookup({"VSC": VSC_PATHS, "AQA": {"yes": [50, 3], "no": [2152]}})
+    with pytest.raises(ValueError, match="no answers"):
+        answer_lookup({})
 
 
 def test_support_weights_split_a_lie_between_the_label_and_the_description():
@@ -821,6 +982,12 @@ def first_tokens_of(processor, answers=("yes", "no")):
     return [tokenizer(answer, add_special_tokens=False)["input_ids"][0] for answer in answers]
 
 
+def answer_paths_of(processor, answers=("yes", "no")):
+    """The AQA answers as `answer_token_paths` gives them (yes and no are one token each)."""
+    tokenizer = processor.tokenizer
+    return {"AQA": {a: tokenizer(a, add_special_tokens=False)["input_ids"] for a in answers}}
+
+
 @pytest.fixture(scope="module")
 def support_trainer(tiny_model, processor, tmp_path_factory):
     from transformers import TrainingArguments
@@ -835,7 +1002,7 @@ def support_trainer(tiny_model, processor, tmp_path_factory):
         consistency_beta=0.5,
         consistency_degraded=True,
         support_mix=True,
-        support_first_tokens=first_tokens_of(processor),
+        support_answer_paths=answer_paths_of(processor),
     )
 
 
@@ -939,14 +1106,19 @@ def test_follows_is_ignored_without_the_support_mix(
         ({"neutral_gamma": 1.0}, "neutral_gamma"),
         ({"consistency_beta": 0.5, "consistency_faithful": True}, "consistency_faithful"),
         ({"consistency_beta": 0.5, "consistency_same_answer": True}, "consistency_same_answer"),
-        ({"support_first_tokens": None}, "first tokens"),
-        ({"support_first_tokens": []}, "first tokens"),
+        ({"support_answer_paths": None}, "token ids of the answers"),
+        ({"support_answer_paths": {}}, "token ids of the answers"),
+        ({"support_answer_paths": {"VSC": {"a": [5, 6], "b": [5, 6, 7]}}}, "first two tokens"),
     ],
 )
 def test_support_mix_refuses_what_it_cannot_combine_with(tiny_model, tmp_path, kwargs, message):
     from transformers import TrainingArguments
 
     args = TrainingArguments(output_dir=str(tmp_path), use_cpu=True, report_to=[])
-    options = {"group_by_unit": True, "support_mix": True, "support_first_tokens": [1, 2]}
+    options = {
+        "group_by_unit": True,
+        "support_mix": True,
+        "support_answer_paths": {"AQA": {"yes": [1], "no": [2]}},
+    }
     with pytest.raises(ValueError, match=message):
         AnswerOnlyTrainer(model=tiny_model, args=args, **{**options, **kwargs})

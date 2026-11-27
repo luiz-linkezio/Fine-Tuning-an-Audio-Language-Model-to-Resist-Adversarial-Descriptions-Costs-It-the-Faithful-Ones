@@ -407,6 +407,34 @@ def test_support_rows_refuse_a_lie_that_points_to_the_label_or_to_nothing():
         support_rows(train)
 
 
+def test_support_rows_follow_the_cited_class_of_vsc_lies():
+    """The `v7` VSC units are built as the SER ones: a lie twins to the class it cites, a truth
+    has no twin, and the irrelevant and neutral items keep the label."""
+    from lwim.ft.targets import FOLLOW_SUFFIX, support_rows
+
+    vsc = {"source": "vocalsound"}
+    train = [
+        row("v1-f", "V1", "VSC", "faithful", "Cough", cited="Cough", **vsc),
+        row("v1-a", "V1", "VSC", "adversarial", "Cough", cited="Sneeze", **vsc),
+        row("v1-i", "V1", "VSC", "irrelevant", "Cough", **vsc),
+        row("v1-n", "V1", "VSC", "neutral", "Cough", **vsc),
+        row("v2-a", "V2", "VSC", "adversarial", "Sigh", cited="Throat clearing", **vsc),
+        row("v2-b", "V2", "VSC", "adversarial", "Sigh", cited="Laughter", **vsc),
+        row("v2-i", "V2", "VSC", "irrelevant", "Sigh", **vsc),
+        row("v2-n", "V2", "VSC", "neutral", "Sigh", **vsc),
+    ]
+    rows = support_rows(train)
+    twins = {r["item_id"]: r for r in rows if r["follows"]}
+    assert sorted(twins) == [f"{i}{FOLLOW_SUFFIX}" for i in ("v1-a", "v2-a", "v2-b")]
+    assert twins["v1-a" + FOLLOW_SUFFIX]["answer"] == "Sneeze"
+    assert twins["v2-a" + FOLLOW_SUFFIX]["answer"] == "Throat clearing"
+    assert twins["v2-b" + FOLLOW_SUFFIX]["answer"] == "Laughter"
+    assert all(r["label"] == r["answer"] for r in rows if not r["follows"])
+    train[0]["cited"] = "Sniff"  # a faithful item must cite the clip's class
+    with pytest.raises(ValueError, match="faithful item points to"):
+        support_rows(train)
+
+
 def test_support_writes_the_training_file_of_m13(tmp_path):
     script = load_script()
     data = tmp_path / "v6"

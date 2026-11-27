@@ -87,3 +87,40 @@ def test_refuses_to_overwrite(tmp_path):
     longest.main(["--data", str(data), "--n", "2", "--out", str(out)])
     with pytest.raises(FileExistsError):
         longest.main(["--data", str(data), "--n", "2", "--out", str(out)])
+
+
+def test_rewrites_the_speech_path_of_spoken_rows(tmp_path):
+    """v5 to v7: a spoken row's description file is relative to the dataset folder too."""
+    data = write_dataset(tmp_path / "data")
+    rows = [json.loads(line) for line in (data / "train.jsonl").read_text().splitlines()]
+    (data / "speech").mkdir()
+    sf.write(data / "speech" / "s.flac", np.zeros(SAMPLING_RATE, np.float32), SAMPLING_RATE)
+    for i, row in enumerate(rows):
+        row["speech_path"] = "speech/s.flac" if i == 4 else None
+    (data / "train.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    out = tmp_path / "outputs" / "run" / "longest"
+    longest.main(["--data", str(data), "--n", "2", "--out", str(out)])
+    written = [json.loads(line) for line in (out / "train.jsonl").read_text().splitlines()]
+    spoken = [row for row in written if row["speech_path"] is not None]
+    assert (
+        len(spoken) == 1
+        and (out / spoken[0]["speech_path"]).resolve() == (data / "speech" / "s.flac").resolve()
+    )
+    assert [row["speech_path"] for row in written if row is not spoken[0]] == [None]
+
+
+def test_by_unit_keeps_whole_units_with_the_most_audio(tmp_path):
+    data = write_dataset(tmp_path / "data")
+    rows = [json.loads(line) for line in (data / "train.jsonl").read_text().splitlines()]
+    units = ["a", "a", "b", "c", "c"]  # seconds: a 1 + 3, b 2, c 30 (capped) + 30 (capped)
+    for row, unit in zip(rows, units, strict=True):
+        row["unit_id"] = unit
+    (data / "support.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    out = tmp_path / "outputs" / "probe"
+    summary = longest.main(
+        ["--data", str(data), "--file", "support.jsonl", "--by-unit", "--n", "2", "--out", str(out)]
+    )
+    written = [json.loads(line) for line in (out / "support.jsonl").read_text().splitlines()]
+    assert sorted(row["unit_id"] for row in written) == ["a", "a", "c", "c"]
+    assert summary["n_units_selected"] == 2
+    assert not (out / "train.jsonl").exists()

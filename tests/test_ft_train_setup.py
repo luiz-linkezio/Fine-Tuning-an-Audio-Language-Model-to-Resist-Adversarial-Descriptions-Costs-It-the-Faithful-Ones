@@ -1,7 +1,8 @@
 """Tests for `lwim.ft.train_setup` and `scripts/train_ft.py`: LoRA reaches only the language model,
 the full mode freezes the audio encoder and the input embeddings, the time budget stops training,
 and two optimizer steps of each mode run end to end and write their outputs, also with v4 units
-grouped per micro-batch and the consistency term.
+grouped per micro-batch and the consistency term; the full mode with the support mix (model M14),
+without the key/value cache, with its periodic checkpoints and the stop file.
 
 A tiny Qwen2-Audio with the module names of the real model (2 layers per tower, hidden size 64,
 the real tokenizer's vocabulary) runs on the CPU. The processor of the pinned revision comes from
@@ -423,7 +424,7 @@ def test_lora_stopped_by_budget_resumes_and_finishes(processor, tmp_path):
     model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
     train_ft.main([*argv, "--time-budget-min", "0"], model=model, processor=processor)
     end = json.loads((out / "final" / "train_end.json").read_text())
-    assert end == {"step": 1, "max_steps": 3, "stopped_early": True}
+    assert end == {"step": 1, "max_steps": 3, "stopped_early": True, "stopped_by": ["time_budget"]}
     assert (out / "checkpoint-1" / "trainer_state.json").exists()
 
     # Resuming with other training arguments is refused before anything moves.
@@ -442,7 +443,7 @@ def test_lora_stopped_by_budget_resumes_and_finishes(processor, tmp_path):
     model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
     train_ft.main([*argv, "--time-budget-min", "60", "--resume"], model=model, processor=processor)
     end = json.loads((out / "final" / "train_end.json").read_text())
-    assert end == {"step": 3, "max_steps": 3, "stopped_early": False}
+    assert end == {"step": 3, "max_steps": 3, "stopped_early": False, "stopped_by": None}
     assert (out / "final.partial-1" / "adapter_model.safetensors").exists()
     assert not (out / "checkpoint-2").exists()
     assert (out / "incomplete-checkpoint-2" / "adapter_model.safetensors").exists()
@@ -779,9 +780,10 @@ def test_consistency_flags_are_checked(tmp_path, monkeypatch):
     base = ["--mode", "lora", "--data", str(tmp_path / "data"), "--out", str(tmp_path / "out")]
     with pytest.raises(SystemExit):
         train_ft.parse_args([*base, "--consistency-beta", "0.5"])  # no --group-by-unit
-    with pytest.raises(SystemExit):
-        full = ["--mode", "full", *base[2:], "--group-by-unit", "--consistency-beta", "0.5"]
-        train_ft.parse_args(full)
+    # The full mode takes the grouping flags too (model M14, D55).
+    full = ["--mode", "full", *base[2:], "--group-by-unit", "--consistency-beta", "0.5"]
+    args = train_ft.parse_args([*full, "--neutral-gamma", "1"])
+    assert args.mode == "full" and args.consistency_beta == 0.5 and args.neutral_gamma == 1.0
     with pytest.raises(SystemExit):
         train_ft.parse_args([*base, "--group-by-unit", "--consistency-beta", "-1"])
     args = train_ft.parse_args([*base, "--group-by-unit", "--consistency-beta", "0.5"])
@@ -792,19 +794,16 @@ def test_consistency_flags_are_checked(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         train_ft.parse_args([*base, "--neutral-gamma", "1"])  # no --group-by-unit
     with pytest.raises(SystemExit):
-        full = ["--mode", "full", *base[2:], "--group-by-unit", "--neutral-gamma", "1"]
-        train_ft.parse_args(full)
-    with pytest.raises(SystemExit):
         train_ft.parse_args([*base, "--group-by-unit", "--neutral-gamma", "-1"])
     args = train_ft.parse_args([*base, "--group-by-unit", "--neutral-gamma", "1"])
     assert args.neutral_gamma == 1.0
 
-    # Grouping needs the unit_id column, and one process.
+    # Grouping needs the unit_id column, and with LoRA one process.
     data = write_dataset(tmp_path / "data")
     with pytest.raises(ValueError, match="no unit_id column"):
         train_ft.main([*base, "--group-by-unit", "--cpu"])
     monkeypatch.setenv("WORLD_SIZE", "2")
-    with pytest.raises(ValueError, match="one process only"):
+    with pytest.raises(ValueError, match="several processes is for --mode full only"):
         train_ft.main([*base, "--group-by-unit", "--cpu"])
     assert data.exists() and not (tmp_path / "out").exists()
 
@@ -890,10 +889,11 @@ def test_train_items_carry_the_follows_flag(processor, tmp_path):
         TrainItems(broken, processor)
 
 
-def test_answer_first_tokens_are_one_per_answer(processor):
+def test_answer_token_paths_of_the_three_tasks(processor):
     import pandas as pd
 
-    from lwim.ft.train_setup import answer_first_tokens
+    from lwim.data.mcr_bench import ANSWERS
+    from lwim.ft.train_setup import answer_token_paths
 
     tokenizer = processor.tokenizer
     items = pd.DataFrame(
@@ -902,15 +902,42 @@ def test_answer_first_tokens_are_one_per_answer(processor):
             "answer": ["yes", "no", "fearful", "sad", "fearful", "yes"],
         }
     )
-    expected = sorted(
-        tokenizer(answer, add_special_tokens=False)["input_ids"][0]
-        for answer in ("yes", "no", "fearful", "sad")
+    paths = answer_token_paths(items, tokenizer)
+    ids = {a: tokenizer(a, add_special_tokens=False)["input_ids"] for a in ("yes", "no", "sad")}
+    assert paths == {
+        "AQA": {"yes": ids["yes"], "no": ids["no"]},
+        "SER": {"fearful": tokenizer("fearful", add_special_tokens=False)["input_ids"],
+                "sad": ids["sad"]},
+    }  # fmt: skip
+    # Every answer of the three tasks: Sigh and Sneeze share only their first token, which the
+    # support mix resolves at the second position; no first token is shared between tasks.
+    every = pd.DataFrame(
+        [{"task": task, "answer": answer} for task in ANSWERS for answer in ANSWERS[task]]
     )
-    assert answer_first_tokens(items, tokenizer) == expected and len(set(expected)) == 4
-    # Sigh and Sneeze start with the same token: the first token would not tell them apart.
-    vocal = pd.DataFrame({"task": ["VSC", "VSC"], "answer": ["Sigh", "Sneeze"]})
-    with pytest.raises(ValueError, match="same first token"):
-        answer_first_tokens(vocal, tokenizer)
+    paths = answer_token_paths(every, tokenizer)
+    assert paths["VSC"]["Sigh"][0] == paths["VSC"]["Sneeze"][0]
+    assert paths["VSC"]["Sigh"][1] != paths["VSC"]["Sneeze"][1]
+    assert json.loads(json.dumps(paths)) == paths  # saved as is in train_args.json
+
+
+def test_answer_token_paths_refuse_answers_the_confidence_cannot_tell_apart():
+    import pandas as pd
+
+    from lwim.ft.train_setup import answer_token_paths
+
+    class Tokenizer:
+        def __init__(self, ids):
+            self.ids = ids
+
+        def __call__(self, text, add_special_tokens=False):
+            return {"input_ids": self.ids[text]}
+
+    items = pd.DataFrame({"task": ["VSC", "VSC"], "answer": ["Sigh", "Sighs"]})
+    with pytest.raises(ValueError, match="same first two tokens"):
+        answer_token_paths(items, Tokenizer({"Sigh": [50, 1090], "Sighs": [50, 1090, 82]}))
+    items = pd.DataFrame({"task": ["AQA", "SER"], "answer": ["yes", "sad"]})
+    with pytest.raises(ValueError, match="same first token 7"):
+        answer_token_paths(items, Tokenizer({"yes": [7], "sad": [7, 8]}))
 
 
 def support_argv(data, out):
@@ -931,6 +958,10 @@ def test_two_step_smoke_with_the_support_mix(processor, tmp_path, monkeypatch):
 
     assert sorted(len(call["units"]) for call in calls) == [5, 5, 5, 5]
     args = json.loads((out / "train_args.json").read_text())
+    tokenizer = processor.tokenizer
+    assert args["support_answer_paths"] == {
+        "AQA": {a: tokenizer(a, add_special_tokens=False)["input_ids"] for a in ("no", "yes")}
+    }
     assert args["support_mix"] is True and args["train_file"] == "train_support.jsonl"
     assert args["n_train_items"] == 20
     losses = [entry for entry in read_log(out) if "loss" in entry]
@@ -957,6 +988,8 @@ def test_support_mix_refuses_other_flags_and_a_file_without_twins(processor, tmp
     with pytest.raises(SystemExit):
         train_ft.parse_args(resume_argv(data, out, "--support-mix"))  # without --group-by-unit
     assert "--support-mix needs --group-by-unit" in capsys.readouterr().err
+    full = train_ft.parse_args(["--mode", "full", *argv[2:]])  # model M14 (D55)
+    assert full.mode == "full" and full.support_mix is True
     # The plain file of the same set has no twins.
     rows = [json.loads(line) for line in (data / "train_support.jsonl").read_text().splitlines()]
     plain = [{k: v for k, v in row.items() if k != "follows"} for row in rows if not row["follows"]]
@@ -984,3 +1017,200 @@ def test_resume_compares_the_support_mix(tmp_path):
     train_ft.check_resume_args(train_ft.parse_args([*grouped, "--resume"]))
     with pytest.raises(ValueError, match="support_mix: saved False, now True"):
         train_ft.check_resume_args(train_ft.parse_args([*grouped, "--resume", "--support-mix"]))
+
+
+# --- the whole model with the support mix (model M14, D55): cache, checkpoints, stop file -----
+
+
+def test_kv_cache_is_turned_off_and_restored_in_a_saved_config(tmp_path):
+    from lwim.ft.train_setup import disable_kv_cache, restore_use_cache
+
+    model = tiny_model(vocab_size=1000)
+    assert model.config.text_config.use_cache is True
+    original = disable_kv_cache(model)
+    assert original == {"use_cache": None, "text_config": True}
+    assert model.config.use_cache is False and model.config.text_config.use_cache is False
+    language_model = model.model.language_model
+    assert language_model.config.use_cache is False
+    # A PEFT model shares the configs, so turning the cache off before prepare_lora is enough.
+    assert prepare_lora(model, rank=4, alpha=8).config.text_config.use_cache is False
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"use_cache": False, "text_config": {"use_cache": False}}))
+    restore_use_cache(path, original)
+    assert json.loads(path.read_text()) == {"text_config": {"use_cache": True}}
+
+
+def test_time_budget_callback_stops_on_the_stop_file(tmp_path):
+    stop = tmp_path / "stop"
+    callback = TimeBudgetCallback(deadline_unix=math.inf, stop_file=stop)
+    args, state, control = callback_inputs(tmp_path)
+    state.global_step = 4
+    callback.on_step_end(args, state, control)
+    assert not control.should_training_stop and callback.stopped_by is None
+    stop.touch()
+    # Only the main process looks at the file; with one process there is nobody to share with.
+    state.is_world_process_zero = False
+    callback.on_step_end(args, state, control)
+    assert not control.should_training_stop
+    state.is_world_process_zero, state.global_step = True, 5
+    callback.on_step_end(args, state, control)
+    assert control.should_training_stop is True and not control.should_save
+    assert callback.stopped_by == ["stop_file"] and callback.stop_step == 5
+    # The first stop is the one recorded; LoRA also asks for a checkpoint of that step.
+    callback = TimeBudgetCallback(deadline_unix=0, stop_file=stop, save_on_stop=True)
+    args, state, control = callback_inputs(tmp_path)
+    callback.on_step_end(args, state, control)
+    assert callback.stopped_by == ["time_budget", "stop_file"] and control.should_save is True
+
+
+def test_full_checkpoint_callback_writes_the_marker_last_and_keeps_the_newest(tmp_path):
+    from lwim.ft.train_setup import (
+        FULL_CHECKPOINT_MARKER,
+        FullCheckpointCallback,
+        complete_full_checkpoints,
+    )
+
+    written = []
+
+    def save(folder):
+        assert not (folder / FULL_CHECKPOINT_MARKER).exists()  # the marker comes after the weights
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "model.safetensors").write_bytes(b"weights")
+        written.append(folder.name)
+
+    (tmp_path / "checkpoint-1").mkdir()  # cut short by an earlier crash: left alone
+    callback = FullCheckpointCallback(tmp_path, save_steps=2, keep=2, save_fn=save)
+    args, state, control = callback_inputs(tmp_path)
+    for step in range(1, 9):
+        state.global_step = step
+        callback.on_step_end(args, state, control)
+    assert written == ["checkpoint-2", "checkpoint-4", "checkpoint-6", "checkpoint-8"]
+    assert sorted(complete_full_checkpoints(tmp_path)) == [6, 8]
+    assert not (tmp_path / "checkpoint-2").exists() and (tmp_path / "checkpoint-1").is_dir()
+    marker = json.loads((tmp_path / "checkpoint-8" / FULL_CHECKPOINT_MARKER).read_text())
+    assert marker["step"] == 8
+    # At the step where training stops nothing is written: the final weights follow.
+    state.global_step, control.should_training_stop = 10, True
+    callback.on_step_end(args, state, control)
+    assert written[-1] == "checkpoint-8"
+    # keep 0 keeps all of them; a process other than the main one writes no marker.
+    every = FullCheckpointCallback(tmp_path / "all", save_steps=1, keep=0, save_fn=save)
+    for step in (1, 2, 3):
+        every.save(step)
+    every.save(4, is_main=False)
+    assert sorted(complete_full_checkpoints(tmp_path / "all")) == [1, 2, 3]
+    with pytest.raises(ValueError, match="save_steps"):
+        FullCheckpointCallback(tmp_path, save_steps=0, keep=1, save_fn=save)
+    with pytest.raises(ValueError, match="keep"):
+        FullCheckpointCallback(tmp_path, save_steps=1, keep=-1, save_fn=save)
+
+
+def test_full_checkpoint_is_skipped_near_the_deadline(tmp_path):
+    import time
+
+    from lwim.ft.train_setup import FullCheckpointCallback, TimeBudgetCallback
+
+    written = []
+
+    def save(folder):
+        folder.mkdir(parents=True, exist_ok=True)
+        written.append(folder.name)
+
+    # 15 minutes left with a 10-minute margin: no stop yet, but less than twice the margin.
+    budget = TimeBudgetCallback(deadline_unix=time.time() + 900, margin_s=600)
+    callback = FullCheckpointCallback(tmp_path, save_steps=1, keep=0, save_fn=save, budget=budget)
+    args, state, control = callback_inputs(tmp_path)
+    state.global_step = 1
+    budget.on_step_end(args, state, control)
+    assert not control.should_training_stop and budget.near_deadline
+    callback.on_step_end(args, state, control)
+    assert written == [] and callback.skipped == [1]
+    # With an hour left the checkpoint is written.
+    budget.deadline_unix = time.time() + 3600
+    state.global_step = 2
+    budget.on_step_end(args, state, control)
+    assert not budget.near_deadline
+    callback.on_step_end(args, state, control)
+    assert written == ["checkpoint-2"]
+
+
+def test_full_mode_with_the_support_mix_saves_checkpoints_without_the_cache(processor, tmp_path):
+    """Three steps of the whole model with grouping, the consistency term and the support mix
+    (one process): no key/value cache in any forward, a checkpoint every step but the last one
+    (only the newest kept), each loadable with from_pretrained like final/, with the base model's
+    cache settings in the saved config."""
+    from safetensors.torch import load_file
+    from transformers import Qwen2AudioForConditionalGeneration
+
+    from lwim.ft.train_setup import FULL_CHECKPOINT_MARKER
+    from lwim.model.loader import weights_sha256
+
+    data = write_support_dataset(tmp_path / "data")
+    out = tmp_path / "out"
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    caches = []
+    model.model.language_model.register_forward_hook(
+        lambda module, args, output: caches.append(output.past_key_values)
+    )
+    argv = [
+        "--mode", "full", "--data", str(data), "--out", str(out), "--lr", "1e-3",
+        "--grad-accum", "1", "--max-steps", "3", "--seed", "0", "--num-workers", "0", "--cpu",
+        "--group-by-unit", "--consistency-beta", "0.5", "--consistency-degraded",
+        "--support-mix", "--train-file", "train_support.jsonl", "--time-budget-min", "60",
+        "--save-steps", "1", "--keep-checkpoints", "1",
+    ]  # fmt: skip
+    train_ft.main(argv, model=model, processor=processor)
+
+    assert len(caches) == 3 and all(cache is None for cache in caches)
+    assert model.config.text_config.use_cache is False
+    losses = [entry for entry in read_log(out) if "loss" in entry]
+    assert [entry["step"] for entry in losses] == [1, 2, 3]
+    assert all(0.5 <= entry["mean_confidence"] <= 1 for entry in losses)
+    assert sorted(path.name for path in out.glob("checkpoint-*")) == ["checkpoint-2"]
+    checkpoint = out / "checkpoint-2"
+    assert json.loads((checkpoint / FULL_CHECKPOINT_MARKER).read_text())["step"] == 2
+    assert weights_sha256(checkpoint=checkpoint).keys() == {"model.safetensors"}
+    for folder in (checkpoint, out / "final"):
+        weights = load_file(folder / "model.safetensors")
+        assert all(tensor.dtype == torch.bfloat16 for tensor in weights.values())
+        config = json.loads((folder / "config.json").read_text())
+        assert "use_cache" not in config and config["text_config"]["use_cache"] is True
+        reloaded = Qwen2AudioForConditionalGeneration.from_pretrained(folder)
+        assert reloaded.dtype == torch.bfloat16
+        assert reloaded.state_dict().keys() == model.state_dict().keys()
+    final = load_file(out / "final" / "model.safetensors")
+    middle = load_file(checkpoint / "model.safetensors")
+    assert any(not torch.equal(final[key], middle[key]) for key in final)  # step 3 trained on
+    end = json.loads((out / "final" / "train_end.json").read_text())
+    assert end == {"step": 3, "max_steps": 3, "stopped_early": False, "stopped_by": None}
+
+
+def test_stop_file_stops_a_run_at_the_step_it_appears(processor, tmp_path, monkeypatch):
+    data = write_dataset(tmp_path / "data")
+    out, stop = tmp_path / "out", tmp_path / "stop"
+    argv = [
+        "--mode", "full", "--data", str(data), "--out", str(out), "--lr", "1e-3",
+        "--batch-size", "1", "--max-steps", "3", "--seed", "0", "--num-workers", "0", "--cpu",
+        "--time-budget-min", "60", "--stop-file", str(stop),
+    ]  # fmt: skip
+    compute_loss = train_ft.AnswerOnlyTrainer.compute_loss
+
+    def touch_on_the_second_micro_batch(self, model, inputs, *args, **kwargs):
+        if self.state.global_step == 1:
+            stop.touch()
+        return compute_loss(self, model, inputs, *args, **kwargs)
+
+    monkeypatch.setattr(train_ft.AnswerOnlyTrainer, "compute_loss", touch_on_the_second_micro_batch)
+    model = tiny_model(len(processor.tokenizer), processor.audio_token_id)
+    train_ft.main(argv, model=model, processor=processor)
+
+    end = json.loads((out / "final" / "train_end.json").read_text())
+    assert end == {"step": 2, "max_steps": 3, "stopped_early": True, "stopped_by": ["stop_file"]}
+    (line,) = [entry for entry in read_log(out) if entry.get("event") == "end"]
+    assert line["stopped_by"] == ["stop_file"] and line["step"] == 2
+    assert [entry["step"] for entry in read_log(out) if "loss" in entry] == [1, 2]
+    # A stop file left from an earlier run is refused before anything starts.
+    with pytest.raises(FileExistsError, match="stop file"):
+        train_ft.main([*argv[:5], str(tmp_path / "other"), *argv[6:]], model=model)
+    assert not (tmp_path / "other").exists()

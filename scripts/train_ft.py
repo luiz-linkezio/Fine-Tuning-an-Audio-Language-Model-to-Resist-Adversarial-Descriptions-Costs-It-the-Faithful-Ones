@@ -5,42 +5,58 @@ folder) and writes to `<out>/`:
     train_args.json   the arguments, the sha256 of train.jsonl, versions and world size;
     train_log.jsonl   one line per Trainer log: the loss of every optimizer step (and the loss of
                       each condition, `loss_<condition>`, `loss_consistency` with
-                      --consistency-beta, and `mean_q` with --neutral-gamma), then an end line;
+                      --consistency-beta, and `mean_q` with --neutral-gamma), then an end line
+                      (step, max_steps, stopped_early, stopped_by);
     final/            the LoRA adapter (with the projector), or the whole model in bf16, and
-                      train_end.json (step, max_steps, stopped_early).
+                      train_end.json (step, max_steps, stopped_early, stopped_by);
+    checkpoint-<step>/
+                      every --save-steps optimizer steps, the newest --keep-checkpoints kept
+                      (default 1, 0 for all): the Trainer's checkpoint in LoRA mode (adapter
+                      and optimizer state, trainer_state.json written last), the whole model in
+                      bf16 in full mode (weights and config, checkpoint_complete.json written
+                      last, no optimizer state).
 
 A run is finished when final/ holds train_end.json and it does not say stopped_early; a final/
-without train_end.json was cut short while it was written and is unfinished. A LoRA run its
-time budget stopped has final/ (the weights so far) and checkpoint-<step>/; run it again with
---resume and the same arguments: final/ moves to final.partial-<step>/ and training continues
-from the last complete checkpoint (one with trainer_state.json, which the Trainer writes last)
-to the planned steps or epochs. Checkpoints without it were cut short too: they move to
-incomplete-checkpoint-<step>/, out of the Trainer's sight. --resume refuses training arguments
-that differ from the saved train_args.json (`RESUME_KEYS`). The full mode keeps no checkpoints
-and cannot resume.
+without train_end.json was cut short while it was written and is unfinished. stopped_by names
+what ended an unfinished run at that step ("time_budget", "signal" for SIGUSR1, "stop_file"),
+and is null when the run reached its planned steps. A LoRA run that was stopped early has final/
+(the weights so far) and checkpoint-<step>/; run it again with --resume and the same arguments:
+final/ moves to final.partial-<step>/ and training continues from the last complete checkpoint
+(one with trainer_state.json, which the Trainer writes last) to the planned steps or epochs.
+Checkpoints without it were cut short too: they move to incomplete-checkpoint-<step>/, out of the
+Trainer's sight. --resume refuses training arguments that differ from the saved train_args.json
+(`RESUME_KEYS`). The full mode cannot resume: its checkpoints are for evaluation
+(`scripts/run_inference.py --checkpoint`).
 
 Modes (see `lwim.ft.train_setup`):
-    lora  one process (one GPU); checkpoints every --save-steps and at a time-budget stop,
-          the newest --keep-checkpoints kept (default 1, 0 for all); --resume continues from
-          the last complete one.
+    lora  one process (one GPU); checkpoints every --save-steps and at an early stop;
+          --resume continues from the last complete one. --group-by-unit is refused with
+          several processes (untested with LoRA).
     full  with 2 processes (torchrun), FSDP2 full shard of the decoder and encoder layers,
-          activation checkpointing, rank 0 loads the weights; no checkpoints. Every process
-          checks its rotary position buffers before the first step (`RotaryBufferCheck`).
-          Rank 0 writes the gathered weights in bf16.
+          activation checkpointing, rank 0 loads the weights; the audio encoder and the input
+          embeddings frozen (`prepare_full`). Every process checks its rotary position buffers
+          before the first step (`RotaryBufferCheck`). Rank 0 writes the gathered weights in
+          bf16, in final/ and in every checkpoint (`FullCheckpointCallback`). All the flags
+          below work here too, also with several processes: whole units go round robin to the
+          processes (see `lwim.ft.trainer`).
 
-Unit grouping and the consistency term (run D of the retrain design, LoRA, one process):
+In both modes the key/value cache is off during training (D31, `disable_kv_cache`); the saved
+config of the whole model gets the base model's cache settings back.
+
+Unit grouping and the consistency term (run D of the retrain design):
     --group-by-unit        every micro-batch holds the items of one unit (`unit_id` column of
                            the v4 sets: 3 or 4 items), units shuffled with --seed, a new order
-                           each epoch; --batch-size is then ignored and --grad-accum counts units.
+                           each epoch; --batch-size is then ignored and --grad-accum counts units
+                           (per process).
     --consistency-beta B   adds B * KL(p_neutral || p_item) of the adversarial and irrelevant
                            items of the clean units (see `lwim.ft.trainer`); needs
-                           --group-by-unit, not with --mode full. The log gets loss_consistency.
+                           --group-by-unit. The log gets loss_consistency.
     --neutral-gamma G      weights the cross-entropy of the clean units by the neutral item's
                            probability q of the answer (D37, run E): faithful 1 + G * (1 - q),
                            adversarial and irrelevant 1 + G * q, renormalised within the unit
-                           (see `lwim.ft.trainer`); needs --group-by-unit, not with --mode full.
-                           The log gets mean_q. The answer weights (`loss_weight` column of the
-                           v5 sets) always apply, with or without this flag.
+                           (see `lwim.ft.trainer`); needs --group-by-unit. The log gets mean_q.
+                           The answer weights (`loss_weight` column of the v5 sets) always
+                           apply, with or without this flag.
     --consistency-faithful, --consistency-degraded
                            (run E2) widen the consistency term to the faithful items and to
                            the units with degraded audio; both need --consistency-beta.
@@ -49,20 +65,25 @@ Unit grouping and the consistency term (run D of the retrain design, LoRA, one p
                            of the consistency term instead of being an error.
     --train-file NAME      the items file inside --data (default train.jsonl); run E2 keeps
                            one file per target in the folder of its set.
-    --support-mix          (model M13, D53) the description counts in proportion to the model's
-                           own doubt: every lie of the training file comes twice, with the label
-                           and, in a twin with `follows`, with the answer it points to
-                           (`scripts/make_e2_targets.py support`), and the two are weighted by c
-                           and 1 - c, c the model's confidence in its own answer to the unit's
-                           neutral item in that step. The consistency term then covers the
+    --support-mix          (models M13 and M14, D53 and D55) the description counts in
+                           proportion to the model's own doubt: every lie of the training file
+                           comes twice, with the label and, in a twin with `follows`, with the
+                           answer it points to (`scripts/make_e2_targets.py support`), and the
+                           two are weighted by c and 1 - c, c the model's confidence in its own
+                           answer to the unit's neutral item in that step, among the answers of
+                           the unit's task (`answer_token_paths`, saved in train_args.json as
+                           support_answer_paths). The consistency term then covers the
                            irrelevant items only. Needs --group-by-unit; not with
                            --neutral-gamma, --consistency-faithful or --consistency-same-answer.
                            The log gets mean_confidence and loss_follow.
 
 The time budget (--time-budget-min) is the wall time from the start of the script, and the save
 margin is taken out of it here and only here: training stops when less than `SAVE_MARGIN_S`
-(10 minutes, for writing the full bf16 weights) is left, or on SIGUSR1, and the final weights
-are written all the same. `cluster/apuana/train_ft.sbatch` passes the job's time left as is.
+(10 minutes, for writing the full bf16 weights) is left, on SIGUSR1, or, with --stop-file PATH,
+after the first optimizer step at whose end PATH exists (checked by the main process, the
+decision shared by all processes); the final weights are written all the same. A stop file that
+exists already at the start is refused. `cluster/apuana/train_ft.sbatch` passes the job's time
+left as is.
 
 Usage:
     python scripts/train_ft.py --mode lora --data data/ft/v1 --out outputs/ft/lora_r16 \
@@ -70,6 +91,11 @@ Usage:
         --time-budget-min 230 --seed 0
     torchrun --standalone --nproc_per_node=2 scripts/train_ft.py --mode full \
         --data data/ft/v1 --out outputs/ft/full --lr 1e-5 --max-steps 2000 --time-budget-min 230
+    torchrun --standalone --nproc_per_node=2 scripts/train_ft.py --mode full \
+        --data <dir> --train-file train_support.jsonl --out outputs/ft/full_support \
+        --lr 1e-5 --epochs 1 --grad-accum 2 --group-by-unit --consistency-beta 0.5 \
+        --consistency-degraded --support-mix --save-steps 500 --keep-checkpoints 0 \
+        --stop-file outputs/ft/full_support.stop --seed 0
     python scripts/train_ft.py --mode lora --data data/ft/v4 --out outputs/ft/run_d \
         --lr 1e-4 --rank 16 --alpha 32 --epochs 1 --grad-accum 2 \
         --group-by-unit --consistency-beta 0.5 --time-budget-min 230 --seed 0
@@ -83,6 +109,7 @@ Usage:
 """
 
 import argparse
+import functools
 import hashlib
 import json
 import math
@@ -109,15 +136,18 @@ with warnings.catch_warnings():
 
     from lwim.ft.collate import AudioCollator
     from lwim.ft.train_setup import (
+        FullCheckpointCallback,
         JsonlLogCallback,
         RotaryBufferCheck,
         TimeBudgetCallback,
         TrainItems,
-        answer_first_tokens,
+        answer_token_paths,
+        disable_kv_cache,
         is_main_process,
         prepare_full,
         prepare_lora,
         read_train_items,
+        restore_use_cache,
     )
     from lwim.ft.trainer import AnswerOnlyTrainer
 from lwim.model.loader import MODEL_ID, REVISION, four_bit_config
@@ -158,12 +188,24 @@ def parse_args(argv=None):
     parser.add_argument(
         "--warmup", type=float, default=0.03, help="warmup, as a fraction of the optimizer steps"
     )
-    parser.add_argument("--save-steps", type=int, default=500, help="LoRA checkpoint interval")
+    parser.add_argument(
+        "--save-steps",
+        type=int,
+        default=500,
+        help="checkpoint interval in optimizer steps (full mode: the whole model in bf16)",
+    )
     parser.add_argument(
         "--keep-checkpoints",
         type=int,
         default=1,
-        help="LoRA checkpoints kept on disk (the newest); 0 keeps all of them",
+        help="checkpoints kept on disk (the newest); 0 keeps all of them",
+    )
+    parser.add_argument(
+        "--stop-file",
+        type=Path,
+        default=None,
+        help="stop after the optimizer step at whose end this path exists, as a time-budget "
+        "stop does (refused if it exists at the start)",
     )
     parser.add_argument("--resume", action="store_true", help="LoRA: continue from the checkpoint")
     parser.add_argument(
@@ -172,19 +214,20 @@ def parse_args(argv=None):
     parser.add_argument(
         "--group-by-unit",
         action="store_true",
-        help="one unit (unit_id) per micro-batch; one process only, --batch-size ignored",
+        help="one unit (unit_id) per micro-batch, --batch-size ignored; several processes only "
+        "with --mode full",
     )
     parser.add_argument(
         "--consistency-beta",
         type=float,
         default=0.0,
-        help="weight of the KL to the neutral item of the unit (needs --group-by-unit, LoRA)",
+        help="weight of the KL to the neutral item of the unit (needs --group-by-unit)",
     )
     parser.add_argument(
         "--neutral-gamma",
         type=float,
         default=0.0,
-        help="gamma of the neutral-guided weights of the cross-entropy (needs --group-by-unit, LoRA)",
+        help="gamma of the neutral-guided weights of the cross-entropy (needs --group-by-unit)",
     )
     parser.add_argument(
         "--consistency-faithful",
@@ -219,19 +262,19 @@ def parse_args(argv=None):
     if args.mode == "full" and args.precision != "bf16":
         parser.error("--mode full needs --precision bf16")
     if args.mode == "full" and args.resume:
-        parser.error("--mode full keeps no checkpoints to resume from")
+        parser.error("--mode full cannot resume (its checkpoints hold no optimizer state)")
+    if args.save_steps <= 0:
+        parser.error("--save-steps must be > 0")
+    if args.keep_checkpoints < 0:
+        parser.error("--keep-checkpoints must be >= 0")
     if args.consistency_beta < 0:
         parser.error("--consistency-beta must be >= 0")
     if args.consistency_beta > 0 and not args.group_by_unit:
         parser.error("--consistency-beta needs --group-by-unit")
-    if args.consistency_beta > 0 and args.mode == "full":
-        parser.error("--consistency-beta is for --mode lora only")
     if args.neutral_gamma < 0:
         parser.error("--neutral-gamma must be >= 0")
     if args.neutral_gamma > 0 and not args.group_by_unit:
         parser.error("--neutral-gamma needs --group-by-unit")
-    if args.neutral_gamma > 0 and args.mode == "full":
-        parser.error("--neutral-gamma is for --mode lora only")
     wider = args.consistency_faithful or args.consistency_degraded or args.consistency_same_answer
     if wider and args.consistency_beta <= 0:
         parser.error(
@@ -241,8 +284,6 @@ def parse_args(argv=None):
     if args.support_mix:
         if not args.group_by_unit:
             parser.error("--support-mix needs --group-by-unit")
-        if args.mode == "full":
-            parser.error("--support-mix is for --mode lora only")
         for flag, value in (
             ("--neutral-gamma", args.neutral_gamma > 0),
             ("--consistency-faithful", args.consistency_faithful),
@@ -361,11 +402,9 @@ def mark_config_bf16(config_path):
     config_path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n")
 
 
-def save_final(trainer, mode, final_dir):
-    """The adapter (LoRA) or the whole model in bf16 (full), written by the main process."""
-    if mode == "lora":
-        trainer.save_model(str(final_dir))
-        return
+def save_full_model(trainer, folder, use_cache=None):
+    """The whole model in bf16 (weights and config.json), written by the main process; called on
+    every process. `use_cache` (from `disable_kv_cache`) goes back into the saved config."""
     # On every process: under FSDP2 this gathers the full state dict on rank 0 (on the CPU).
     state_dict = trainer.accelerator.get_state_dict(trainer.model)
     if trainer.args.should_save:
@@ -374,9 +413,20 @@ def save_final(trainer, mode, final_dir):
             if value.is_floating_point():
                 state_dict[key] = value.detach().to("cpu", torch.bfloat16)
         # The Trainer's own FSDP-aware save path, with the state dict already in bf16.
-        trainer._save(str(final_dir), state_dict=state_dict)
-        mark_config_bf16(final_dir / "config.json")
+        trainer._save(str(folder), state_dict=state_dict)
+        mark_config_bf16(Path(folder) / "config.json")
+        if use_cache is not None:
+            restore_use_cache(Path(folder) / "config.json", use_cache)
     trainer.accelerator.wait_for_everyone()
+
+
+def save_final(trainer, mode, final_dir, use_cache=None):
+    """The adapter (LoRA) or the whole model in bf16 (full, `save_full_model`), written by the
+    main process."""
+    if mode == "lora":
+        trainer.save_model(str(final_dir))
+        return
+    save_full_model(trainer, final_dir, use_cache)
 
 
 TRAIN_END = "train_end.json"
@@ -515,8 +565,16 @@ def main(argv=None, model=None, processor=None):
     args = parse_args(argv)
     world_size = int(os.environ.get("WORLD_SIZE", "1"))
     use_fsdp = args.mode == "full" and world_size > 1
-    if args.group_by_unit and world_size > 1:
-        raise ValueError(f"--group-by-unit supports one process only; WORLD_SIZE is {world_size}")
+    if args.group_by_unit and world_size > 1 and args.mode == "lora":
+        raise ValueError(
+            f"--group-by-unit with several processes is for --mode full only (untested with "
+            f"LoRA); WORLD_SIZE is {world_size}"
+        )
+    if args.stop_file is not None and args.stop_file.exists():
+        raise FileExistsError(
+            f"the stop file {args.stop_file} exists already: remove it, or training would stop "
+            "after its first step"
+        )
     log_path = args.out / "train_log.jsonl"
     final_dir = args.out / "final"
     if args.resume:
@@ -561,6 +619,8 @@ def main(argv=None, model=None, processor=None):
         from transformers import AutoProcessor
 
         processor = AutoProcessor.from_pretrained(MODEL_ID, revision=REVISION)
+    use_cache = disable_kv_cache(model)  # D31; PEFT wraps the same config objects
+    answer_paths = answer_token_paths(items, processor.tokenizer) if args.support_mix else None
     if args.mode == "lora":
         model = prepare_lora(model, rank=args.rank, alpha=args.alpha)
     else:
@@ -581,6 +641,7 @@ def main(argv=None, model=None, processor=None):
             "n_train_items": len(items),
             "n_trainable_params": n_trainable,
             "train_jsonl_sha256": sha256(Path(args.data) / args.train_file),
+            "support_answer_paths": answer_paths,
             "git_commit": git_commit(),
             "versions": {
                 "torch": torch.__version__,
@@ -595,16 +656,18 @@ def main(argv=None, model=None, processor=None):
     deadline = math.inf
     if args.time_budget_min is not None:
         deadline = START_UNIX + 60 * args.time_budget_min
-    # LoRA: a budget stop also writes checkpoint-<step>/, so a resubmission resumes from it.
+    # LoRA: an early stop also writes checkpoint-<step>/, so a resubmission resumes from it.
     time_budget = TimeBudgetCallback(
-        deadline_unix=deadline, margin_s=SAVE_MARGIN_S, save_on_stop=args.mode == "lora"
+        deadline_unix=deadline,
+        margin_s=SAVE_MARGIN_S,
+        save_on_stop=args.mode == "lora",
+        stop_file=args.stop_file,
     )
     time_budget.install_signal()
     callbacks = [time_budget, JsonlLogCallback(log_path)]
     if args.mode == "full":
         # Before the first step, on every process, after FSDP2 has sharded the model.
         callbacks.insert(0, RotaryBufferCheck())
-    first_tokens = answer_first_tokens(items, processor.tokenizer) if args.support_mix else None
     trainer = AnswerOnlyTrainer(
         model=model,
         args=training_args,
@@ -618,17 +681,27 @@ def main(argv=None, model=None, processor=None):
         consistency_degraded=args.consistency_degraded,
         consistency_same_answer=args.consistency_same_answer,
         support_mix=args.support_mix,
-        support_first_tokens=first_tokens,
+        support_answer_paths=answer_paths,
     )
+    if args.mode == "full":
+        # Appended after the stopping callbacks, so it sees their decision at the same step.
+        save = functools.partial(save_full_model, trainer, use_cache=use_cache)
+        trainer.add_callback(
+            FullCheckpointCallback(
+                args.out, args.save_steps, args.keep_checkpoints, save, budget=time_budget
+            )
+        )
     # An explicit folder: True would make the Trainer take the newest checkpoint-*, complete or not.
     trainer.train(resume_from_checkpoint=str(resume_from) if resume_from else None)
     stopped_early = trainer.state.global_step < trainer.state.max_steps
-    save_final(trainer, args.mode, final_dir)
+    stopped_by = time_budget.stopped_by if stopped_early else None
+    save_final(trainer, args.mode, final_dir, use_cache)
     if trainer.is_world_process_zero():
         state = {
             "step": trainer.state.global_step,
             "max_steps": trainer.state.max_steps,
             "stopped_early": stopped_early,
+            "stopped_by": stopped_by,
         }
         (final_dir / TRAIN_END).write_text(json.dumps(state, indent=2) + "\n")
         end = {
@@ -636,6 +709,7 @@ def main(argv=None, model=None, processor=None):
             "step": trainer.state.global_step,
             "max_steps": trainer.state.max_steps,
             "stopped_early": stopped_early,
+            "stopped_by": stopped_by,
             "time": time.time(),
         }
         with open(log_path, "a") as handle:

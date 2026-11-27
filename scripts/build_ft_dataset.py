@@ -79,6 +79,17 @@ Recipes (`--recipe`):
   speak), `audio/`, `degraded.jsonl`, `removed.csv` and `manifest.json` with
   `"finalized": false`: the speech files and the clip cuts come later, from the speech and
   finalize scripts.
+- `v6`: the run E2 set of the design of 2026-11-11, `make_items_v6`. The `v5` guard, text bank,
+  captions and AQA pair bank, without caption questions; SER train units from MELD and acted
+  speech whose descriptions cite a class drawn without looking at the clip, and, with
+  `--vsc-anchor`, VocalSound train clips with their neutral item only in `train_anchor.jsonl`.
+  The style gate is enforced on AQA only (the SER score is reported). It writes the `v5` files
+  plus `dev_paired_degraded.jsonl` and `train_anchor.jsonl`;
+- `v7`: the set of model M14 (D55), `make_items_v6` with `vsc_train_units`: the `v6` set without
+  the anchor and with `--vsc-train-units` (default 3000) VocalSound train clips as described
+  units built as the SER ones (two descriptions citing balanced classes, irrelevant and
+  neutral). The validation files are those of `v6` with the same item ids; only `train.jsonl`
+  changes. The VSC description-only score is reported, not gated. No `train_anchor.jsonl`.
 
 Usage:
     uv run python -I scripts/build_ft_dataset.py --check-only [--report guard.json]
@@ -91,6 +102,11 @@ Usage:
         [--caption-pairs resources/ft/text_bank/aqa_caption_pairs.jsonl \\
          --caption-questions resources/ft/text_bank/aqa_caption_questions.jsonl \\
          --caption-audio-check resources/ft/text_bank/aqa_caption_audio_check.json]
+    uv run python -I scripts/build_ft_dataset.py --version v6 --recipe v6 --seed 0 \\
+        --per-task-cap 40000 --pairs resources/ft/text_bank/aqa_pairs.jsonl --vsc-anchor 1000
+    uv run python -I scripts/build_ft_dataset.py --version v7 --recipe v7 --seed 0 \\
+        --per-task-cap 40000 --pairs resources/ft/text_bank/aqa_pairs.jsonl \\
+        [--vsc-train-units 3000]
 """
 
 import argparse
@@ -1280,7 +1296,11 @@ def build_v6(args):
     `make_items_v6`, the style gate of AQA on each channel (the SER descriptions cite a class
     drawn without looking at the clip, so their gate is only reported), the final leak gate,
     then `write_dataset_v5` with the degraded copies of `dev_paired` and the anchor as files
-    of their own."""
+    of their own. The `v7` recipe (model M14) is the same build with `--vsc-train-units`
+    described VocalSound train units and no anchor: the VSC description-only score is
+    reported too, and the manifest gains `vsc_train_units` and `vsc_description_only`."""
+    v7 = args.recipe == "v7"
+    vsc_train_units = args.vsc_train_units if v7 else 0
     started = time.monotonic()
     prepared = prepare(args, started, acted=True)
     allowed, block, layer_b = prepared.allowed, prepared.block, prepared.layer_b
@@ -1298,6 +1318,7 @@ def build_v6(args):
         captions=prepared.captions,
         ser_units_per_group=args.ser_units_per_group,
         anchor_units=args.vsc_anchor,
+        vsc_train_units=vsc_train_units,
     )
     log(
         f"made {len(v6.train)} train, {len(v6.dev)} dev, {len(v6.control)} control, "
@@ -1325,9 +1346,17 @@ def build_v6(args):
         "spoken": run_style_gate(spoken, tasks=("SER",)),
     }
     log(f"SER description-only score (reported, not gated): {json.dumps(ser_style)}", started)
+    if v7:
+        vsc_style = {
+            "written": run_style_gate(written, tasks=("VSC",)),
+            "spoken": run_style_gate(spoken, tasks=("VSC",)),
+        }
+        log(f"VSC description-only score (reported, not gated): {json.dumps(vsc_style)}", started)
     prior = question_prior_report(train)
     log(f"question prior: {json.dumps(prior)}", started)
-    extra = {DEGRADED_SPLIT: v6.degraded, ANCHOR_SPLIT: v6.anchor}
+    extra = {DEGRADED_SPLIT: v6.degraded}
+    if not v7:  # v7 has no anchor
+        extra[ANCHOR_SPLIT] = v6.anchor
     frames = pd.concat([v6.train, v6.dev, v6.control, *extra.values()], ignore_index=True)
     used_keys = set(zip(frames["source"], frames["clip_id"]))
     used = allowed[[key in used_keys for key in zip(allowed["source"], allowed["clip_id"])]]
@@ -1336,7 +1365,7 @@ def build_v6(args):
     log("final gate passed (ids, PCM hash, near duplicates, texts written and spoken)", started)
     manifest = {
         "version": args.version,
-        "recipe": "v6",
+        "recipe": args.recipe,
         "seed": args.seed,
         "per_task_cap": args.per_task_cap,
         "mcr_format_share": MCR_FORMAT_SHARE,
@@ -1362,6 +1391,9 @@ def build_v6(args):
         "ser_description_only": ser_style,
         "question_prior": prior,
     }
+    if v7:
+        manifest["vsc_train_units"] = vsc_train_units
+        manifest["vsc_description_only"] = vsc_style
     manifest = write_dataset_v5(
         args.out_root / args.version,
         v6,
@@ -1377,7 +1409,8 @@ def build_v6(args):
     return manifest
 
 
-RECIPES = ("v2", "v4", "v5", "v6")
+RECIPES = ("v2", "v4", "v5", "v6", "v7")
+VSC_TRAIN_UNITS = 3000  # the default --vsc-train-units of the v7 recipe
 
 
 def parse_args(argv=None):
@@ -1390,7 +1423,8 @@ def parse_args(argv=None):
         default="v2",
         help="v2: the items of v1, v2 and v3 (make_items); v4: the retrain set (make_items_v4); "
         "v5: the run E set, written and spoken descriptions (make_items_v5); v6: the run E2 "
-        "set, SER descriptions that cite a class drawn without looking at the clip (make_items_v6)",
+        "set, SER descriptions that cite a class drawn without looking at the clip (make_items_v6); "
+        "v7: the model M14 set, v6 with described VSC train units and no anchor",
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--per-task-cap", type=int, default=20_000)
@@ -1415,7 +1449,7 @@ def parse_args(argv=None):
         "--pairs",
         type=Path,
         default=REPO / "resources" / "ft" / "text_bank" / "aqa_pairs.jsonl",
-        help="v4, v5: the AQA pair bank",
+        help="v4 to v7: the AQA pair bank",
     )
     parser.add_argument(
         "--caption-pairs",
@@ -1452,7 +1486,7 @@ def parse_args(argv=None):
         "--ser-units-per-group",
         type=int,
         default=SER_UNITS_PER_GROUP,
-        help="v6: SER train units of each source group (MELD; acted speech), at most",
+        help="v6, v7: SER train units of each source group (MELD; acted speech), at most",
     )
     parser.add_argument(
         "--vsc-anchor",
@@ -1461,14 +1495,30 @@ def parse_args(argv=None):
         help="v6: VocalSound train clips written to train_anchor.jsonl with their neutral item "
         "only (the base model's answer is their target, see scripts/make_e2_targets.py)",
     )
+    parser.add_argument(
+        "--vsc-train-units",
+        type=int,
+        default=None,
+        help=f"v7: VocalSound train clips that become described units, at most "
+        f"(default {VSC_TRAIN_UNITS})",
+    )
     parser.add_argument("--report", type=Path, help="also write the JSON report here")
     args = parser.parse_args(argv)
     if args.check_only == bool(args.version):
         parser.error("give exactly one of --check-only and --version")
-    if args.recipe in ("v4", "v5", "v6") and args.mix is not None:
+    if args.recipe in ("v4", "v5", "v6", "v7") and args.mix is not None:
         parser.error(f"--mix does not apply to the {args.recipe} recipe (its units fix the mix)")
     if args.recipe != "v4" and args.clean_out is not None:
         parser.error("--clean-out only applies to the v4 recipe")
+    if args.recipe == "v7":
+        if args.vsc_anchor:
+            parser.error("--vsc-anchor does not apply to v7 (its VSC units carry the neutral item)")
+        if args.vsc_train_units is None:
+            args.vsc_train_units = VSC_TRAIN_UNITS
+        if args.vsc_train_units <= 0:
+            parser.error("--vsc-train-units must be positive")
+    elif args.vsc_train_units is not None:
+        parser.error("--vsc-train-units only applies to the v7 recipe")
     checks = (args.caption_check, args.caption_audio_check)
     caption_flags = (args.caption_pairs, args.caption_questions, *checks)
     if args.recipe != "v5" and any(flag is not None for flag in caption_flags):
@@ -1495,7 +1545,7 @@ def main(argv=None):
     if args.check_only:
         report = check_only(args)
     else:
-        recipes = {"v2": build, "v4": build_v4, "v5": build_v5, "v6": build_v6}
+        recipes = {"v2": build, "v4": build_v4, "v5": build_v5, "v6": build_v6, "v7": build_v6}
         report = recipes[args.recipe](args)
     text = json.dumps(report, indent=2, ensure_ascii=False)
     print(text)

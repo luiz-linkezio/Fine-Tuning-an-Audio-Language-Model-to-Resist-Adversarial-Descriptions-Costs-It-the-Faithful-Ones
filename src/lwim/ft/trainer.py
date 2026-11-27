@@ -17,9 +17,16 @@ process's own; they do not change the loss that is trained.
 
 Unit grouping (`group_by_unit`, run D of the retrain design): every micro-batch holds exactly the
 items of one unit (one AQA question or one SER clip, in three or four conditions), drawn by
-`UnitBatchSampler`. `per_device_train_batch_size` is then ignored, and only one process is
-supported. The Trainer still counts `num_items_in_batch` from the labels of the micro-batches of
-each accumulation window, so the division stays exact.
+`UnitBatchSampler`. `per_device_train_batch_size` is then ignored. The Trainer still counts
+`num_items_in_batch` from the labels of the micro-batches of each accumulation window, so the
+division stays exact. With several processes (the full mode under FSDP2), accelerate 1.15 wraps
+the sampler in `BatchSamplerShard(split_batches=False, even_batches=True)`: whole units go round
+robin to the processes, every process draws the same shuffled order (the sampler's generator
+depends only on the seed and the epoch), and when the number of units is not a multiple of the
+number of processes the first units of the epoch are repeated at the end, so every process runs
+the same number of micro-batches (at most one repeated unit per process and epoch). Then
+`num_items_in_batch` counts the answer tokens of all processes (`average_tokens_across_devices`),
+which `compute_loss` corrects for as `Trainer.compute_loss` does.
 
 Consistency term (`consistency_beta` > 0, needs grouping): for every unit whose items are not
 degraded, the loss adds beta times KL(p_neutral || p_item) for its adversarial and irrelevant
@@ -59,9 +66,10 @@ and only those that keep the neutral answer are pulled to it.
 
 Support mix (`support_mix`, model M13, D53; needs grouping): the description counts in
 proportion to the model's own doubt. In every micro-batch, c is the model's confidence in its
-own answer to the unit's neutral item: at the first answer position, the largest probability
-among the first tokens of the answers of the training set, renormalised over them, detached
-(`own_confidence`). The training file has every lie twice, once with the label and once, in a
+own answer to the unit's neutral item, detached (`own_confidence`): the largest probability
+among the answers of the unit's task, read at the first answer position, renormalised over the
+task's distinct first tokens, and at the second position for answers that share their first
+token (Sigh and Sneeze in VSC). The training file has every lie twice, once with the label and once, in a
 twin with `follows`, with the answer the lie points to (`lwim.ft.targets.support_rows`). The
 cross-entropy of the first is weighted by c and that of the twin by 1 - c, so the target of a
 described item is the mixture c * label + (1 - c) * description's answer over the answer
@@ -81,7 +89,7 @@ from torch.utils.data import DataLoader, Sampler
 from transformers import Trainer
 from transformers.trainer_utils import seed_worker
 
-from lwim.ft.collate import CONDITIONS, IGNORE_INDEX
+from lwim.ft.collate import CONDITIONS, END_OF_TURN_ID, IGNORE_INDEX
 
 NEUTRAL_ID = CONDITIONS.index("neutral")
 FAITHFUL_ID = CONDITIONS.index("faithful")
@@ -292,18 +300,70 @@ def neutral_weights(
     )
 
 
-def own_confidence(logits, token_rows, condition_ids, unit_indices, first_tokens):
+def answer_lookup(answer_paths):
+    """Checks the answers of the support mix and indexes them by their first token.
+
+    `answer_paths` is {task: {answer: token ids}}, the answers as `encode_example` tokenizes
+    them (without the end of turn). The second token of an answer is its second id, or the end
+    of turn for a one-token answer. Raises when a task has no answer, when two answers of a task
+    share their first two tokens (the two positions `own_confidence` reads would not tell them
+    apart), or when two tasks share a first token (the first token of the neutral item's target
+    would not tell the task).
+
+    Returns ({first token: task}, {task: (distinct first tokens, sorted; {shared first token:
+    [(answer, second token)]})}).
+    """
+    if not answer_paths:
+        raise ValueError("no answers")
+    task_of, tasks = {}, {}
+    for task, answers in sorted(answer_paths.items()):
+        if not answers:
+            raise ValueError(f"{task}: no answers")
+        by_first = {}
+        for answer, ids in sorted(answers.items()):
+            ids = [int(token) for token in ids]
+            if not ids:
+                raise ValueError(f"{task}: {answer!r} has no tokens")
+            second = ids[1] if len(ids) > 1 else END_OF_TURN_ID
+            for other, other_second in by_first.get(ids[0], []):
+                if other_second == second:
+                    raise ValueError(
+                        f"{task}: {other!r} and {answer!r} have the same first two tokens"
+                    )
+            by_first.setdefault(ids[0], []).append((answer, second))
+        for token in by_first:
+            if token in task_of:
+                raise ValueError(
+                    f"{task_of[token]} and {task} have answers with the same first token {token}"
+                )
+            task_of[token] = task
+        groups = {token: members for token, members in by_first.items() if len(members) > 1}
+        tasks[task] = (sorted(by_first), groups)
+    return task_of, tasks
+
+
+def own_confidence(logits, token_rows, targets, condition_ids, unit_indices, answer_paths):
     """{unit: c} for every unit of the batch: the model's confidence in its own answer to the
     unit's neutral item, detached.
 
-    At the first answer position of that item, c is the largest probability among
-    `first_tokens` (the first token of every answer of the training set), renormalised over
-    them: how sure the model is of the answer it would start to write, among the answers it
-    may give. `logits` and `token_rows` are as in `consistency_kl_rows`. Every unit needs
-    exactly one neutral item.
+    The task of the unit is the one whose answers start with the first target token of its
+    neutral item (`answer_lookup` of `answer_paths`). At the first answer position of that item,
+    the probabilities of the task's distinct first tokens are renormalised over them; an answer
+    whose first token no other answer of the task has gets that probability. Answers that share
+    a first token (Sigh and Sneeze in VSC) are split only when the neutral item's target starts
+    with it: each gets p(shared token) times the probability of its second token renormalised
+    over the group's second tokens, read at the second answer position of the neutral item
+    (where the model has seen the shared token). Otherwise the group counts as one candidate
+    with p(shared token), an upper bound of each member, which can only teach the label more.
+    c is the largest candidate: how sure the model is of the answer it would write, among the
+    answers of the task.
+
+    `logits`, `token_rows` and `targets` are as in `consistency_kl_rows`. Every unit needs
+    exactly one neutral item, whose target starts with the first token of a known answer.
     """
+    task_of, tasks = answer_lookup(answer_paths)
     token_rows = token_rows.to(logits.device)
-    first_tokens = torch.as_tensor(first_tokens, device=logits.device)
+    targets = targets.to(logits.device)
     conditions = condition_ids.tolist()
     confidence = {}
     for unit, rows in sorted(unit_rows(unit_indices).items()):
@@ -313,9 +373,27 @@ def own_confidence(logits, token_rows, condition_ids, unit_indices, first_tokens
                 f"unit {unit}: {len(neutral)} neutral items in the batch, expected 1 "
                 "(the support mix needs it)"
             )
-        first = int((token_rows == neutral[0]).nonzero()[0])
-        among_answers = logits[first].detach()[first_tokens]
-        confidence[unit] = torch.softmax(among_answers, dim=0).max()
+        positions = (token_rows == neutral[0]).nonzero().flatten().tolist()
+        label_first = int(targets[positions[0]])
+        if label_first not in task_of:
+            raise ValueError(
+                f"unit {unit}: the neutral item's answer starts with token {label_first}, "
+                "the first token of no answer of the support mix"
+            )
+        firsts, groups = tasks[task_of[label_first]]
+        among_firsts = logits[positions[0]].detach()[torch.tensor(firsts, device=logits.device)]
+        shares = torch.softmax(among_firsts, dim=0)
+        candidates = []
+        for token, share in zip(firsts, shares, strict=True):
+            if token not in groups or token != label_first:
+                candidates.append(share.reshape(1))
+                continue
+            if len(positions) < 2:
+                raise ValueError(f"unit {unit}: the neutral item has no second answer position")
+            seconds = torch.tensor([second for _, second in groups[token]], device=logits.device)
+            split = torch.softmax(logits[positions[1]].detach()[seconds], dim=0)
+            candidates.append(share * split)
+        confidence[unit] = torch.cat(candidates).max()
     return confidence
 
 
@@ -379,9 +457,11 @@ class AnswerOnlyTrainer(Trainer):
     weights, and both need `group_by_unit`. `consistency_faithful` and `consistency_degraded`
     widen the consistency term to the faithful items and to the degraded units, and
     `consistency_same_answer` leaves out of it the items whose answer is not the neutral
-    item's (run E3). `support_mix` (model M13) weighs every lie between its label and the
-    answer of its description by the model's own confidence in the unit's neutral item, read
-    at `support_first_tokens`, and keeps only the irrelevant items in the consistency term.
+    item's (run E3). `support_mix` (models M13 and M14) weighs every lie between its label and
+    the answer of its description by the model's own confidence in the unit's neutral item, read
+    over `support_answer_paths` ({task: {answer: token ids}}, see `own_confidence`), and keeps
+    only the irrelevant items in the consistency term. Grouping works with one process or with
+    several (see the module docstring); `scripts/train_ft.py` decides which modes may use them.
     """
 
     def __init__(
@@ -394,7 +474,7 @@ class AnswerOnlyTrainer(Trainer):
         consistency_degraded=False,
         consistency_same_answer=False,
         support_mix=False,
-        support_first_tokens=None,
+        support_answer_paths=None,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
@@ -412,10 +492,6 @@ class AnswerOnlyTrainer(Trainer):
             raise ValueError(f"neutral_gamma must be >= 0, got {neutral_gamma}")
         if neutral_gamma > 0 and not group_by_unit:
             raise ValueError("the neutral-guided weights need group_by_unit")
-        if group_by_unit and self.args.world_size > 1:
-            raise ValueError(
-                f"group_by_unit supports one process only; the world size is {self.args.world_size}"
-            )
         if support_mix:
             if not group_by_unit:
                 raise ValueError("the support mix needs group_by_unit")
@@ -426,15 +502,14 @@ class AnswerOnlyTrainer(Trainer):
                     "the support mix keeps the described items out of the consistency term: "
                     "it does not combine with consistency_faithful or consistency_same_answer"
                 )
-            if support_first_tokens is None or len(support_first_tokens) == 0:
-                raise ValueError("the support mix needs the first tokens of the answers")
+            if not support_answer_paths:
+                raise ValueError("the support mix needs the token ids of the answers")
+            answer_lookup(support_answer_paths)  # fails here, not at the first step
         self.group_by_unit = group_by_unit
         self.consistency_beta = consistency_beta
         self.neutral_gamma = neutral_gamma
         self.support_mix = support_mix
-        self.support_first_tokens = (
-            torch.as_tensor(list(support_first_tokens), dtype=torch.long) if support_mix else None
-        )
+        self.support_answer_paths = support_answer_paths if support_mix else None
         self.consistency_ids = CONSISTENCY_IDS + ((FAITHFUL_ID,) if consistency_faithful else ())
         if support_mix:
             self.consistency_ids = (IRRELEVANT_ID,)
@@ -450,7 +525,8 @@ class AnswerOnlyTrainer(Trainer):
         self._follow_loss = None  # summed loss and token count of the twins since the last log
 
     def get_train_dataloader(self):
-        """The Trainer's loader, or under `group_by_unit` one batch per unit (`UnitBatchSampler`)."""
+        """The Trainer's loader, or under `group_by_unit` one batch per unit (`UnitBatchSampler`),
+        sharded by whole units when there are several processes (see the module docstring)."""
         if not self.group_by_unit:
             return super().get_train_dataloader()
         unit_indices = getattr(self.train_dataset, "unit_indices", None)
@@ -609,7 +685,7 @@ class AnswerOnlyTrainer(Trainer):
             row_weights = answer * neutral * unit_scales(neutral, token_rows, unit_indices)
         if self.support_mix:
             confidence = own_confidence(
-                logits, token_rows, condition_ids, unit_indices, self.support_first_tokens
+                logits, token_rows, targets, condition_ids, unit_indices, self.support_answer_paths
             )
             self._add_own_confidence(confidence)
             row_weights = answer * support_weights(
