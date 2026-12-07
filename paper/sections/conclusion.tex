@@ -1,6 +1,0 @@
-\section{Conclusion}
-\label{sec:conclusion}
-
-We reproduced, localized and retrained against the text bias of Qwen2-Audio-7B-Instruct on MCR-Bench. With independent code, all 36 values of the model's rows in the benchmark's main table fall inside our 95\% intervals. In attention knockout, blocking the flow of the description through the positions that follow it, in the first 21 layers, returns most adversarial items of AQA and VSC to the audio answer.
-
-Across thirteen LoRA adapters and one fine-tuning of the whole language model, using faithful descriptions and resisting adversarial ones moved in opposite directions. M11, trained on uninformative descriptions, keeps 99.7\% to 100.8\% of its audio-only accuracy on the benchmark under an adversarial description and gains nothing from a faithful one. Models that follow the description where the audio is uncertain regain its help and the vulnerability together: on SER, M12 and M13 reach 234\% and 182\% of their audio-only accuracy with a faithful description and keep 16\% and 46\% of it with an adversarial one, and M14 narrows the swing (170\% and 60\%) but loses 3.2 points of audio-only AQA accuracy. No model yet uses the description when it is true and the audio when it is false. The next step is the per-input arbitration the project set out to test.

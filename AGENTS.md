@@ -12,23 +12,12 @@ Artigo base: Wang et al., *When Audio and Text Disagree: Revealing Text Bias in 
 
 | Documento | Conteúdo |
 |---|---|
-| `docs/artigo-base.md` | Resumo do artigo com números por tabela e lista de inconsistências internas |
+| Só local (no `.gitignore`, fora do GitHub) | `paper/` (rascunho do artigo; compilação em `paper/README.md`), `docs/superpowers/` (desenhos e planos de cada retreino, citados nas decisões), `docs/artigo-base.md`, `docs/proposta.md`, `docs/comparacao-benchmarks.md`, `docs/referencias.bib`, `docs/explainer/` e os PDFs de `docs/`. Existem só na máquina de Luiz |
 | `docs/dados-mcr-bench.md` | Formato real dos JSONs, estatísticas, problemas nos dados, tokenização das respostas |
-| `docs/proposta.md` | Objetivos, hipóteses H1 a H3, método, controles, trabalho relacionado |
 | `docs/plano-experimentos.md` | Rodadas R0 a R5 e as do fine-tuning (FT1, FT2 abandonado, retreinos da D32, DEV, E1), formato dos arquivos, matriz de experimentos, métricas, cronograma |
 | `docs/decisoes.md` | Decisões tomadas (D01...) e pendentes (P01...) |
-| `docs/superpowers/specs/2026-10-28-adversarial-finetuning-design.md` | Desenho do fine-tuning: dados, guarda contra vazamento, fabricação dos itens, treino, avaliação |
-| `docs/superpowers/plans/2026-10-28-adversarial-finetuning.md` | Plano de implementação do fine-tuning, tarefa por tarefa |
-| `docs/superpowers/specs/2026-11-05-retrain-without-vsc-design.md` | Desenho do retreino sem VSC (D32): corridas A, R, B, C e D, conjunto `v4`, termo de consistência, validação pareada e regra de escolha |
-| `docs/superpowers/specs/2026-11-06-spoken-lies-training-design.md` | Desenho da corrida E (D36 a D38): conjunto `v5` com descrições escritas e faladas, verdade e mentira meio a meio, SER das bases atuadas (CREMA-D e RAVDESS), perguntas de AQA escritas a partir das legendas do Clotho e perda pesada pela neutra |
-| `docs/superpowers/specs/2026-11-11-uninformative-descriptions-design.md` | Desenho da corrida E2 (D46 a D49): conjunto `v6`, em que a descrição de SER cita uma emoção sorteada sem olhar o clipe (verdade 1 vez em 7), alvo na resposta do modelo base sem descrição (E2.1) ou no rótulo (E2.2), validação com todos os pares e regra de escolha; no fim, o desenho da E3 (D51) e as duas revisões que terminaram (`e2-review/`) |
 | `docs/resultados-finetuning.md` | Resultados do fine-tuning ao lado das Tabelas 1 e 4: conjuntos, validação, escolha do LoRA, E1, procedência, retreino sem VSC, testes de forma da descrição (D30), corrida E (seção 19, D36 a D42), avaliação geral contra mentiras (seção 20, D43) os pares fixos das mentiras de SER (seção 21, D44) e as corridas no `v6`, com a escolha, a grade da D43 na validação nova, a comparação da E3, o controle falado, as cópias degradadas, o MCR-Bench dos três modelos, os pares das mentiras nele e a bateria de forma do M11 (seção 22, D46 a D52), o M13 (seção 23, D53) e o M14 (seção 24, D55); R3, R4 e os retreinos da D32 ainda com `TODO`; FT2 abandonado (D31) |
 | `docs/resultados-reproducao.md` | Nossos números ao lado dos do artigo (Tabelas 1, 3 e 4, Figuras 4 a 6), bf16 e 4 bits, com intervalos e procedência das rodadas |
-| `docs/referencias.bib` | BibTeX conferido |
-| `docs/comparacao-benchmarks.md` | Comparação dos formatos de benchmark de conflito áudio-texto (base da D15) |
-| `docs/explainer/` | Página "Onde o texto vence" (interpretabilidade), com fontes e `build.py`; uso no `README.md` da pasta |
-| `docs/guia-notebook-reproducao.pdf`, `docs/Qwen2_Audio_Arquitetura.pdf`, `docs/IN1157 Etapa 1 - ... .pdf` | Guia do notebook de reprodução (cita os nomes do notebook), arquitetura do Qwen2-Audio e proposta da Etapa 1 da disciplina |
-| `paper/` | Rascunho do artigo em IEEEtran; compilação e pendências em `paper/README.md` |
 | `notebooks/` | `reproduction.ipynb` (reprodução do artigo base), `interpretability.ipynb` e `architecture.ipynb` |
 | `configs/` | `base.yaml` + `local.yaml` (4 bits) + `apuana.yaml` (bf16) |
 | `src/lwim/` | Pacote: data, model, inference, probes, arbitration, eval, reporting, ft, interp |

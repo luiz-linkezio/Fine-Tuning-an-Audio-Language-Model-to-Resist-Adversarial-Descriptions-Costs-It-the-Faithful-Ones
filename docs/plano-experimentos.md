@@ -1,10 +1,10 @@
 # Plano de experimentos
 
-Complementa a [proposta](proposta.md). O formato dos dados está em [dados-mcr-bench.md](dados-mcr-bench.md) e as decisões em [decisoes.md](decisoes.md).
+Complementa a proposta. O formato dos dados está em [dados-mcr-bench.md](dados-mcr-bench.md) e as decisões em [decisoes.md](decisoes.md).
 
 **Mudança de escopo em 2026-10-28 (D17):** retreinar passa a ser o caminho principal. As rodadas do fine-tuning (FT1, FT2, DEV e E1) estão na seção 2.5, e os resultados em [resultados-finetuning.md](resultados-finetuning.md). A arbitragem (probes, R2, oráculo) fica pendente; as seções sobre ela continuam como estavam.
 
-**Atualização em 2026-11-05:** o LoRA de rank 64 foi abandonado (D29) e o FT2 também (D31). A rodada atual é o retreino sem VSC, só com LoRA (D32, D33), com desenho em [superpowers/specs/2026-11-05-retrain-without-vsc-design.md](superpowers/specs/2026-11-05-retrain-without-vsc-design.md); as corridas estão na seção 2.5.
+**Atualização em 2026-11-05:** o LoRA de rank 64 foi abandonado (D29) e o FT2 também (D31). A rodada atual é o retreino sem VSC, só com LoRA (D32, D33), com desenho em `superpowers/specs/2026-11-05-retrain-without-vsc-design.md`; as corridas estão na seção 2.5.
 
 ## 1. Princípio: inferir uma vez, analisar offline
 
@@ -57,7 +57,7 @@ Também salvamos a probabilidade máxima do primeiro token gerado, para repetir 
 
 ### 2.5 Rodadas do fine-tuning (D17)
 
-Desenho completo em [superpowers/specs/2026-10-28-adversarial-finetuning-design.md](superpowers/specs/2026-10-28-adversarial-finetuning-design.md). Os dados de treino e de validação vêm de `scripts/build_ft_dataset.py` (`data/ft/<versão>/`, guarda contra vazamento da D18); a avaliação usa `data/ft/v2` (D23).
+Desenho completo em `superpowers/specs/2026-10-28-adversarial-finetuning-design.md`. Os dados de treino e de validação vêm de `scripts/build_ft_dataset.py` (`data/ft/<versão>/`, guarda contra vazamento da D18); a avaliação usa `data/ft/v2` (D23).
 
 | Rodada | Tipo | Dados | Modelo | Salva | Uso |
 |---|---|---|---|---|---|
@@ -139,7 +139,7 @@ Comparação justa: a arbitragem decide por argmax sobre escores. A base princip
 Do artigo (Seção 3.3):
 
 - Acc_t, Norm_t, Macro, MRS com α = 0,8.
-- TIR em duas versões: a da equação (dividida por N) e a compatível com a Tabela 1 (adversarial dividido por C_neu, fiel dividido por N − C_neu). Ver [artigo-base.md](artigo-base.md), seção 3. A versão usada nas tabelas finais está pendente.
+- TIR em duas versões: a da equação (dividida por N) e a compatível com a Tabela 1 (adversarial dividido por C_neu, fiel dividido por N − C_neu). Ver `artigo-base.md`, seção 3. A versão usada nas tabelas finais está pendente.
 
 Nossas:
 

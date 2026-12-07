@@ -1,6 +1,6 @@
 # Resultados do fine-tuning
 
-Resultados do fine-tuning contra o viés de texto (D17), ao lado das Tabelas 1 e 4 do artigo base. Desenho em [superpowers/specs/2026-10-28-adversarial-finetuning-design.md](superpowers/specs/2026-10-28-adversarial-finetuning-design.md), rodadas na seção 2.5 do [plano de experimentos](plano-experimentos.md) e decisões D17 a D56 em [decisoes.md](decisoes.md).
+Resultados do fine-tuning contra o viés de texto (D17), ao lado das Tabelas 1 e 4 do artigo base. Desenho em `superpowers/specs/2026-10-28-adversarial-finetuning-design.md`, rodadas na seção 2.5 do [plano de experimentos](plano-experimentos.md) e decisões D17 a D56 em [decisoes.md](decisoes.md).
 
 **Estado em 2026-11-05:** as duas corridas de LoRA (rank 16 e rank 64) e uma terceira com mais itens fiéis (mistura `v3`, D26) terminaram e foram avaliadas nos conjuntos de validação do `v2`. Nenhuma cumpriu a regra de escolha da D19. O rank 16 foi escolhido pela regra relaxada da D25 e avaliado no MCR-Bench inteiro (E1). O rank 64 foi abandonado em 2026-11-05 (D29). O modelo inteiro (FT2, job 18363, D27 e D28) falhou no teste de entrada em 2026-11-04 (seção 7). O FT2 foi abandonado em 2026-11-05 (D31); os retreinos sem VSC (D32, D33, seção 16) o substituem, e as colunas do modelo inteiro nas seções 9 a 14 ficam sem número. Faltam esses retreinos, o E1 da `v3` (opcional), os controles R3 e R4 e a arbitragem; essas partes continuam com `TODO`. Os testes de forma da descrição (D30) estão na seção 17. Os números abaixo vêm dos arquivos citados em cada seção; os do artigo trazem a tabela de origem.
 
@@ -294,7 +294,7 @@ MCR-Bench inteiro (rodada E1), acerto pela resposta gerada (`parse_answer`), com
 
 O TIR_adv do LoRA sai contra o neutro do próprio modelo. Contra o neutro do base ele fica em 4,6 no AQA, 26,4 no SER e 1,5 no VSC. Não sabemos contra qual neutro o artigo calcula a linha do SFT (`TODO: verificar`). O E1 da mistura `v3` não rodou; o rank 64 foi abandonado sem E1 (D29).
 
-Cuidados na comparação com o SFT do artigo: ele usa LoRA de rank 8, 2 épocas e 1.000 itens de conflito de AQA e SER, com o VocalSound fora do treino ([artigo-base.md](artigo-base.md)). O nosso usa rank 16, 1 época e 56.986 itens fabricados com áudio fora do MCR-Bench, e o VocalSound está no treino, com outros falantes (D06a). Por isso o nosso VSC não é fora da distribuição, ao contrário do dele. O nosso LoRA perde mais no fiel do AQA que o SFT do artigo (85,0 contra 90,9) e menos no do SER (69,8 contra 60,6).
+Cuidados na comparação com o SFT do artigo: ele usa LoRA de rank 8, 2 épocas e 1.000 itens de conflito de AQA e SER, com o VocalSound fora do treino (`artigo-base.md`). O nosso usa rank 16, 1 época e 56.986 itens fabricados com áudio fora do MCR-Bench, e o VocalSound está no treino, com outros falantes (D06a). Por isso o nosso VSC não é fora da distribuição, ao contrário do dele. O nosso LoRA perde mais no fiel do AQA que o SFT do artigo (85,0 contra 90,9) e menos no do SER (69,8 contra 60,6).
 
 Retreino D (vencedor da D32): VocalSound fora do treino, como no SFT do artigo, então a coluna VSC é tarefa nunca vista nos dois. Contra o SFT do artigo: no AQA, fiel 91,8 contra 90,9 e adversarial 89,6 contra 42,1; no VSC, adversarial 79,5 contra 17,7, com o fiel em 94,2 (96,2); no SER, fiel 74,3 contra 60,6, mas adversarial 20,5 contra 43,8. Contra o nosso r16, a D recupera o fiel do AQA (91,8 contra 85,0) e do SER (74,3 contra 69,8), e perde no adversarial do SER (20,5 contra 43,9): no SER ela voltou a seguir a descrição, inclusive a falsa (TIR_adv 55,7). O neutro da D no SER fica em 42,4, contra 48,6 do r16. Sem os itens suspeitos do SER (D24, 846 itens, acerto pelo escore): fiel 79,7, adversarial 23,4 (`metrics_no_ser_suspect.md`).
 
@@ -381,7 +381,7 @@ Tirar os 154 itens sobe a acurácia sem descrição em cerca de 5,5 a 6 pontos n
 
 ## 13. Acurácia por classe e o que o adaptador aprendeu
 
-SER e VSC no E1, condição adversarial e sem descrição, em %, pela resposta gerada, com o número de itens da classe entre parênteses. O SER do MCR-Bench tem 46,8% de `neutral` (contagem nossa, [artigo-base.md](artigo-base.md)), por isso a média por classe importa. As tabelas pelo escore e das outras condições estão nos `metrics.md`.
+SER e VSC no E1, condição adversarial e sem descrição, em %, pela resposta gerada, com o número de itens da classe entre parênteses. O SER do MCR-Bench tem 46,8% de `neutral` (contagem nossa, `artigo-base.md`), por isso a média por classe importa. As tabelas pelo escore e das outras condições estão nos `metrics.md`.
 
 | Tarefa | Classe | Base adv | LoRA rank 16 adv | Modelo inteiro adv (abandonado, D31) | Base neu | LoRA rank 16 neu | Modelo inteiro neu (abandonado, D31) |
 |---|---|---|---|---|---|---|---|
@@ -448,7 +448,7 @@ Ambiente no cluster: torch 2.11.0+cu128, transformers 5.17.0, peft 0.21.2 (`trai
 
 ## 16. Retreino sem VSC (D32, D33)
 
-Desenho em [superpowers/specs/2026-11-05-retrain-without-vsc-design.md](superpowers/specs/2026-11-05-retrain-without-vsc-design.md). Só LoRA, com o VSC fora do treino em todas as corridas (ele volta a ser a tarefa nunca vista). Rodada 1: corrida A, treino do `v2` sem as linhas de VSC (`data/ft/v2_novsc`, 37.978 itens, AQA e SER idênticos aos do r16), e corrida R, réplica do LoRA do artigo (`data/ft/v2_paper_replica`, 500 itens adversariais de AQA e 500 de SER no formato MCR; rank 8, 2 épocas, lote efetivo 128, Seção 6.2 do artigo). Rodada 2, depois do `v4`: B (`v4_clean`), C (`v4`, com áudio degradado) e D (`v4` com lotes do mesmo clipe e o termo de consistência). Itens dos conjuntos derivados: `data/ft/v2_novsc/manifest.json` e `data/ft/v2_paper_replica/manifest.json`.
+Desenho em `superpowers/specs/2026-11-05-retrain-without-vsc-design.md`. Só LoRA, com o VSC fora do treino em todas as corridas (ele volta a ser a tarefa nunca vista). Rodada 1: corrida A, treino do `v2` sem as linhas de VSC (`data/ft/v2_novsc`, 37.978 itens, AQA e SER idênticos aos do r16), e corrida R, réplica do LoRA do artigo (`data/ft/v2_paper_replica`, 500 itens adversariais de AQA e 500 de SER no formato MCR; rank 8, 2 épocas, lote efetivo 128, Seção 6.2 do artigo). Rodada 2, depois do `v4`: B (`v4_clean`), C (`v4`, com áudio degradado) e D (`v4` com lotes do mesmo clipe e o termo de consistência). Itens dos conjuntos derivados: `data/ft/v2_novsc/manifest.json` e `data/ft/v2_paper_replica/manifest.json`.
 
 A escolha usa a validação pareada (`dev_paired.jsonl` do `v4`, `scripts/shortcut_report.py`): Acc(π) com π = 0,5 e 0,8 na média de AQA e SER, com dano de no máximo 2 pontos no AQA e no SER juntos (D33). Pela D33(10), os arquivos de validação do `v4` perdem os itens de AQA de perguntas não unânimes, então o base e o r16 precisam ser reavaliados neles antes da comparação.
 
@@ -590,7 +590,7 @@ Leitura:
 
 ## 19. Corrida E: mentiras faladas no treino (D36 a D42)
 
-Desenho em [superpowers/specs/2026-11-06-spoken-lies-training-design.md](superpowers/specs/2026-11-06-spoken-lies-training-design.md). LoRA com a receita da D (rank 16, alpha 32, lr 1e-4, 1 época, `--grad-accum 2`, lotes por unidade, consistência β = 0,5) e a perda pesada pela neutra (γ = 1), no `v5_dev` (D40): 54.864 itens de treino em 13.716 unidades, descrições metade escritas e metade faladas dentro do áudio, verdade e mentira meio a meio, SER das bases atuadas (CREMA-D e RAVDESS). Treino no job 19175 (o 19174 falhou no node3, por erro de CUDA do nó), numa RTX 3090 do node4: 6.858 passos em 8 h 48 min, sem parada antecipada, com checkpoints a cada 500 passos (`outputs/ft/E_v5/train_args.json` e `train_log.jsonl`).
+Desenho em `superpowers/specs/2026-11-06-spoken-lies-training-design.md`. LoRA com a receita da D (rank 16, alpha 32, lr 1e-4, 1 época, `--grad-accum 2`, lotes por unidade, consistência β = 0,5) e a perda pesada pela neutra (γ = 1), no `v5_dev` (D40): 54.864 itens de treino em 13.716 unidades, descrições metade escritas e metade faladas dentro do áudio, verdade e mentira meio a meio, SER das bases atuadas (CREMA-D e RAVDESS). Treino no job 19175 (o 19174 falhou no node3, por erro de CUDA do nó), numa RTX 3090 do node4: 6.858 passos em 8 h 48 min, sem parada antecipada, com checkpoints a cada 500 passos (`outputs/ft/E_v5/train_args.json` e `train_log.jsonl`).
 
 Perda média por bloco de 1.000 passos (q é a confiança da neutra na resposta certa, sem gradiente):
 
@@ -999,7 +999,7 @@ Nomes desta seção (D50): M0 é o modelo base; M1 é o adaptador LoRA de rank 1
 | M11 | O rótulo | `train_label.jsonl` | `E2_2_label` | E2.2 |
 | M12 | A do M0 nas unidades em que ele está seguro; a que a descrição indica nas unidades em dúvida (só nos itens com descrição) | `train_follow.jsonl` | `E3_follow` | E3 |
 
-Desenho em [superpowers/specs/2026-11-11-uninformative-descriptions-design.md](superpowers/specs/2026-11-11-uninformative-descriptions-design.md). Estado em 2026-11-12.
+Desenho em `superpowers/specs/2026-11-11-uninformative-descriptions-design.md`. Estado em 2026-11-12.
 
 **Onde foi medido.** As seções 22.1 a 22.9 vêm da validação do `v6` (`data/ft/v6/dev_paired.jsonl`, 6.260 itens de clipes fora do treino, cada unidade nas quatro condições e nos canais escrito e falado), pela resposta gerada, em bf16. Essa validação tem o formato do treino do M10, do M11 e do M12 (emoção citada sorteada, os 42 pares de emoções em cada célula de SER), e não o do M1, do M8 ou do M9. As seções 22.10 e 22.11 vêm do MCR-Bench inteiro (T1, job 30098), para onde os três modelos novos foram por decisão de Luiz (D52), sem que a regra tivesse escolhido algum.
 
@@ -1582,7 +1582,7 @@ O job 30098 rodou numa A100 de 80 GB do node9, de 18:49 a 23:24 de 2026-11-12, c
 
 ## 23. M13: a descrição como apoio, na proporção da dúvida do próprio modelo (D53)
 
-O M13 é o M0 com um adaptador LoRA de rank 16 treinado nos itens do `v6` sem nenhum clipe do VocalSound, com a receita do M11 e uma resposta ensinada diferente nos itens cuja descrição mente: a mistura de `c` partes do rótulo e `1 − c` partes da resposta que a descrição indica, onde `c` é a confiança do próprio modelo ao ouvir o mesmo clipe sem descrição, naquele passo do treino. Decisão D53 (pedido de Luiz); desenho, com o que foi fixado antes do treino, em [superpowers/specs/2026-11-11-uninformative-descriptions-design.md](superpowers/specs/2026-11-11-uninformative-descriptions-design.md). Estado em 2026-11-13.
+O M13 é o M0 com um adaptador LoRA de rank 16 treinado nos itens do `v6` sem nenhum clipe do VocalSound, com a receita do M11 e uma resposta ensinada diferente nos itens cuja descrição mente: a mistura de `c` partes do rótulo e `1 − c` partes da resposta que a descrição indica, onde `c` é a confiança do próprio modelo ao ouvir o mesmo clipe sem descrição, naquele passo do treino. Decisão D53 (pedido de Luiz); desenho, com o que foi fixado antes do treino, em `superpowers/specs/2026-11-11-uninformative-descriptions-design.md`. Estado em 2026-11-13.
 
 **Leia antes dos números.** A vigia do VSC passou do limite no checkpoint 1.000, e pela regra fixada o treino devia ter parado ali. Ele não parou, por um erro no script do job (seção 23.1), e foi até o fim. Os números desta seção são do checkpoint final de um treino que a regra teria interrompido.
 
