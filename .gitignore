@@ -28,3 +28,13 @@ slurm-*.out
 
 # Other
 test.ipynb
+
+# Local only, kept off GitHub: paper draft and non-experiment documents
+/paper/
+/docs/superpowers/
+/docs/explainer/
+/docs/*.pdf
+/docs/referencias.bib
+/docs/artigo-base.md
+/docs/proposta.md
+/docs/comparacao-benchmarks.md

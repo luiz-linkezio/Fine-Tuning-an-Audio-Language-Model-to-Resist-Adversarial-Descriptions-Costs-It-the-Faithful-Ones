@@ -143,7 +143,7 @@ A distribuição das classes citadas nas descrições adversariais é diferente 
 | AQA | 58,1% (só pela presença de negação) |
 | VSC | 52,8% (pela palavra de classe) |
 
-Os números são limites inferiores do que um probe só de texto pode aprender. No VSC, onde o artigo fez a análise de separabilidade, o vazamento é pequeno; no SER ele é grande. Por isso os controles de estilo da [proposta](proposta.md) são obrigatórios, e o sinal de H1 precisa ser medido acima dessa linha.
+Os números são limites inferiores do que um probe só de texto pode aprender. No VSC, onde o artigo fez a análise de separabilidade, o vazamento é pequeno; no SER ele é grande. Por isso os controles de estilo da proposta são obrigatórios, e o sinal de H1 precisa ser medido acima dessa linha.
 
 As descrições irrelevantes são legendas do AudioCaps, com estilo muito diferente do molde de SER e VSC. Um probe só de texto deve detectá-las com facilidade.
 
