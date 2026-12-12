@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Data and model outputs (large, regenerable)
+/data/
+/outputs/
+*.npy
+*.npz
+*.wav
+*.zip
+
+# Cluster logs
+cluster/apuana/logs/
+slurm-*.out
+
+# Notebooks checkpoints and the copies the cluster job writes
+.ipynb_checkpoints/
+/notebooks/reproduction_*.ipynb
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+
+# Other
+test.ipynb
+
+# Coding-agent tooling of the authors' machines
+/.claude/
+/skills-lock.json
+
+# Local only, kept off GitHub: paper draft and non-experiment documents
+/paper/
+/docs/superpowers/
+/docs/explainer/
+/docs/*.pdf
+/docs/referencias.bib
+/docs/artigo-base.md
+/docs/proposta.md
+/docs/comparacao-benchmarks.md
