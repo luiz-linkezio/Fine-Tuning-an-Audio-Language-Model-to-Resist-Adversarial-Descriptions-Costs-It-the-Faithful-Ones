@@ -5,7 +5,7 @@ neutral item only).
 
     uv run python scripts/run_inference.py --round DEV --precision 4bit-audio-bf16 \\
         --items data/ft/v6/dev_vsc_watch.jsonl --adapter outputs/ft/<run>/checkpoint-<step> \\
-        --tag <run>_ckpt<step>
+        --tag <run>_ckpt<step>_dev_vsc_watch
     uv run python scripts/vsc_watch.py base=outputs/runs/DEV_..._base_dev_vsc_watch \\
         500=outputs/runs/DEV_..._ckpt500_dev_vsc_watch
 

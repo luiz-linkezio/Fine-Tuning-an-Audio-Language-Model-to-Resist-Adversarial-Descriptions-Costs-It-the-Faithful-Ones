@@ -27,7 +27,7 @@ MCR-Bench/
 
 The zip also carries macOS junk (`__MACOSX/`, `.DS_Store`), which should be ignored on extraction.
 
-Sampling rate, number of channels and duration of the `.wav` files: `TODO: verificar` after the download. Qwen2-Audio expects 16 kHz and processes at most 30 s per clip (`preprocessor_config.json`: `sampling_rate: 16000`, `n_samples: 480000`).
+Sampling rate, number of channels and duration of the `.wav` files: `TODO: verificar` after the download. (Note of 2026-12-12: checked after the download, on the file headers, in section 2.4 of `notebooks/reproduction.ipynb`. Every file is mono. AQA: 617 files at 44.1 kHz, 15.03 to 29.99 s. VSC: 1,000 files at 16 kHz, 0.65 to 11.61 s. SER: 947 files at 16 kHz, 0.13 to 304.96 s, one of them over 30 s and 26 under 0.5 s.) Qwen2-Audio expects 16 kHz and processes at most 30 s per clip (`preprocessor_config.json`: `sampling_rate: 16000`, `n_samples: 480000`).
 
 ## 3. Format of each item
 
@@ -159,4 +159,4 @@ Consequence: the first-token logits are not enough for VSC. The score of each ca
 
 ## 7. How to reproduce this inspection
 
-There is no download script: the one planned here was never written. Download the zip by hand, extract it ignoring `__MACOSX` and `.DS_Store`, and point `MCR_BENCH_ROOT` to the folder that holds `AQA/`, `SER/` and `VSC/`; the default of the code is `~/Datasets/MCR-Bench/MCR-Bench`.
+Note of 2026-12-12: there is no download script; the one planned here on 2026-09-29 was never written. Download the zip by hand, extract it ignoring `__MACOSX` and `.DS_Store`, and point `MCR_BENCH_ROOT` to the folder that holds `AQA/`, `SER/` and `VSC/`; the default of the code is `~/Datasets/MCR-Bench/MCR-Bench`. Section 2 of `notebooks/reproduction.ipynb` repeats the structure checks, the label distribution and the audio headers on the extracted files.

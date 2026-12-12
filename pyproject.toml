@@ -23,7 +23,6 @@ dependencies = [
     "scikit-learn",
     "scipy",           # signal filters in lwim.ft.degrade; already installed through librosa
     "pandas",
-    "pyyaml",
     "tqdm",
     "matplotlib",
     "peft>=0.21.2",

@@ -6,7 +6,7 @@ It complements the proposal (a local document of the authors, not in this reposi
 
 **Update on 2026-11-05:** the rank-64 LoRA was dropped (D29) and so was FT2 (D31). The current round is the retraining without VSC, with LoRA only (D32, D33), with the design in `superpowers/specs/2026-11-05-retrain-without-vsc-design.md`; the runs are in section 2.5.
 
-**Note of 2026-12-12:** this plan stops at the general evaluation (D43, 2026-11-08). The models M10 to M14 (D46 to D55) are in [decisions.md](decisions.md) and in [results-finetuning.md](results-finetuning.md), sections 22 to 24. The arbitration and the R3 and R4 controls were not run, and the schedule of section 7 is the original one. The design notes under `superpowers/` and `artigo-base.md` are local documents of the authors, not in this repository.
+**Note of 2026-12-12:** this plan stops at the general evaluation (D43, 2026-11-08). The models M10 to M14 (D46 to D55) are in [decisions.md](decisions.md) and in [results-finetuning.md](results-finetuning.md), sections 22 to 24. The arbitration and the R3 and R4 controls were not run, and the schedule of section 7 is the original one. The design notes under `superpowers/` and `artigo-base.md` are local documents of the authors, not in this repository. The time per pass, which section 2 says was not measured, was measured in the reproduction: about 79 minutes for the 12,000 calls of the base round in bf16 ([results-reproduction.md](results-reproduction.md), section "Rounds"). The decoding, the spelling of the scored answers, the TIR version and the closeness criterion, marked below as `TODO` or pending, were never formally closed; the note above the pending table of [decisions.md](decisions.md) says which were settled in practice.
 
 ## 1. Principle: infer once, analyze offline
 
@@ -90,11 +90,11 @@ outputs/runs/<run_id>/
     └── hidden.npy
 ```
 
-- `run_id`: `<date>_<round>_<config>`, for example `20261002_R1_apuana-bf16`.
+- `run_id`: `<date>_<round>_<config>`, for example `20261002_R1_apuana-bf16`. (Note of 2026-12-12: the run folders were not named this way. `scripts/run_inference.py` writes to `<round>_<precision>_<tag>`, for example `E1_bf16_base`, and the reproduction notebook to `repro_<precision>_<decoding>_<variant>`, for example `repro_bf16_greedy_base`.)
 - `manifest.json`: config used, id and revision of the model on Hugging Face, git commit of this repository, quantization, dtype, GPU, versions of torch and transformers, date, order of the candidate answers per task, number of layers and dimension of the hidden states.
 - `records.jsonl`: one line per item, in the same order as the rows of `scores.npy` and `hidden.npy`. Fields: `item_id` (`<task>-<4-digit index in the original JSON>`), `audio`, `gt`, `condition`, `prompt_variant`, `audio_source` (in R4, the `item_id` of the audio used), `generated_text`, `parsed_label`, `first_token_max_prob`, `n_prompt_tokens`, `latency_ms`.
-- `scores.npy`: float32, shape `[n_itens, n_respostas]`, log-probabilities of the candidate answers.
-- `hidden.npy`: float16, shape `[n_itens, n_camadas + 1, d]`. Index 0 is the output of the embedding layer, as in `output_hidden_states` of transformers.
+- `scores.npy`: float32, shape `[n_items, n_answers]`, log-probabilities of the candidate answers. (Note of 2026-12-12: the files that `scripts/run_inference.py` writes have shape `[n_items, n_answers, 2, 2]`: each answer in two spellings, the one of the data and the one with the case of the first letter flipped, and for each spelling the sum of the log-probabilities of the answer tokens and, separately, the log-probability of the end-of-turn token (`src/lwim/inference/storage.py`, `src/lwim/model/answer_space.py`). The runs of the reproduction notebook, the `repro_*` folders, have no `scores.npy`.)
+- `hidden.npy`: float16, shape `[n_items, n_layers + 1, d]`. Index 0 is the output of the embedding layer, as in `output_hidden_states` of transformers.
 
 Estimated size of `hidden.npy`, with 32 layers and d = 4096 (`n_layers` and `hidden_size` in `outputs/runs/repro_bf16_greedy_base/manifest.json`; the published `config.json` does not declare them in `text_config`): 33 × 4096 × 2 bytes ≈ 270 KB per item. Whole R1: 12,000 × 270 KB ≈ 3.2 GB. R3: ≈ 2.4 GB. R4: ≈ 0.5 GB.
 

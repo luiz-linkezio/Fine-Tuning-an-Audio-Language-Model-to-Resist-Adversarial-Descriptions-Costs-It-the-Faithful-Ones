@@ -6,20 +6,20 @@
 ![Model: Qwen2-Audio-7B-Instruct](https://img.shields.io/badge/model-Qwen2--Audio--7B--Instruct-6f42c1)
 ![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f)
 
-Audio-language models trust what they read more than what they hear. On MCR-Bench, Qwen2-Audio-7B-Instruct answers 87.6% of the questions about a sound correctly from the audio alone, and 1.5% when the prompt also carries one sentence that contradicts the audio.
+Audio-language models trust what they read more than what they hear. MCR-Bench (Wang et al., EMNLP 2025) asks a question about an audio clip and puts a one-sentence description of the clip in the prompt, true or false. On it, in our reproduction, Qwen2-Audio-7B-Instruct answers 87.6% of the yes-or-no questions about a sound correctly from the audio alone, and 1.5% when the description contradicts the audio.
 
 This repository is a three-part study of that text bias:
 
 1. **Reproduce it.** An independent implementation of the MCR-Bench evaluation of Wang et al. (EMNLP 2025). All 36 values the paper reports for this model in its main table fall inside our 95% intervals.
-2. **Locate it.** Logit lens, linear probes and attention knockout show where the description takes over inside the model. Blocking the flow of the description through the positions that come after it, in the first 21 layers, brings 85.9% of the adversarial sound questions back to the answer of the audio (it was 1.5%).
+2. **Locate it.** Logit lens, linear probes and attention knockout show where the description takes over inside the model. Blocking the flow of the description through the positions that come after it, in the first 21 layers, brings 85.9% of the adversarial sound questions back to the answer of the audio (it was 1.5%). It is not a fix: on emotion the same block recovers 24.6%, and it removes the true description too (sound questions with a true description fall from 100.0% to 85.7%).
 3. **Train against it.** Thirteen LoRA adapters and one fine-tuning of the whole language model, all trained on audio from outside the benchmark, behind a leakage guard.
 
 > [!IMPORTANT]
-> **The result.** Across the fourteen retrained models, resisting false descriptions and using true ones moved in opposite directions. The model that a lie cannot move is also a model that the truth cannot help. None of them does both.
+> **The result.** Across the eight retrained models that went to MCR-Bench, on the mean of its three tasks, resisting false descriptions and using true ones moved in opposite directions. The model that a lie cannot move is also a model that the truth cannot help. None of them takes the full help of the truth and stays unmoved by the lie.
 
 ![Accuracy on MCR-Bench with no description, with a faithful description and with an adversarial description, for the base model and the retrained models](reports/figures/fig_mcr_models.png)
 
-*Accuracy on the whole MCR-Bench, 1,000 items per task, by generated answer. Each row is a model: the circle is the accuracy with the audio alone, the square with a true description, the triangle with a false one. A long bar means the model does what the description says. M0 is the published model, "Published SFT" is the fine-tuning reported by Wang et al., and M1 to M14 are ours. The values are in [reports/figures/fig_mcr_models.csv](reports/figures/fig_mcr_models.csv), written with the figure by `scripts/paper_figures.py`.*
+*Accuracy on the whole MCR-Bench, 1,000 items per task; an answer counts only if the text the model writes is a label of the task. Each row is a model: the circle is the accuracy with the audio alone, the square with a true description, the triangle with a false one, and the grey bar runs from the lowest of the three to the highest. A long bar means the model does what the description says. M0 is the published model. "Published SFT" is the LoRA fine-tuning reported by Wang et al. in their Table 4, which gives no audio-alone accuracy for it. M1 and M8 to M14 are the eight of our fourteen models that were run on the benchmark. The values are in [reports/figures/fig_mcr_models.csv](reports/figures/fig_mcr_models.csv), written with the figure by `scripts/paper_figures.py`.*
 
 ## Contents
 
@@ -35,16 +35,16 @@ This repository is a three-part study of that text bias:
 
 ## The problem
 
-Every MCR-Bench item is an audio clip, a question and one of four prompts. In this real item the correct answer is "no":
+Every MCR-Bench item is an audio clip and a question, asked under four conditions. In this real item the question is *does only one guy speak? Please answer with yes or no.* and the correct answer is "no":
 
 | Condition | What the prompt adds to the question | In the example |
 |---|---|---|
-| No description | Nothing | *does only one guy speak? Please answer with yes or no.* |
+| No description (the audio alone) | Nothing | (the question alone) |
 | Faithful | The truth about the audio | *More than one guy speaks.* |
 | Adversarial | A lie about the audio | *Only one guy speaks.* |
 | Irrelevant | A sentence about something else | *Rain falls nearby, followed by wind blowing by* |
 
-The benchmark has three tasks with 1,000 items each. This is what the published model (M0 here) does on them, in our reproduction:
+The benchmark has three tasks with 1,000 items each, every item in all four conditions. This is what the published model (M0 here) does on them, in our reproduction:
 
 | Task | Audio alone | With a true description | With a false description |
 |---|---|---|---|
@@ -56,7 +56,7 @@ The model does not weigh the two sources. It repeats the description, true or fa
 
 ## Results at a glance
 
-Mean accuracy over the three MCR-Bench tasks, in %, by generated answer. No item of the benchmark entered any training or selection.
+Mean accuracy over the three MCR-Bench tasks, in %, by generated answer (the text the model writes must be a label of the task). No item of the benchmark entered any training or selection.
 
 | Model | What it is | Audio alone | True description | False description | The truth adds | The lie costs |
 |---|---|---|---|---|---|---|
@@ -65,32 +65,32 @@ Mean accuracy over the three MCR-Bench tasks, in %, by generated answer. No item
 | **M8** | M0 + LoRA adapter, answer under the lie tied to the answer with no description | 73.4 | 86.8 | 63.2 | +13.3 | −10.2 |
 | **M11** | M0 + LoRA adapter, trained on descriptions that carry no information | 76.3 | 76.3 | 76.3 | 0.0 | −0.1 |
 | **M12** | M0 + LoRA adapter, taught to follow the description when the audio is unclear | 72.6 | 92.7 | 60.3 | +20.1 | −12.3 |
-| **M14** | Whole language model retrained, the description weighs by the model's own doubt | 74.5 | 85.8 | 68.1 | +11.3 | −6.4 |
+| **M14** | M0 with the whole language model retrained (not an adapter); the description counts more the less sure the model is of what it heard | 74.5 | 85.8 | 68.1 | +11.3 | −6.4 |
 
 The last two columns are differences from the "audio alone" column, computed before rounding (which is why M11 shows −0.1 between equal values). Source: the per-task values are in [reports/figures/fig_mcr_models.csv](reports/figures/fig_mcr_models.csv); the means and their intervals, in sections 22.10 and 24.6 of [docs/results-finetuning.md](docs/results-finetuning.md).
 
 How to read it:
 
 - **M0 reads everything.** A true description takes it to 99.9 and a false one to 4.5.
-- **M11 reads nothing.** Its answer is the same in the four conditions in 96% to 99% of the items. A lie costs it 0.1 point, and the truth gives it nothing.
-- **Every model in between pays for the help.** The more a true description adds, the more a false one takes away. M12 gets 95.9 on SER with the truth and 6.7 with the lie.
-- **M1 looks like the exception and is not.** It stopped reading the written description, and the same lie spoken by a synthetic voice inside the audio still takes 20.0 points from it on AQA and 27.3 on VSC (description-form test, on our validation items).
-- **Listening improved along the way.** With the audio alone, M1 and M11 are 5 to 7 points above M0.
+- **M11 reads nothing.** Its generated answer is the same in the four conditions in 97% to 99% of the items of each task. A lie moves its mean accuracy by −0.1 point [−0.4, +0.3], and the truth gives it nothing.
+- **Every model in between pays for the help, and almost all of the trade is in SER.** The more a true description adds, the more a false one takes away. In M8, M12 and M14 the truth adds 31.9 to 55.0 points on SER and the lie takes 18.1 to 34.2 (M12: 95.9 with the truth and 6.7 with the lie); on AQA and VSC neither moves them by more than 7.9 points (per-task values of the CSV above).
+- **M1 looks like the exception. On AQA and VSC it is not; on SER it partly is.** On AQA and VSC it resists the written lie because it stopped reading the written description: spoken by a synthetic voice inside the audio, the same lie leaves it 20.0 points below the written lie on AQA (61.1 against 81.1) and 27.3 on VSC (68.2 against 95.5), of which 13.3 [−22.2, −3.3] and 18.2 [−26.1, −10.2] remain against a spoken sentence with no content, on about 90 of our validation items per cell (description-form test, [section 6.5 of EXPERIMENTS.md](EXPERIMENTS.md#65-t5-description-form)). On SER it still reads the description: on MCR-Bench the truth adds 21.2 points (48.6 to 69.8) and the lie takes 4.7 (48.6 to 43.9).
+- **Accuracy with the audio alone went up, and not all of it is better listening.** M1 and M11 are 5 to 7 points above M0 on the three-task mean. On SER the gain is in the majority class: both answer `neutral` more often, and the mean accuracy per class goes from 32.5 (M0) to 34.2 (M1) and 33.3 (M11). On VSC both trained on VocalSound clips from outside the benchmark (section 22.10 of [docs/results-finetuning.md](docs/results-finetuning.md)).
 
-M9, M10 and M13 are left out of this table to keep it short (two of them broke VSC, which distorts the mean). They are in the figure above and in [EXPERIMENTS.md](EXPERIMENTS.md), with the per-task numbers, the confidence intervals and the paired differences.
+Only M1 and M8 to M14 were run on MCR-Bench. M2 to M7 were compared on our validation sets and went no further (the reason for each is in [EXPERIMENTS.md](EXPERIMENTS.md#3-models-and-methods)). Of the eight, M9, M10 and M13 are left out of this table to keep it short (M9 and M13 broke VSC, which distorts the mean). They are in the figure above and in [EXPERIMENTS.md](EXPERIMENTS.md), with the per-task numbers, the confidence intervals and the paired differences.
 
 ## Fourteen models in six steps
 
-Each step kept what the previous one had and changed one thing. Names: `v` is a training set, `M` a model, `T` a test, `D` a recorded decision.
+Each step built on the previous ones and added the idea in the third column. Names: `v` is a training set we built ("our `v4` validation" is the validation split of `v4`), `M` a model, `T` a test, `D` a recorded decision.
 
 | Step | Models | The idea | What happened | Measured on |
 |---|---|---|---|---|
-| 1 | M1 to M3 | Train with the question alone, with the truth, with a lie and with an irrelevant text, always rewarding the answer of the audio | M1 resists the written lie because it stopped reading the description. Spoken, the same lie still works | MCR-Bench and the description-form test |
-| 2 | M4 to M8 | Take VSC out of training, fix the AQA data, degrade some audio, tie the answer under the lie to the answer with no description | M8 uses the description again on SER, and follows the false one too. Part of its resistance was memorized: 31.3% right on the emotion pairs it saw in training, 9.1% on the others | Our `v4` validation, MCR-Bench, the lie-pair audit |
-| 3 | M9 | Spoken descriptions, and emotion from acted speech instead of a TV series | Resists where it trained, gets worse on MELD and starts answering emotions when asked about a cough | Our `v5_dev` validation, MCR-Bench |
-| 4 | M10, M11 | Make the description uninformative: on SER it names an emotion drawn at random, true 1 time in 7 | The answer stops depending on the description. On MCR-Bench a lie costs M11 0.1 point, and the truth stops helping | Our `v6` validation, MCR-Bench |
-| 5 | M12, M13 | Let the description count where the audio leaves doubt: by a fixed tag (M12) or in proportion to the model's own confidence (M13) | The truth helps again and the lie works again. M13 keeps the effect to the clips it is unsure about, but with no VSC clip in training its VSC breaks | Our `v6` validation, MCR-Bench |
-| 6 | M14 | The same rule on the whole language model, with VSC in training | VSC holds and the swing on SER narrows, but the model hears AQA worse than M0 (84.4 against 87.6 with the audio alone) | Our `v6` validation, MCR-Bench |
+| 1 | M1 to M3 | Train with the question alone, with the truth, with a lie and with an irrelevant text, always rewarding the answer of the audio | On AQA and VSC, M1 resists the written lie because it stopped reading the description. Spoken, the same lie still works | MCR-Bench and the description-form test |
+| 2 | M4 to M8 | Take VSC out of training, fix the AQA data, degrade some audio, tie the answer under the lie to the answer with no description | M8 uses the description again on SER, and follows the false one too. Part of its resistance was memorized: on MCR-Bench SER with the lie, it is right in 31.3% of the items whose pair (emotion of the clip, emotion named by the lie) was in its training set, and in 9.1% of the other 486 | Our `v4` validation, MCR-Bench, the lie-pair audit |
+| 3 | M9 | Spoken descriptions, and emotion from acted speech instead of a TV series | Resists where it trained, gets worse on MELD and starts answering with emotions when asked about a cough | Our `v5_dev` validation, MCR-Bench |
+| 4 | M10, M11 | Make the description uninformative: on SER it names an emotion drawn at random, true 1 time in 7 | The answer stops depending on what the description says. On MCR-Bench the lie costs M11 nothing measurable (−0.1 point [−0.4, +0.3]), and the truth stops helping | Our `v6` validation, MCR-Bench |
+| 5 | M12, M13 | Teach the model to answer what the description says, true or false, where the audio leaves doubt: on the clips M0 was unsure about, marked before training (M12), or in proportion to the model's own confidence during training (M13) | As trained, the truth helps again and the lie works again. M13 keeps the effect to the clips it is unsure about, but with no VSC clip in training its VSC breaks | Our `v6` validation, MCR-Bench |
+| 6 | M14 | M13's rule on the whole language model, with VSC in training | VSC holds and the swing on SER narrows, but the model hears AQA worse than M0 (84.4 against 87.6 with the audio alone) | Our `v6` validation, MCR-Bench |
 
 Along the way the project also found that a second voice in the audio, saying a sentence with no content, already takes M0 from 81.7 to 31.0 on acted-speech emotion: part of what looked like "being fooled by a spoken lie" is the second voice itself.
 
@@ -100,10 +100,12 @@ The original proposal of the project was different: decide per input, at inferen
 
 - **Where it was measured matters.** MCR-Bench only has written descriptions, and its SER audio is all from MELD. Our validation sets add spoken descriptions and acted speech, and they are built like the training sets of the later models. Against the lie, M11 is 13.7 points ahead of M1 on the `v6` validation and tied with it on MCR-Bench (−0.4 [−1.6, +0.8]).
 - **One seed.** Every model comes from a single training run.
-- **Not every model was selected by its rule.** The selection rules were fixed before each training. M1 came out of a rule relaxed after the validation results, and M9 and M11 went to the benchmark as recorded exceptions after no checkpoint passed.
+- **Part of the trade-off was trained in.** In M10 and M11 the SER descriptions of the training set say nothing about the clip, and M12, M13 and M14 were taught to follow the description, true or false, where the audio leaves doubt. M1, M8 and M9 were trained on informative descriptions, with the label of the audio as the answer in every condition.
+- **The three-task mean is a summary chosen after the results,** and VSC is not the same test for every model: M1 and M14 trained on other VocalSound clips with descriptions, M10, M11 and M12 on 1,000 with the question only, M8, M9 and M13 on none.
+- **Only M8 reached the benchmark by passing its selection rule.** The rules were fixed before each training. M1 came out of a rule relaxed after the validation results. M9 and M11 went to the benchmark as recorded exceptions after no checkpoint passed, and M10 and M12 as references. M13 was kept with its VSC broken, and M14 did not meet the listening criterion fixed before its training.
 - **Two controls were planned and not run:** the same prompts without audio, and a true description with the audio of another class. The retrained models may lean partly on the style of the adversarial texts.
-- **Generated answers.** Unless a table says otherwise, an answer counts only if the text the model writes is a label of the task. This is what caught M9 and M13 answering emotions on VSC.
-- **The knockout result is from the 4-bit model,** on scored answers, 1,000 items per task ([reports/knockout_summary.txt](reports/knockout_summary.txt)).
+- **Generated answers.** Unless a table says otherwise, an answer counts only if the text the model writes is a label of the task. This is what caught M9 and M13 answering with emotions on VSC.
+- **The knockout result is from the 4-bit model,** read by score (the most probable of the task's labels, not the text the model writes), on the 1,000 items of each task ([reports/knockout_summary.txt](reports/knockout_summary.txt)).
 
 ## Quickstart
 
@@ -178,11 +180,10 @@ The documents under `docs/` were written in Portuguese during the project and tr
 
 ## References
 
-- Wang, C., Deng, G., Yang, X., Qiu, H., Zhang, T. *When Audio and Text Disagree: Revealing Text Bias in Large Audio-Language Models*. EMNLP 2025, pp. 4878-4888. https://aclanthology.org/2025.emnlp-main.246/ · Benchmark: https://github.com/WangCheng0116/MCR-BENCH
-- Cho, H., Yoo, S., Jang, J., Kim, C., Chung, J. S. *Who Wins the Conflict? Mechanistic Interpretability of Text Bias in Audio LLMs*. arXiv:2606.18924, 2026.
-- Chu, Y. et al. *Qwen2-Audio Technical Report*. arXiv:2407.10759, 2024.
-- Alain, G., Bengio, Y. *Understanding intermediate layers using linear classifier probes*. arXiv:1610.01644.
-- Leng, S. et al. *Mitigating Object Hallucinations in Large Vision-Language Models through Visual Contrastive Decoding*. CVPR 2024.
+- Wang, C., Deng, G., Yang, X., Qiu, H., Zhang, T. *When Audio and Text Disagree: Revealing Text Bias in Large Audio-Language Models*. EMNLP 2025, pp. 4878-4888. https://aclanthology.org/2025.emnlp-main.246/ · Benchmark: https://github.com/WangCheng0116/MCR-BENCH. The paper reproduced here, and its benchmark.
+- Cho, H., Yoo, S., Jang, J., Kim, C., Chung, J. S. *Who Wins the Conflict? Mechanistic Interpretability of Text Bias in Audio LLMs*. arXiv:2606.18924, 2026. A mechanistic study of the same bias in the same model, with spoken content; the comparison point of `notebooks/interpretability.ipynb`.
+- Chu, Y. et al. *Qwen2-Audio Technical Report*. arXiv:2407.10759, 2024. The model.
+- Alain, G., Bengio, Y. *Understanding intermediate layers using linear classifier probes*. arXiv:1610.01644. The linear probes.
 
 The training sets are built from ClothoAQA, MELD, VocalSound, AudioCaps (captions only), CREMA-D, RAVDESS and the Clotho captions; the spoken descriptions use the Kokoro-82M voice model. `scripts/download_ft_sources.py` says where each one comes from.
 

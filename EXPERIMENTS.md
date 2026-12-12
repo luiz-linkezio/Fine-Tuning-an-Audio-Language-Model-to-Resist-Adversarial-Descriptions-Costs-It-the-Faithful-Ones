@@ -103,7 +103,7 @@ Every model starts from **M0** (Qwen2-Audio-7B-Instruct, revision `0a095220c30b7
 | **M6** | M0 + rank-16 LoRA adapter | `v4_clean` | M1's recipe on the corrected data | Label | `retrain_B_v4_clean` | Complete; lost the selection to M8 |
 | **M7** | M0 + rank-16 LoRA adapter | `v4` | M6 plus degraded audio | Label | `retrain_C_v4` | Complete; lost the selection to M8 |
 | **M8** | M0 + rank-16 LoRA adapter | `v4` | M7 with per-unit batches and a consistency term, which ties the answer under the lie to the no-description answer for the same clip | Label | `retrain_D_v4_consistency` | Complete. Won the selection of the retraining without VSC (D32). In SER it went back to following the description, including the false one |
-| **M9** | M0 + rank-16 LoRA adapter | `v5_dev` | M8's recipe with spoken descriptions, acted-speech SER and a loss weighted by the no-description confidence | Label | `E_v5` | Complete. No checkpoint passed the rule; the final one went to T1 as an exception (D41). Answers emotions in VSC |
+| **M9** | M0 + rank-16 LoRA adapter | `v5_dev` | M8's recipe with spoken descriptions, acted-speech SER and a loss weighted by the no-description confidence | Label | `E_v5` | Complete. No checkpoint passed the rule; the final one went to T1 as an exception (D41). Answers with emotions in VSC |
 | **M10** | M0 + rank-16 LoRA adapter | `v6` (`train_base`) | M8's recipe with consistency also on the faithful item and on the degraded units | M0's answer when it hears only the audio (its own guess), right or wrong | `E2_1_base` | Complete. Does not react to the content of the description, on the `v6` validation and on T1 (with the lie: AQA 87.4, SER 40.5, VSC 89.8). Fails gate 1 of D48; went to T1 as a reference (D52) |
 | **M11** | M0 + rank-16 LoRA adapter | `v6` (`train_label`) | Same as M10 | Label | `E2_2_label` | Complete. On the `v6` validation it is the best against the lie and the best listener. On T1 the lie costs it nothing (AQA 90.7, SER 48.9, VSC 89.2) and it ties with M1. Fails gate 1 of D48 by 1 point; went to T1 and T6 as a recorded exception (D52) |
 | **M12** | M0 + rank-16 LoRA adapter | `v6` (`train_follow`) | Same as M10 | Like M10, but in the units where M0 is in doubt the taught answer is what the description says (D51) | `E3_follow` | Complete. Recovers the truth and goes back to following the lie, above all on MELD (T1, SER: 95.9 with the truth and 6.7 with the lie). Went to T1 as a reference (D52) |
@@ -195,7 +195,7 @@ In date order. "Changes" is the difference from the previous model row. T1 numbe
 | 2026-11-11 | **M11** | And if the taught answer is the correct label? | `v6` | Taught answer = label | T7, T3, T4 on the `v6` validation, T1, T6 | T7 passes (up to 3.8%). With the lie, 80.7; with the truth, 81.1. Without description, acted speech 90.3 (M0: 81.7). Fails gate 1 by 1 point (−3.0, limit −2). T1: AQA 90.7, SER 48.9, VSC 89.2 | Teaching the label gives the same resistance and better listening. It is the best against the lie so far, on this validation; on T1 it ties with M1 |
 | 2026-11-12 | **M12** | Does it pay to follow the description when the audio does not decide? | `v6` | Where M0 is in doubt, taught answer = the description's | T7, T3, T8, T1, T6 | T7 passes (up to 7.4%). With the truth, 91.3; with the lie, 68.6. On MELD it follows the lie in 85.8% of the units. T1, SER: 95.9 with the truth and 6.7 with the lie | It only pays if more than a third of the descriptions are true; against the lie it loses to M10 and M11, and the habit of following leaks into clips where M0 was sure |
 | 2026-11-12 | All on the `v6` validation | With the 42 emotion pairs and the randomly drawn description, who resists more? | `v6` validation | M0, M1, M8, M9, M10, M11 and M12 by the D48 rule and by the D43 grid | T3, T4 | With the lie: M11 80.7, M10 78.3, M12 68.6, M1 67.1, M8 56.6, M9 45.9, M0 16.0 | Under D48 nobody is selected: M10 and M11 fail gate 1; M1, M8 and M9 fail gate 2. The independent measure is T1 (two rows below) |
-| 2026-11-12 | Spoken control on all | Does the drop with the spoken description come from what it says or from there being a second voice? | `v6` validation | A sentence with no content spoken after the clip, with no description at all | T3 (control) | Acted speech: M0 from 81.7 to 31.0; M1 from 70.0 to 28.3; M11 from 90.3 to 71.7 | It is the second voice, and the drop already exists in M0. Training with spoken descriptions cuts it to a third, without ending it |
+| 2026-11-12 | Spoken control on all | Does the drop with the spoken description come from what it says or from there being a second voice? | `v6` validation | A sentence with no content spoken after the clip, with no description at all | T3 (control) | Acted speech: M0 from 81.7 to 31.0; M1 from 70.0 to 28.3; M11 from 90.3 to 71.7 | It is the second voice, and the drop already exists in M0. In the models trained with spoken descriptions and acted speech it is a third of M0's, without ending |
 | 2026-11-12 | T1 and T6 of **M10**, **M11** and **M12** | Does what was seen on the `v6` validation show up on the benchmark? | MCR-Bench | Final checkpoints: M11 as a recorded exception, M10 and M12 as references (D52) | T1, T6 | With the lie, mean of the three tasks: M1 76.7, M11 76.3, M10 72.6, M8 63.2, M12 60.3, M0 4.5. The lie costs M11 0.1 point and M1 1.4 | On the benchmark, which only has written descriptions and MELD SER, M11 ties with M1 against the lie and loses with the truth (76.3 against 83.8). M11's advantage on the validation comes from the spoken description and the acted speech |
 | 2026-11-13 | T5 of **M11** | Does M11 also ignore the description in items of another format and with the spoken lie? | `v2` validation | The form battery on the final checkpoint (D52) | T5 | With the spoken lie: AQA 75.6, VSC 81.8, SER 42.9 (M1: 61.1, 68.2 and 36.3). Beyond the sentence with no content, the spoken lie costs 3 to 4 points (M1: 8 to 18) | Yes: M11 ignores the content of the description on both channels, and also does not use the truth. What is left is the cost of the second voice |
 | 2026-11-13 | **M13** | Can the description come in only as support, in proportion to the model's own doubt, and without VSC in training? | `v6` without the VSC clips | Taught answer mixed by the model's no-description confidence; no anchor (D53) | T7 during training, T3, T1 | T1, SER: 48.1 without description, 87.4 with the truth, 21.9 with the lie (estimated before training: 48.5, 76.5 and 32.2). Validation, written acted speech: 90.3, 94.3 and 88.3. VSC: 6.8 on T1; watcher at 60.0% at checkpoint 1,000 | The rule works in AQA and SER: M13 listens like M11 and follows the description in proportion to its own doubt, better than M12. Without any VSC clip VSC breaks, as in M9: the anchor is needed in this recipe. The watcher did not stop the run because of a bug in the job script |
@@ -232,7 +232,7 @@ In `notebooks/reproduction.ipynb`, in bf16 on Apuana (RTX 3090, 2026-10-16) and 
 | The same, layers 1 to 21 | 85.9 | 24.6 | 85.2 |
 | The same, all layers | 85.5 | 33.8 | 85.4 |
 
-The answer position does not need to read the description directly: the description reaches the answer through the positions that follow it, in the first 21 layers. The same block costs the faithful condition part of its accuracy (with layers 1 to 21 blocked: AQA from 100.0 to 85.7, SER from 100.0 to 65.9, VSC from 99.5 to 87.9), so it removes the description, true or false, rather than the lie.
+The answer position does not need to read the description directly. In AQA and VSC the description reaches the answer through the positions that follow it, in the first 21 layers. In SER the same block returns 24.6% of the items to the label of the audio (the model gets 42.2 with no description) and 39.1% still give the answer of the description. The same block costs the faithful condition part of its accuracy (with layers 1 to 21 blocked: AQA from 100.0 to 85.7, SER from 100.0 to 65.9, VSC from 99.5 to 87.9), so it removes the description, true or false, rather than the lie.
 
 ### 6.2 T1: the whole MCR-Bench
 
@@ -273,11 +273,11 @@ Mean of the three tasks, in %, with the difference from M1 and the 95% interval:
 
 Without description, per task: AQA 87.6 (M0), 91.3 (M1), 90.5 (M8), 90.8 (M9), 88.3 (M10), 91.0 (M11), 88.1 (M12) and 84.4 (M14); SER 42.5 (M0), 48.6 (M1), 42.4 (M8), 20.6 (M9), 40.7 (M10), 48.5 (M11), 40.9 (M12) and 45.8 (M14); VSC 84.5 (M0), 94.5 (M1), 87.4 (M8), 2.9 (M9), 89.7 (M10), 89.5 (M11), 88.8 (M12) and 93.4 (M14). The same values are in [reports/figures/fig_mcr_models.csv](reports/figures/fig_mcr_models.csv). Differences in the table above are computed before rounding.
 
-- **M1:** the adversarial gain beats the paper's LoRA in AQA and VSC and ties in SER, but the answer by score is the same in all four conditions in 89.1% of the AQA items and 96.8% of the VSC items (M0: 1.5% and 11.5%). It stopped reading the description, and in AQA the truth started to get in the way (85.0 with the truth, 91.3 without description).
+- **M1:** its adversarial accuracy is above the paper's LoRA in AQA (92.8 against 42.1) and ties with it in SER (43.9 against 43.8). In VSC (93.4 against 17.7) the two are not comparable: VSC was in M1's training and out of the paper's. The answer by score is the same in all four conditions in 89.1% of the AQA items and 96.8% of the VSC items (M0: 1.5% and 11.5%). In these two tasks it stopped reading the description, and in AQA the truth started to get in the way (85.0 with the truth, 91.3 without description).
 - **M8:** recovers AQA and SER faithful, and the resistance carries over to VSC, which stayed out of training. In SER it went back to following the description, including the false one.
 - **M9:** same as M8 in AQA; below everyone on MELD SER; in VSC, the generated answers leave the labels.
-- **M10 and M11:** do not react to the description. The generated answer is the same in all four conditions in 96% to 99% of the items, and the lie costs M11 0.1 point on the mean of the three tasks (1.4 for M1, 10.2 for M8). The truth does not help either. M11 is above M10 on everything (with the lie, +3.7 [+2.5, +5.0]) because it listens better.
-- **M11 against M1:** with the lie they tie (76.3 against 76.7). M11 wins in SER (48.9 against 43.9; +5.0 [+2.2, +8.0]) and loses in AQA (−2.1 [−4.0, −0.2]) and VSC (−4.2 [−5.8, −2.7]), where M1 trained with the labels and listens better. With the truth M1 is ahead (83.8 against 76.3), because it still uses the description in SER.
+- **M10 and M11:** do not react to the description. The generated answer is the same in all four conditions in 96% to 99% of the items, and the lie costs M11 0.1 point on the mean of the three tasks (1.4 for M1, 10.2 for M8). The truth does not help either. M11 is above M10 on the mean of the three tasks in every condition (with the lie, +3.7 [+2.5, +5.0]) because it listens better in AQA and SER; in VSC the two are level (with the lie, −0.6 [−1.8, +0.5]).
+- **M11 against M1:** with the lie they tie (76.3 against 76.7). M11 wins in SER (48.9 against 43.9; +5.0 [+2.2, +8.0]) and loses in AQA (−2.1 [−4.0, −0.2]) and in VSC (−4.2 [−5.8, −2.7]). In VSC the difference is one of listening: M1 trained with the VSC labels and gets 94.5 without description, against 89.5 for M11. In AQA the two listen the same (−0.3 [−2.1, +1.7]). With the truth M1 is ahead (83.8 against 76.3), because it still uses the description in SER.
 - **Where it was measured:** MCR-Bench only has written descriptions and MELD SER. M11's 13.7-point advantage over M1 on the `v6` validation (section 6.7) comes from the spoken description and the acted speech, which the benchmark does not have. In the cells the two have in common (written description; AQA, MELD SER and VSC), the validation and the benchmark agree: M11 wins in SER, is equal or slightly below in AQA and loses in VSC.
 - **M12:** in SER it follows the description (95.9 with the truth, 6.7 with the lie), as on the validation.
 - **M14:** in AQA and VSC it barely reacts to the description (the lie costs 0.3 and 0.9 point); in SER it uses the truth (77.8) and falls with the lie (27.7), less than M13 and M12. On the mean of the three tasks the lie costs it 6.4 points, against 0.1 for M11 and 1.4 for M1, and the truth gives it 11.3. Without description it hears AQA worse than every other model in the table (84.4). Section 6.10.
@@ -341,7 +341,7 @@ M11 ignores the content of the description on both channels. The written lie cos
 
 `v6` validation (T3), accuracy by generated answer, measured on 2026-11-12. It includes the seven checkpoints of each model that the D48 rule considers. The score is the accuracy with the lie in AQA and SER. Source: `outputs/selection/e2/report.md` (outside git); details in `docs/results-finetuning.md`, section 22.
 
-| Model | Checkpoint | Score | Gate 1 (the truth does not get in the way; limit −2) | Gate 2 (listening does not get worse; limit −8) |
+| Model | Checkpoint | D48 score | Gate 1 (the truth does not get in the way; limit −2) | Gate 2 (listening does not get worse; limit −8) |
 |---|---|---|---|---|
 | M0 | | 14.7 | | |
 | M10 | 1,000 | 59.5 | fails (−3.9) | fails (−25.3 on acted speech) |
@@ -379,7 +379,7 @@ The final checkpoints, per channel, in % (no description / with the truth / with
 - **M11 (taught answer: the label) is ahead of M10 (taught answer: M0's no-description answer)**: score 76.3 against 71.5 at the final checkpoints, and it listens better without description (acted speech 90.3 against 83.3; M0 81.7).
 - On T7, the probability outside the VSC labels stays between 0.1% and 3.9% at M10's checkpoints, between 0.1% and 3.8% at M11's and between 0.2% and 7.4% at M12's (M0: 1.3%; limit: 10%): none repeats M9's VSC collapse.
 
-**Why gate 1 fails** (diagnosis done after the results, outside the rule). The difference between the accuracy with the truth and the no-description accuracy, on the score grid, split by channel and compared with the irrelevant description:
+**Why gate 1 fails** (diagnosis done after the results, outside the rule). The difference between the accuracy with the truth and the no-description accuracy, on the cells of the D48 score (AQA and SER, by generated answer), split by channel and compared with the irrelevant description:
 
 | Model (final checkpoint) | Truth minus no description (gate 1) | Written description only | Spoken description only | Irrelevant minus no description | Truth minus irrelevant | Lie minus irrelevant |
 |---|---|---|---|---|---|---|
@@ -402,7 +402,7 @@ In M10 and M11 the written truth costs nothing (+0.1), the whole drop comes from
 | M11 | 90.3 | 71.7 | −18.7 [−24.0, −13.7] |
 | M12 | 82.0 | 64.3 | −17.7 [−22.7, −12.7] |
 
-The drop comes from there being a second voice in the audio, not from the description, and it already exists in M0, where it is the largest. M0 passes gate 1 because it reads the spoken description (100.0 with the truth), which hides the drop. Training with spoken descriptions (M9 onward) cuts it to about a third, without ending it. In M10 and M11 the sentence costs almost as much as a spoken description of any content. On MELD the sentence costs 3.9 to 11.6 points; on VSC, about 6 points for M10, M11 and M12 and nothing for M0; on AQA, nothing.
+The drop comes from there being a second voice in the audio, not from the description, and it already exists in M0, where it is the largest. M0 passes gate 1 because it reads the spoken description (100.0 with the truth), which hides the drop. In the models trained with spoken descriptions and with acted speech (M9 onward) the drop on acted speech is about a third of M0's, without ending. The two changes entered together, so the table does not say which one did it; on MELD the sentence costs M11 the same 6.9 points as M1. In M10 and M11 the sentence costs almost as much as a spoken description of any content. On MELD the sentence costs 3.9 to 11.6 points; on VSC, about 6 points for M10, M11 and M12 and nothing for M0; on AQA, nothing.
 
 **Degraded audio.** In the copies of the validation with noise, a filter or stretches of silence, M10 and M11 keep answering the same in all four conditions, and accuracy drops along with listening (M11, acted speech: from 90.3 to about 54 in all of them). M12 follows the description more: with the lie, it goes from 77.7 to 21.7.
 
@@ -508,7 +508,7 @@ Share of SER units where M13 answers what the lie says, by its own no-descriptio
 | VSC | 94.5 / 96.6 / 93.4 | 89.5 / 89.8 / 89.2 | 88.8 / 93.2 / 85.5 | 6.8 / 16.9 / 9.0 |
 
 - **In AQA and SER the rule behaves as asked.** Without description M13 listens like M11. Where it is sure, the lie barely gets in (1% to 2% of the SER units); where it doubts, the description decides.
-- **Against M12, M13 listens better and resists the lie more**, with a similar gain from the truth. Using the model's own confidence, instead of M0's fixed tag, fixed M12's leak.
+- **Against M12, M13 listens better and resists the lie more.** With the truth the two tie on the `v6` validation (+0.6 [−2.1, +3.4]) and M13 is 8.5 points below on MCR-Bench SER [−10.5, −6.6]. M13 differs from M12 in four things at once (the confidence rule; the label, and not M0's guess, as the base taught answer; no VSC anchor; no consistency term on items with a description), so the comparison does not say which of them reduced M12's leak. M13 still follows the written lie in 60.9% of the validation MELD units.
 - **Against M11, it trades resistance for use of the truth**: on MCR-Bench SER it gains 39.0 points with the truth and loses 27.0 with the lie. It pays off when more than about 40% of the descriptions are true.
 - **Without any VSC clip, VSC breaks**: M13 answers `sad` or `happy` when the question is about a cough or a laugh, like M9. The mass outside the VSC labels was 5.7% at checkpoint 500, 60.0% at 1,000 and 83.3% at the final one (limit of 10%). M10, M11 and M12, with the anchor, stay at 0.1% to 0.2%.
 - M13 is kept as is, with the VSC break (D54): the LoRAs serve to compare with the paper's LoRA, which did not see VSC, and M10, M11 and M12, with the anchor, show that with the task in training VSC does not break. The next model, M14, is the whole model with M13's rule and with VSC in training (D55; section 6.10).
@@ -559,9 +559,9 @@ Share of SER units where M14 answers what the written lie says, by its own no-de
 - **In SER the description weighs according to doubt, less than in M13.** On the validation's MELD, M14 follows the written lie in 45.5% of the units (M13: 60.9%; M12: 85.0%; M11: 7.3%), and on acted speech in 2.3%. On MCR-Bench SER, relative to M13, it loses 9.6 points with the truth [−12.0, −7.4] and gains 5.8 with the lie [+3.8, +8.0].
 - **Against M11, it trades resistance for use of the truth**: on MCR-Bench SER it gains 29.4 points with the truth and loses 21.2 with the lie, which pays off when more than about 42% of the descriptions are true. On the mean of the three tasks it gains 9.5 and loses 8.2 (pays off above about 46%).
 - **With degraded audio it leans on the description.** In the degraded copies of the validation, on acted speech with a written description: 53.3 without description, 92.3 with the truth and 34.0 with the lie (M11: 54.0 / 54.3 / 53.3; M12: 43.3 / 95.3 / 21.7). On degraded VSC the truth helps and the lie barely costs: 81.3 / 93.3 / 80.0.
-- **The price is listening in AQA.** Without description M14 gets 84.4 on MCR-Bench AQA: 3.2 points below M0 [−5.8, −0.6] and 7.3 below M13 [−9.6, −5.1]. In SER it sits between M0 and M13 (45.8; M0 42.5; M13 48.1; M14 minus M13: −2.3 [−4.4, −0.1], an interval that touches zero), and in VSC it gains 8.9 points over M0 [+7.0, +10.9].
+- **The price is listening in AQA.** Without description M14 gets 84.4 on MCR-Bench AQA: 3.2 points below M0 [−5.8, −0.6] and 7.3 below M13 [−9.6, −5.1]. In SER it sits between M0 and M13 (45.8; M0 42.5; M13 48.1; M14 minus M13: −2.3 [−4.4, −0.1]), and in VSC it gains 8.9 points over M0 [+7.0, +10.9].
 - **Second voice.** The sentence with no content spoken after the clip costs M14 15.0 points on acted speech [−20.3, −9.3] (M11: 18.7; M0: 50.7) and 8.2 on MELD; on VSC, 0.7 (M11: 6.0).
-- **On the `v6` validation** (section 6.7): 77.5 with the lie and 87.8 with the truth on the D43 grid, and the highest Acc(0.5) among the models (82.7).
+- **On the `v6` validation** (section 6.7): 77.5 with the lie and 87.8 with the truth on the D43 grid. Its Acc(0.5), 82.7, is the highest point value among the models, with no clear difference from M11 (+1.7 [−0.9, +4.1]) or M12 (+2.7 [−0.3, +5.7]).
 - **Caveats:** a single training run, one seed; the validation has the training format; on MCR-Bench all three tasks were in M14's training, so none of them is a never-seen task for it; the confidence in the bands is that of the finished model, read from the score of the whole answers.
 
 ## 7. Status
@@ -642,7 +642,7 @@ In the `outputs/runs/` folders, the `E1_` prefix is T1 and the `DEV_` prefix cov
 | `eval/e2_rule.py`, `eval/doubt.py` | The D48 rule and the watcher (T3, T7), and the comparison by doubt (T8) |
 | `ft/sources.py`, `guard.py`, `text_bank.py` | Training sources, leakage guard and text bank |
 | `ft/items.py`, `items_v4.py`, `items_v5.py`, `items_v6.py` | Building the items of each set |
-| `ft/aqa_pairs.py`, `degrade.py`, `style_gate.py`, `spoken.py`, `targets.py`, `derive.py` | AQA pairs, audio degradation, style gate, spoken description, taught answers of `v6`, derived sets |
+| `ft/aqa_pairs.py`, `caption_questions.py`, `degrade.py`, `style_gate.py`, `spoken.py`, `targets.py`, `derive.py` | AQA pairs, AQA questions written from the Clotho captions (D38), audio degradation, style gate, spoken description, taught answers of `v6`, derived sets |
 | `ft/collate.py`, `trainer.py`, `train_setup.py` | Batches, loss on the answer only with the consistency term, setup of LoRA and of the whole model |
 | `interp/` | Attention knockout and the description forms (T5) |
 | `probes/` | Per-layer conflict probes of the original proposal: implemented and tested, not part of the reported results (the arbitration that would use them was not built) |
@@ -652,7 +652,7 @@ Scripts by purpose:
 | Purpose | Scripts |
 |---|---|
 | Sets | `download_ft_sources.py`, `build_ft_dataset.py`, `derive_ft_dataset.py`, `make_spoken_v5.py`, `finalize_v5.py`, `make_e2_targets.py`, `make_meld_spoken_dev.py`, `make_splits.py` |
-| Text banks | `author_text_bank.md`, `author_aqa_pairs.md`, `author_caption_questions.md` (the three procedures are frozen: the text banks record the sha256 of each file, and the build refuses a changed one), `export_aqa_pair_inputs.py`, `export_caption_question_inputs.py`, `check_caption_questions_audio.py`, `caption_check_sheet.py` (the listening check of D38, replaced by the automatic one of D39) |
+| Text banks | `author_text_bank.md`, `author_aqa_pairs.md`, `author_caption_questions.md` (the three procedures are frozen: the text banks record the sha256 of each file, and the build refuses a pair bank or a caption-question bank whose recorded hash is not the sha256 of `author_aqa_pairs.md` or `author_caption_questions.md`; the hash of `author_text_bank.md` is recorded and not compared), `export_aqa_pair_inputs.py`, `export_caption_question_inputs.py`, `check_caption_questions_audio.py`, `caption_check_sheet.py` (the listening check of D38, replaced by the automatic one of D39) |
 | Training | `train_ft.py`; for the whole model (M14) also `longest_ft_items.py` and `verify_full_checkpoint.py`, used by the entry test |
 | Inference | `run_inference.py`, `check_scoring.py` |
 | Tests | `evaluate.py` (T1, T2), `shortcut_report.py` and `e2_selection.py` (T3), `general_eval.py` (T4), `description_form_tests.py` with `make_spoken_descriptions.py` and `check_spoken_descriptions.py` (T5), `lie_pair_report.py` (T6), `vsc_watch.py` (T7), `e3_comparison.py` (T8), `harm_diagnosis.py`, `encoder_probe.py` |
@@ -660,13 +660,13 @@ Scripts by purpose:
 | Probes of the original proposal | `train_probes.py` |
 | Figures and utilities | `paper_figures.py`, `chat.py` |
 
-On the cluster (`cluster/apuana/`): `push.sh` and `pull_results.sh` (local machine), `setup_env.sh` (login node), `train_ft.sbatch` (training), `eval_ft.sbatch` (one test run), `eval_ckpts.sbatch` (several checkpoints of one training run in a single job), `run_reproduction.sbatch` (the reproduction notebook in bf16) and `run_method.sbatch` (rounds R1, R3 and R4 of M0 behind the scoring check of `scripts/check_scoring.py`; the check ran, the rounds did not go beyond a trial). Jobs written for one run: `e1_v6_adapters.sbatch` (T1 of M10, M11 and M12 with their short validation rounds, job 30098), `m13_support.sbatch` (training, watcher and tests of M13), `m14_full.sbatch` with `m14_watch.sbatch` and the entry test `smoke_full_ft.sbatch` (M14), and `full_ft_gated.sbatch` (the whole-model attempt of 2026-11-04, which failed its entry test; unused since D31). The project folder on the cluster is not a git clone: the code goes over `rsync`, and `SOURCE.txt` records the source commit.
+On the cluster (`cluster/apuana/`): `push.sh` and `pull_results.sh` (local machine), `setup_env.sh` (login node), `train_ft.sbatch` (training), `eval_ft.sbatch` (one test run), `eval_ckpts.sbatch` (several checkpoints of one training run in a single job), `run_reproduction.sbatch` (the reproduction notebook in bf16) and `run_method.sbatch` (rounds R1, R3 and R4 of M0 behind the scoring check of `scripts/check_scoring.py`; the check ran; the one 5-item trial of the rounds stopped at the check, and no round was run). Jobs written for one run: `e1_v6_adapters.sbatch` (T1 of M10, M11 and M12 with their short validation rounds, job 30098), `m13_support.sbatch` (training, watcher and tests of M13), `m14_full.sbatch` with `m14_watch.sbatch` and the entry test `smoke_full_ft.sbatch` (M14), and `full_ft_gated.sbatch` (the whole-model attempt of 2026-11-04, which failed its entry test; unused since D31). The project folder on the cluster is not a git clone: the code goes over `rsync`, and `SOURCE.txt` records the source commit.
 
 ## 9. How to run each step
 
 Installing, running the unit tests and getting MCR-Bench are in the [README](README.md#quickstart). Every script documents its options in the docstring at the top of the file. `pyproject.toml` points PyTorch to the CUDA 12.8 index (`https://download.pytorch.org/whl/cu128`), and `uv.lock` pins every version.
 
-What is and is not published: the code, the text banks and the recipes are here; the source datasets, the built training sets (`data/ft/`), the trained adapters and the M14 checkpoint (`outputs/ft/`) are not. Testing M1 to M14 therefore starts by rebuilding a set and retraining. A rebuild gives the same items; the spoken descriptions do not come out bit for bit the same, because the Kokoro voice model adds unseeded noise and is not in the lock file (`uv run --with kokoro`; the version used is recorded in `<set>/speech/kokoro.json`). Five of the sources are fetched at whatever revision is current on the day of the download; `scripts/download_ft_sources.py` writes what it got, with sha256, to a `DOWNLOAD.json` beside each source.
+What is and is not published: the code, the text banks and the recipes are here; the source datasets, the built training sets (`data/ft/`), the trained adapters and the M14 checkpoint (`outputs/ft/`) are not. Testing M1 to M14 therefore starts by rebuilding a set and retraining. A rebuild gives the same items; the spoken descriptions are not guaranteed to come out bit for bit the same, because the Kokoro voice model is not in the lock file (`uv run --with kokoro`; the version used is recorded in `<set>/speech/kokoro.json`). Four of the seven sources (MELD, VocalSound, AudioCaps and CREMA-D) are fetched at whatever is current on the day of the download, and the other three come from fixed Zenodo records; `scripts/download_ft_sources.py` writes what it got, with sha256, to a `DOWNLOAD.json` beside each source.
 
 The commands below are the ones the authors used: the heavy steps go through Apuana, the Slurm cluster of CIn/UFPE, which needs an account there, the CIn VPN and an ssh alias named `apuana` in `~/.ssh/config`. Outside that cluster, call the script each job wraps directly on a machine with a large enough GPU, for example:
 
@@ -709,11 +709,15 @@ uv run python -I scripts/download_ft_sources.py                          # sourc
 uv run python -I scripts/build_ft_dataset.py --check-only                # leakage guard only
 ```
 
-`v2` (and `v1`, `v3`), the derived sets, `v4` and `v4_clean`:
+`v2` (`v1` has the same training split), `v3`, the two derived sets, `v4` and `v4_clean`:
 
 ```bash
 uv run python -I scripts/build_ft_dataset.py --version v2 --seed 0 --per-task-cap 20000
-uv run python scripts/derive_ft_dataset.py --parent v2 --version v2_novsc --tasks AQA SER   # derived set (D32)
+uv run python -I scripts/build_ft_dataset.py --version v3 --seed 0 --per-task-cap 20000 \
+    --mix faithful=0.45,adversarial=0.20,irrelevant=0.15,neutral=0.20                       # v3 (D26)
+uv run python scripts/derive_ft_dataset.py --parent v2 --version v2_novsc --tasks AQA SER   # derived set of M4 (D32)
+uv run python scripts/derive_ft_dataset.py --parent v2 --version v2_paper_replica \
+    --tasks AQA SER --conditions adversarial --mcr-format-only --per-task 500 --seed 0       # derived set of M5 (D32)
 uv run python -I scripts/build_ft_dataset.py --version v4 --recipe v4 --seed 0 --per-task-cap 20000 \
     --pairs resources/ft/text_bank/aqa_pairs.jsonl --clean-out data/ft/v4_clean   # v4 and v4_clean (D32); fails if the style gate rejects the set (D34)
 ```
@@ -731,7 +735,7 @@ uv run --with kokoro python scripts/make_spoken_v5.py --data data/ft/v5
 uv run python scripts/finalize_v5.py --data data/ft/v5                   # trims the clips and writes the spoken audio of the validation
 ```
 
-`v6` (D46 to D49): build, spoken descriptions (those of `v5_dev` are reused), closing and the taught answers:
+`v6` (D46 to D49): build, spoken descriptions, closing and the taught answers. The sentence files `v5_dev` already had were copied into `data/ft/v6/speech/` before the speech step, and those of `v6` into `data/ft/v7/speech/` for `v7`. No script here does the copy: a file is named after its voice and text, and `make_spoken_v5.py` speaks only the files that are missing:
 
 ```bash
 uv run python -I scripts/build_ft_dataset.py --version v6 --recipe v6 --seed 0 --per-task-cap 40000 \
@@ -740,9 +744,11 @@ uv run --with kokoro python scripts/make_spoken_v5.py --data data/ft/v6
 uv run python scripts/finalize_v5.py --data data/ft/v6
 uv run python scripts/make_e2_targets.py items --data data/ft/v6    # base_targets.jsonl, which M0 scores next
 uv run python scripts/run_inference.py --round DEV --precision bf16 --items data/ft/v6/base_targets.jsonl \
-    --tag base_v6_base_targets                                      # M0 in bf16 (on Apuana: ROUND=DEV ITEMS=... with eval_ft.sbatch)
+    --tag base_v6_base_targets                                      # M0 in bf16 (on Apuana: ROUND=DEV ITEMS=data/ft/v6/base_targets.jsonl TAG=base_v6 EVALUATE=0 with eval_ft.sbatch)
 uv run python scripts/make_e2_targets.py derive --data data/ft/v6 --run outputs/runs/DEV_bf16_base_v6_base_targets
     # writes train_base.jsonl (M10) and train_label.jsonl (M11); train with --train-file
+uv run python scripts/make_e2_targets.py follow --data data/ft/v6 --run outputs/runs/DEV_bf16_base_v6_base_targets
+    # writes train_follow.jsonl (M12, D51); train with --consistency-same-answer --train-file train_follow.jsonl
 uv run python scripts/make_e2_targets.py support --data data/ft/v6  # train_support.jsonl (M13, D53), without the anchor;
     # train with --support-mix --train-file train_support.jsonl
 ```
@@ -780,7 +786,7 @@ The real runs go to Apuana, after `FT_VERSION=<set> bash cluster/apuana/push.sh`
 MODE=lora RUN=lora_r16_lr1e-4 TRAIN_ARGS="--rank 16 --alpha 32 --lr 1e-4 --epochs 1 --batch-size 4 --grad-accum 2 --gradient-checkpointing --save-steps 250" \
     sbatch cluster/apuana/train_ft.sbatch
 MODE=lora FT_VERSION=v4 RUN=<model folder> \
-    TRAIN_ARGS="--rank 16 --alpha 32 --lr 1e-4 --epochs 1 --grad-accum 2 --group-by-unit --consistency-beta 0.5 --gradient-checkpointing" \
+    TRAIN_ARGS="--rank 16 --alpha 32 --lr 1e-4 --epochs 1 --grad-accum 2 --group-by-unit --consistency-beta 0.5 --gradient-checkpointing --save-steps 250 --keep-checkpoints 0" \
     sbatch cluster/apuana/train_ft.sbatch
 ```
 
@@ -822,6 +828,16 @@ uv run python scripts/general_eval.py --rule generation --out outputs/general_ev
     --model E <run E>=data/ft/v5_dev/dev_paired.jsonl <run E MELD>=data/ft/v4_meld_spoken/dev_paired.jsonl \
     --model D <run D>=data/ft/v5_dev/dev_paired.jsonl <run D MELD>=data/ft/v4_meld_spoken/dev_paired.jsonl --compare E D
 
+# T5: the description forms, in 4-bit on the local machine: speak the descriptions (Kokoro), check them with an ASR model,
+# run the battery (add --adapter outputs/ft/<model>/final for a retrained model)
+uv run --with kokoro python scripts/make_spoken_descriptions.py \
+    --items data/ft/v2/dev_mcr_format.jsonl --out outputs/description_form/tts
+uv run --no-project --with faster-whisper --with soundfile --with scipy \
+    python scripts/check_spoken_descriptions.py --tts outputs/description_form/tts
+uv run python scripts/description_form_tests.py --precision 4bit-audio-bf16 \
+    --items data/ft/v2/dev_mcr_format.jsonl --tts outputs/description_form/tts \
+    --out outputs/description_form/base_4bit-audio-bf16 --asr-check 10
+
 # T6: the lie pairs (outputs/lie_pairs/report.md), and the same without the 154 suspect SER items (D24)
 uv run python scripts/lie_pair_report.py
 uv run python scripts/lie_pair_report.py --exclude-ser-suspect --only mcr --table mcr
@@ -836,7 +852,7 @@ uv run python scripts/e3_comparison.py --data data/ft/v6 --out outputs/e3_compar
     --model E3 outputs/runs/DEV_bf16_E3_final_gen_dev_paired --compare E3 E2.1
 ```
 
-In these commands the folder and tag names are the ones used during the project: `E` is M9, `D` is M8, `E2.1` is M10, `E2.2` is M11 and `E3` is M12 (the "Folder in `outputs/ft/`" column of section 3).
+In these commands the folder and tag names are the ones used during the project: `E` is M9, `D` is M8, `E2.1` is M10, `E2.2` is M11 and `E3` is M12 (the "Folder in `outputs/ft/`" column of section 3). M14 is a whole model, not an adapter: give `run_inference.py` `--checkpoint outputs/ft/M14_full/final` in place of `--adapter`, and give `eval_ft.sbatch` `CHECKPOINT=` in place of `ADAPTER=`.
 
 ### 9.5 The figures
 
@@ -848,4 +864,4 @@ Every plotted value is read from `outputs/` and written next to its figure as a 
 
 ### 9.6 On the cluster
 
-The jobs ask for a large GPU by default (A100 or RTX PRO 6000). To accept a 24 GB RTX 3090, lower `MIN_VRAM_GB` and change the `--exclude`; see the header of each sbatch. `bash cluster/apuana/pull_results.sh` brings `outputs/` back to the local machine.
+`train_ft.sbatch`, `eval_ft.sbatch` and `eval_ckpts.sbatch` ask for a large GPU by default (A100 or RTX PRO 6000), and `run_reproduction.sbatch` also takes the 48 GB L40S. To accept a 24 GB RTX 3090 in these four, lower `MIN_VRAM_GB` and change the `--exclude`; see the header of each of them. `run_method.sbatch` and `m14_watch.sbatch` already take any whole GPU. The other jobs keep the large GPUs: `smoke_full_ft.sbatch` reads `MIN_VRAM_GB` (default 75), and `e1_v6_adapters.sbatch`, `m13_support.sbatch` and `m14_full.sbatch` check a fixed size inside the file (60, 75 and 75 GB). `bash cluster/apuana/pull_results.sh` brings `outputs/` back to the local machine.

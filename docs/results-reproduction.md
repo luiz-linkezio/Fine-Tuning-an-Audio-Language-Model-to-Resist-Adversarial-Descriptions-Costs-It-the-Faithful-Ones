@@ -164,6 +164,10 @@ appended to the end of the text in the four conditions (`variant_placement = suf
 `tir_adv` uses the neutral condition of the same round. Values from the paper: Table 4. The rows
 "Best Prompt" (best value among the three prompts, not a method) and "w/ SFT" (LoRA
 fine-tuning, out of scope by D07 in `decisions.md`) are not reproduced.
+(Note of 2026-12-12: D07 was replaced by D17 on 2026-10-28, and LoRA adapters were trained after this
+reproduction. Section 8 of [results-finetuning.md](results-finetuning.md) puts them next to the "w/ SFT" row, and
+its section 16 has a replica of the paper's LoRA recipe, run R (M5 in `EXPERIMENTS.md`). That replica was
+evaluated on our validation sets only, so the "w/ SFT" row itself is still not reproduced on MCR-Bench.)
 
 ### AQA (Clotho-AQA)
 

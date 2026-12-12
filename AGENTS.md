@@ -62,7 +62,7 @@ Local only, in `.gitignore`, never to be committed: `paper/`, `docs/superpowers/
 - `data/` and `outputs/` stay out of git. `splits/`, `resources/` and `reports/` are in git.
 - Item id: `<task>-<4-digit index in the JSON>`, for example `AQA-0042`.
 - Run outputs go to `outputs/runs/<run_id>/<task>/<condition>/{records.jsonl,scores.npy,hidden.npy}` plus `manifest.json`.
-- **Never edit `scripts/author_text_bank.md`, `scripts/author_aqa_pairs.md` or `scripts/author_caption_questions.md`**, not even whitespace: the text banks record the sha256 of each file (`prompt_sha256`) and `scripts/build_ft_dataset.py` refuses a changed one.
+- **Never edit `scripts/author_text_bank.md`, `scripts/author_aqa_pairs.md` or `scripts/author_caption_questions.md`**, not even whitespace: the text banks record the sha256 of each file (`prompt_sha256`) and `scripts/build_ft_dataset.py` refuses a pair bank or a caption-question bank whose recorded hash is not the sha256 of its file (the hash of `author_text_bank.md` is recorded and not compared).
 - `notebooks/reproduction.ipynb` has contracts: `cluster/apuana/run_reproduction.sbatch` rewrites its `PRECISION = "..."` and `LIMIT = ...` lines, and its stored outputs are those of the real run. Do not rename those lines, strip the outputs or renumber the cells.
 
 ## Work rules

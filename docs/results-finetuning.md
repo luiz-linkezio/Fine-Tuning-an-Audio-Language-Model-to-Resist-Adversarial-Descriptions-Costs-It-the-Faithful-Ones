@@ -424,7 +424,7 @@ R3 and R4 were not run. E1 did not save hidden states (`save_hidden_states: fals
 
 ## 15. Provenance
 
-The `manifest.json` files of the DEV and E1 rounds have `git_commit: null`; the commit below comes from the log of each job in `cluster/apuana/logs/`.
+The `manifest.json` files of the DEV and E1 rounds have `git_commit: null`; the commit below comes from the log of each job in `cluster/apuana/logs/`. (Note of 2026-12-12: the job logs cited in this document, under `cluster/apuana/logs/`, are local files of the authors, not in this repository.)
 
 | Round | Model | Job | Node and GPU | Commit | Data | sha256 of the weights | Status |
 |---|---|---|---|---|---|---|---|
