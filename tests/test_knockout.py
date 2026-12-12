@@ -2,7 +2,7 @@ import pytest
 import torch
 from transformers import Qwen2Config, Qwen2ForCausalLM
 
-from lwim.interp.knockout import Blocks, STATE, install, prefix_cache, score_from_prefix
+from lwim.interp.knockout import STATE, Blocks, install, prefix_cache, score_from_prefix
 from lwim.model.answer_space import score_candidates
 
 N_LAYERS, N_HEADS = 3, 4

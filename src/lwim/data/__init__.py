@@ -1,1 +1,1 @@
-"""Data access: MCR-Bench items, audio-grouped splits and control pairs."""
+"""Data access: MCR-Bench items, audio-grouped splits, control pairs and the MELD label check."""

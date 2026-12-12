@@ -1,6 +1,6 @@
 """Download the fine-tuning training sources into `SOURCES_ROOT/<source>/`.
 
-Sources (see docs/superpowers/specs/2026-10-28-adversarial-finetuning-design.md, Section 5.2):
+Sources (decision D18):
 
 * clotho_aqa: Zenodo record 6473207 (audio_files.zip, the split CSVs, the metadata CSV, LICENSE.txt).
 * meld: HF dataset ajyy/MELD_audio (archive/{train,dev,test}.tar.gz, 16 kHz FLAC) plus the
@@ -11,7 +11,8 @@ Sources (see docs/superpowers/specs/2026-10-28-adversarial-finetuning-design.md,
 * ravdess: Audio_Speech_Actors_01-24.zip from Zenodo record 1188976 (speech audio only, no song or
   video), candidate extra SER data.
 * crema_d: the AudioWAV clips plus the label and metadata CSVs of the official
-  CheyneyComputerScience/CREMA-D GitHub repository at a pinned commit, candidate extra SER data. The
+  CheyneyComputerScience/CREMA-D GitHub repository at the commit of master at download time (recorded
+  in DOWNLOAD.json), candidate extra SER data. The
   clips are Git LFS objects, fetched from media.githubusercontent.com.
 * clotho_captions: Zenodo record 4783391 (Clotho v2.1), only the caption CSVs, the metadata
   CSVs and LICENSE; the audio archives are not downloaded.

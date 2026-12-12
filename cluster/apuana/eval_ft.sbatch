@@ -15,8 +15,7 @@
 #     # every DEV uses the v2 validation files (D23): pass FT_VERSION=v2, the default is v1
 #     ROUND=DEV TAG=base_v2 FT_VERSION=v2 sbatch cluster/apuana/eval_ft.sbatch
 #     ROUND=E1 TAG=base sbatch cluster/apuana/eval_ft.sbatch
-#     # a LoRA adapter and the full model, compared with the base model (the full model is
-#     # unused since D31, 2026-11-05)
+#     # a LoRA adapter and a whole-model checkpoint, compared with the base model
 #     ROUND=DEV ADAPTER=outputs/ft/lora_r16_lr1e-4/final TAG=lora_r16_lr1e-4_v2 FT_VERSION=v2 BASELINE_TAG=base_v2 \
 #         sbatch cluster/apuana/eval_ft.sbatch
 #     ROUND=E1 CHECKPOINT=outputs/ft/full_lr1e-5/final TAG=full BASELINE_TAG=base EXCLUDE_SER_SUSPECT=1 \

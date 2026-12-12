@@ -1,8 +1,8 @@
-"""Paired bootstrap confidence intervals.
+"""Bootstrap confidence intervals of the MCR-Bench metrics of one run.
 
-Resamples item ids with replacement (1,000 resamples by default) and applies the same
-resample to every method and condition, then reports 95% percentile intervals for each
-metric and for differences between methods.
+Resamples item ids with replacement (1,000 resamples by default), applies the same resample
+to the four conditions and reports 95% percentile intervals for each metric. Same function as
+in notebooks/reproduction.ipynb; the paired intervals of T1 and T2 come from scripts/evaluate.py.
 """
 
 import numpy as np

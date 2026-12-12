@@ -25,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
-# Same model and revision as configs/base.yaml.
+# Same model and revision as src/lwim/model/loader.py.
 MODEL_ID = "Qwen/Qwen2-Audio-7B-Instruct"
 REVISION = "0a095220c30b7b31434169c3086508ef3ea5bf0a"
 SAMPLING_RATE = 16000  # the processor's sampling rate

@@ -10,7 +10,7 @@
 #SBATCH --output=cluster/apuana/logs/%x-%j.out
 
 # Unused since D31 (2026-11-05). If the full model comes back, turn off the key/value cache in
-# training (docs/resultados-finetuning.md, section 7).
+# training (docs/results-finetuning.md, section 7).
 #
 # The smoke gate and the long full fine-tuning run in one allocation. Queued as two jobs
 # (smoke, then the long run with --dependency=afterok), the node is free for a moment between
@@ -22,7 +22,7 @@
 # The long run measures its time budget just before its launch, so the minutes the gate used
 # come off it by themselves.
 #
-# Knobs (environment; the defaults are the run planned in docs/decisoes.md):
+# Knobs (environment; the defaults are the run planned in docs/decisions.md):
 #     FT_VERSION=v2                         dataset folder data/ft/<FT_VERSION>
 #     SMOKE_RUN=full_smoke                  the gate's output folder outputs/ft/<SMOKE_RUN> (must not exist)
 #     RUN=full_lr1e-5                       the long run's output folder outputs/ft/<RUN> (must not exist)

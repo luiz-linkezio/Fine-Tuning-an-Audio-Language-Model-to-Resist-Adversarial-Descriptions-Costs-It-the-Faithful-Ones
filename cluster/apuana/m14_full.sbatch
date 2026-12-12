@@ -9,8 +9,7 @@
 #SBATCH --time=2-00:00:00                 # the partition's maximum
 #SBATCH --output=cluster/apuana/logs/%x-%j.out
 
-# Model M14 (decision D55; design in docs/superpowers/specs/2026-11-13-m14-full-model-design.md)
-# in one allocation, so the two GPUs are not lost between the steps:
+# Model M14 (decision D55) in one allocation, so the two GPUs are not lost between the steps:
 #   1. the entry gate: cluster/apuana/smoke_full_ft.sbatch on data/ft/v7 (lr 0, 2 steps; the
 #      saved model must be the base model, bit for bit, with the same scores on 20 items);
 #   2. two probes of the M14 recipe. Memory: PROBE_UNITS units of train_support.jsonl with the

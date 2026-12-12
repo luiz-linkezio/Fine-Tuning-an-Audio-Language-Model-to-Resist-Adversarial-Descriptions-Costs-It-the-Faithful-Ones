@@ -91,7 +91,7 @@ def prior_gain_score(descriptions, questions, implies_yes, labels, groups, n_fol
     labels, groups = np.asarray(labels), np.asarray(groups)
     if len(set(labels)) < 2 or len(set(groups)) < 2:
         raise ValueError("the style gate needs both conditions and at least two units")
-    vectorizer = dict(ngram_range=(1, 2), lowercase=True, token_pattern=TOKEN_PATTERN)
+    vectorizer = {"ngram_range": (1, 2), "lowercase": True, "token_pattern": TOKEN_PATTERN}
     sign = np.where(np.asarray(implies_yes, dtype=bool), 1.0, -1.0)[:, None]
     prior = sparse.csr_matrix(CountVectorizer(**vectorizer).fit_transform(questions).multiply(sign))
     words = CountVectorizer(**vectorizer).fit_transform(descriptions)

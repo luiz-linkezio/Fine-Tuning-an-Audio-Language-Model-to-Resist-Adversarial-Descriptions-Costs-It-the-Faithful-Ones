@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copy to Apuana only what the cluster needs to run the reproduction notebook and the
 # fine-tuning: the environment definition, the package, the scripts (train_ft.py,
-# run_inference.py, evaluate.py, build_ft_dataset.py, ...), configs, splits and resources
+# run_inference.py, evaluate.py, build_ft_dataset.py, ...), splits and resources
 # (resources/ft/ included), the notebook, the cluster scripts, the MCR-Bench data, our
 # fine-tuning dataset (data/ft/<version>/: jsonl, manifest, removed.csv and audio/*.flac)
 # and the MELD test and dev CSVs (data/meld_csv/, read by evaluate.py
@@ -46,7 +46,6 @@ FILES=(
     pyproject.toml uv.lock .python-version README.md
     src/
     scripts/
-    configs/
     splits/
     resources/
     notebooks/reproduction.ipynb

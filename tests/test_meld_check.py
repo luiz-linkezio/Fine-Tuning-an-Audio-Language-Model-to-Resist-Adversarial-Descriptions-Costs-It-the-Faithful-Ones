@@ -55,7 +55,7 @@ REAL_SER = default_root() / "SER" / "SER.json"
     not (REAL_CSV.exists() and REAL_SER.exists()), reason="MELD CSVs or MCR-Bench not on disk"
 )
 def test_real_data_flags_the_154_dev_only_items():
-    """The count of `docs/dados-mcr-bench.md` (Section 5.1): 154 labels match only MELD dev."""
+    """The count of `docs/mcr-bench-data.md` (Section 5.1): 154 labels match only MELD dev."""
     suspect = meld_check.suspect_item_ids()
     assert len(suspect) == 154
     dev = meld_check.meld_labels("dev")

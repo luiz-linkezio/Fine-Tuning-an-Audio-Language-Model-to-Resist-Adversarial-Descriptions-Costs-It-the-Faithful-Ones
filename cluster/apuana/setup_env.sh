@@ -12,7 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 MODEL_ID="Qwen/Qwen2-Audio-7B-Instruct"
-REVISION="0a095220c30b7b31434169c3086508ef3ea5bf0a"   # same as configs/base.yaml
+REVISION="0a095220c30b7b31434169c3086508ef3ea5bf0a"   # same as REVISION in src/lwim/model/loader.py
 
 # The docs describe a $SCRATCH file system, but on 2026-10-15 it did not exist:
 # $SCRATCH was unset and everything lives in the NFS home (/home/CIN). Use it

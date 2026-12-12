@@ -19,7 +19,7 @@ import torch
 from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2AudioForConditionalGeneration
 
 MODEL_ID = "Qwen/Qwen2-Audio-7B-Instruct"
-REVISION = "0a095220c30b7b31434169c3086508ef3ea5bf0a"  # same as configs/base.yaml
+REVISION = "0a095220c30b7b31434169c3086508ef3ea5bf0a"
 PRECISIONS = ("bf16", "4bit", "4bit-audio-bf16")
 
 
@@ -99,9 +99,3 @@ def weights_sha256(adapter=None, checkpoint=None):
     if not files or missing:
         raise FileNotFoundError(f"no weights in {adapter or checkpoint}: {missing}")
     return {path.name: file_sha256(path) for path in files}
-
-
-def model_shape(model):
-    """Number of decoder layers and hidden size of the language model."""
-    text_config = model.config.text_config
-    return text_config.num_hidden_layers, text_config.hidden_size

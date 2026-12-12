@@ -3,7 +3,7 @@
 The released JSON files (AQA.json, SER.json, VSC.json) are lists of objects with six fields:
 `audio`, `gt`, `neutral`, `faithful`, `adversarial`, `irrelevant`. The three text fields
 already contain the full evaluation prompt, not only the description; `neutral` is the bare
-question. See `docs/dados-mcr-bench.md` for the exact template.
+question. See `docs/mcr-bench-data.md` for the exact template.
 
 The constants and the item table are the same as in `notebooks/reproduction.ipynb`
 (Sections 1.2 and 2), so runs made with this package line up row by row with the runs of
@@ -49,7 +49,7 @@ def load_task(task, root=None):
     if not path.exists():
         raise FileNotFoundError(
             f"{path} not found. Point MCR_BENCH_ROOT to the folder that contains AQA/, SER/ "
-            "and VSC/ (see docs/dados-mcr-bench.md)."
+            "and VSC/ (see docs/mcr-bench-data.md)."
         )
     frame = pd.DataFrame(json.loads(path.read_text()))
     frame.insert(0, "index", range(len(frame)))
