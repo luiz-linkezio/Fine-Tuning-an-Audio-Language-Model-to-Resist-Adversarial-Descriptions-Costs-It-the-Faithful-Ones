@@ -2,7 +2,7 @@
 
 The SER audio files are named `diaX_uttY.wav`. Dialogue ids span 0-279 (MELD test), every
 label matches the label of the same (dialogue, utterance) in MELD test or in MELD dev, and
-154 items match dev but not test (`docs/dados-mcr-bench.md`, Section 5.1). MELD reuses the
+154 items match dev but not test (`docs/mcr-bench-data.md`, Section 5.1). MELD reuses the
 `diaX_uttY` names in every split, so those items probably carry the audio of the MELD test
 utterance with the label of the MELD dev one. The design resolves decision P03 by reporting
 SER with all items and without these suspect items (design, Section 8).

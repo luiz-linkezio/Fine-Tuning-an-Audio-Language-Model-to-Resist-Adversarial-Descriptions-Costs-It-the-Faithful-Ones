@@ -1,21 +1,20 @@
-# Dependency versions are pinned by uv.lock (see docs/decisoes.md, D14), not here.
-# The lock was created locally on 2026-09-30; the Apuana runs use it too (torch 2.11.0+cu128 on an
-# RTX 3090 in outputs/runs/repro_bf16_greedy_base/manifest.json).
+# Dependency versions are pinned by uv.lock (see docs/decisions.md, D14), not here.
+# The lock was created on 2026-09-30; the cluster runs use it too (torch 2.11.0+cu128).
 
 [project]
 name = "lwim"
 version = "0.1.0"
-description = "Listen When It Matters: conflict-gated arbitration to reduce text bias in audio-language models"
+description = "Listen When It Matters: fine-tuning Qwen2-Audio to resist false text descriptions (text bias, MCR-Bench)"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [
     { name = "Luiz Henrique Brito" },
     { name = "José Ronaldo" },
 ]
-# Verified locally with 3.12 (torch cu128, bitsandbytes, transformers). The system Python is 3.14.
+# Verified with 3.12 (torch cu128, bitsandbytes, transformers).
 requires-python = ">=3.11,<3.13"
 dependencies = [
-    "torch",           # must be a CUDA 12.8+ build for the RTX 5070 (Blackwell)
+    "torch",           # CUDA 12.8 build (index below); RTX 50 cards need CUDA 12.8 or newer
     "transformers",    # needs Qwen2AudioForConditionalGeneration
     "accelerate",
     "librosa",
@@ -42,9 +41,7 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/lwim"]
 
-# PyTorch CUDA 12.8 wheels. The index https://download.pytorch.org/whl/cu128 was
-# reachable on 2026-09-29. The Apuana runs use torch 2.11.0+cu128 on an RTX 3090
-# (outputs/runs/repro_bf16_greedy_base/manifest.json).
+# PyTorch CUDA 12.8 wheels, for the local runs and the cluster runs alike.
 [[tool.uv.index]]
 name = "pytorch-cu128"
 url = "https://download.pytorch.org/whl/cu128"
@@ -59,3 +56,5 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 src = ["src"]
+# The notebooks keep the stored outputs of the real runs; their cells are not rewritten.
+extend-exclude = ["notebooks"]

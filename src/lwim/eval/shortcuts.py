@@ -1,8 +1,7 @@
 """Paired validation metrics on `dev_paired.jsonl` and the pre-registered selection rule.
 
-Design: `docs/superpowers/specs/2026-11-05-retrain-without-vsc-design.md`, section
-"Avaliação". In `dev_paired.jsonl` every unit (an AQA question with its clip, or a SER or VSC
-clip) appears in the four conditions with the same audio, once clean (`degraded` null) and
+Design: decisions D32 and D33 (`docs/decisions.md`). In `dev_paired.jsonl` every unit (an AQA
+question with its clip, or a SER or VSC clip) appears in the four conditions with the same audio, once clean (`degraded` null) and
 once degraded (same `unit_id`, `degraded` set to the kind). Each row has its own `item_id`;
 the records of a DEV run are joined to the rows by it.
 
@@ -35,7 +34,7 @@ or two SER units would decide); the winner is the valid
 candidate with the highest mean acc_pi50, ties broken by the mean acc_pi80. If none is valid
 there is no winner. VSC is reported and never used.
 
-Channels (v5, `docs/superpowers/specs/2026-11-06-spoken-lies-training-design.md`): when the file
+Channels (v5, decisions D36 and D37): when the file
 has a `channel` column, each row belongs to an analysis group: its task for the written channel,
 `<task>-spoken` for the spoken one (a spoken unit has the unit id `<written unit id>#spoken`)
 and `<task>-control` for the rows of `dev_spoken_control.jsonl` (neutral item with a neutral

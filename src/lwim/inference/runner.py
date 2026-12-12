@@ -1,4 +1,4 @@
-"""Inference rounds of the method (docs/plano-experimentos.md, Section 2).
+"""Inference rounds of the method (docs/experiment-plan.md, Section 2).
 
 The generations and hidden states of R1 already exist: they are the baseline run of the
 reproduction notebook (`repro_<precision>_greedy_base`). What the method still needs from

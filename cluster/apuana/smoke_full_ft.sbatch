@@ -9,8 +9,9 @@
 #SBATCH --time=01:30:00                   # load, 2 steps, gathered save, then two model loads to verify
 #SBATCH --output=cluster/apuana/logs/%x-%j.out
 
-# Unused since D31 (2026-11-05). If the full model comes back, turn off the key/value cache in
-# training (docs/resultados-finetuning.md, section 7).
+# Unused from D31 (2026-11-05) until M14 (D55): cluster/apuana/m14_full.sbatch runs this file as
+# its entry gate, on data/ft/v7. The submission steps below are those of the abandoned run on v2
+# (docs/results-finetuning.md, section 7).
 #
 # Smoke test of the full fine-tuning path before any long run: scripts/train_ft.py --mode full
 # with lr 0 for 2 steps on 2 GPUs (torchrun, FSDP2, rank 0 loads the weights, gathered save on

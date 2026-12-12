@@ -18,8 +18,9 @@ __pycache__/
 cluster/apuana/logs/
 slurm-*.out
 
-# Notebooks checkpoints
+# Notebooks checkpoints and the copies the cluster job writes
 .ipynb_checkpoints/
+/notebooks/reproduction_*.ipynb
 
 # Editors and OS
 .vscode/
@@ -28,6 +29,10 @@ slurm-*.out
 
 # Other
 test.ipynb
+
+# Coding-agent tooling of the authors' machines
+/.claude/
+/skills-lock.json
 
 # Local only, kept off GitHub: paper draft and non-experiment documents
 /paper/

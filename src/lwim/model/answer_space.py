@@ -1,4 +1,4 @@
-"""Closed answer sets and candidate scoring (z_AT and z_A of the arbitration rule).
+"""Closed answer sets and candidate scoring.
 
 Several answers span more than one token, and in VSC "Sigh" and "Sneeze" share their first
 token, so first-token logits are not enough (pending decision P05, option b). Each candidate

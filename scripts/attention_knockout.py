@@ -42,8 +42,20 @@ from tqdm import tqdm
 
 from lwim.data.mcr_bench import ANSWERS, load_audio, load_task, split_prompt
 from lwim.inference.runner import best_answer
-from lwim.interp.knockout import SEGMENTS, Blocks, install, prefix_cache, score_from_prefix, segment_labels
-from lwim.model.answer_space import END_OF_TURN, candidate_token_ids, reshape_scores, score_candidates
+from lwim.interp.knockout import (
+    SEGMENTS,
+    Blocks,
+    install,
+    prefix_cache,
+    score_from_prefix,
+    segment_labels,
+)
+from lwim.model.answer_space import (
+    END_OF_TURN,
+    candidate_token_ids,
+    reshape_scores,
+    score_candidates,
+)
 from lwim.model.loader import load_model
 from lwim.model.prompts import build_inputs
 
@@ -87,7 +99,7 @@ def variants(attention_file):
         "L16-21": MIDDLE, "all": range(N_LAYERS), "L1-15": range(15), "L22-32": range(21, N_LAYERS),
         "L1-21": range(21), "L1-8": range(8), "L9-15": range(8, 15),
     }
-    every = lambda name: {layer: None for layer in windows[name]}  # noqa: E731
+    every = lambda name: {layer: None for layer in windows[name]}
     out["L16-21_last"] = (every("L16-21"), "last", "description")
     out["all_last"] = (every("all"), "last", "description")
     for name in ("L16-21", "L1-15", "L22-32", "all", "L1-21", "L1-8", "L9-15"):

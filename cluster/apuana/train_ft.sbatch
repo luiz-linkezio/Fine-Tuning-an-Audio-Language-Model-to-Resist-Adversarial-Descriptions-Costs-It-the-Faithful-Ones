@@ -23,7 +23,8 @@
 #         sbatch -p short-complex --gres=gpu:2 --cpus-per-task=16 --mem=200G cluster/apuana/train_ft.sbatch
 # Before the first long MODE=full run: smoke_full_ft.sbatch (lr 0, 2 steps, then the checkpoint
 # gate), with the long run queued after it with --dependency=afterok (see that file's header).
-# MODE=full, smoke_full_ft.sbatch and full_ft_gated.sbatch are unused since D31 (2026-11-05).
+# MODE=full and smoke_full_ft.sbatch were unused from D31 (2026-11-05) until M14 (D55), whose job
+# is m14_full.sbatch; full_ft_gated.sbatch is unused since D31.
 # Evaluate the result after it ends (eval_ft.sbatch), queued now:
 #     ADAPTER=outputs/ft/<RUN>/final TAG=<RUN> ROUND=DEV sbatch --dependency=afterok:<job id> cluster/apuana/eval_ft.sbatch
 #     (MODE=full: CHECKPOINT=outputs/ft/<RUN>/final instead of ADAPTER)
@@ -68,7 +69,8 @@
 # others to incomplete-checkpoint-<step>/. train_ft.py refuses a resubmission whose TRAIN_ARGS
 # change the training (lr, rank, alpha, epochs, batch size, grad accum, max steps, seed). A
 # run is finished when final/train_end.json exists without stopped_early; it is refused.
-# MODE=full keeps no checkpoints and never resumes: a full run stopped by its budget keeps its
+# MODE=full never resumes (its checkpoints, one every --save-steps, are there to be scored, as
+# in the VSC watch of M14): a full run stopped by its budget keeps its
 # partial final/, and a folder with an unfinished full run is refused (choose another RUN).
 
 set -euo pipefail

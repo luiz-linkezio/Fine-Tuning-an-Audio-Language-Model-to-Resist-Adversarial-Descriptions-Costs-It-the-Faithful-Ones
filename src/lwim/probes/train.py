@@ -5,7 +5,7 @@ trained on the training items of AQA + SER (up to 1,000 items, the subsample dra
 seed), the layer and the threshold tau are chosen on the validation items, and AUC and F1
 are reported on the test items of AQA and SER and on all of VocalSound, the unseen task.
 
-Choices that `docs/decisoes.md` still lists as pending, with the recommended option used here:
+Choices that `docs/decisions.md` still lists as pending, with the recommended option used here:
     P06  class imbalance (2 positives per negative): class weights ("balanced").
     P07  evaluation cut: faithful vs adversarial + irrelevant, and faithful vs adversarial.
     P09  what a seed controls: only the training subsample; the split is fixed.
@@ -179,10 +179,3 @@ def select_layer(sweep, cut="fth_vs_adv_irr"):
     val = sweep[(sweep["set"] == "val") & (sweep["cut"] == cut)]
     mean_auc = val.groupby("layer")["auc"].mean()
     return int(mean_auc.idxmax())
-
-
-def summarize(sweep):
-    """Mean and standard deviation over seeds, per layer, set and cut."""
-    return (
-        sweep.groupby(["layer", "set", "cut"])[["auc", "f1", "acc"]].agg(["mean", "std"]).round(4)
-    )

@@ -1,13 +1,13 @@
-"""Figures of the paper, computed from the run outputs (paper/figures/*.pdf).
+"""Figures and normalized-accuracy tables, computed from the run outputs (reports/figures/).
 
-    uv run python scripts/paper_figures.py [--out paper/figures]
+    uv run python scripts/paper_figures.py [--out reports/figures] [--format png|pdf]
 
 Every plotted value is read from outputs/ and written next to its figure as a CSV file, so a
 number in the text can be traced to the figure and back to the run. The only values typed in
 are those of the published fine-tuning of Wang et al. (EMNLP 2025, Table 4), which has no run
 of ours.
 
-- fig_mcr_models.pdf: accuracy on the full MCR-Bench (1,000 items per task, generated answers)
+- fig_mcr_models: accuracy on the full MCR-Bench (1,000 items per task, generated answers)
   with no description, a faithful and an adversarial description, for the base model and the
   models taken to the benchmark (outputs/runs/E1_bf16_<run>/metrics.json).
 - tab_*_normalized.csv: the normalized accuracy Norm_t = Acc_t / Acc_aud (Table 1 of the base
@@ -15,7 +15,7 @@ of ours.
   from the same 1,000 item resamples, seed 0, as scripts/evaluate.py), the general evaluation of
   the v6 validation set (ratio of the weighted accuracies of outputs/general_eval) and the SER
   cells of that set, the spoken control included (outputs/runs/DEV_bf16_<run>_dev_spoken_control).
-- fig_vsc_watch.pdf: the VSC watch (T7, D49) during training: the mean probability mass that
+- fig_vsc_watch: the VSC watch (T7, D49) during training: the mean probability mass that
   each saved checkpoint leaves outside the six VSC labels on the 150 VSC clips of
   data/ft/v6/dev_vsc_watch.jsonl, asked without description
   (outputs/runs/DEV_bf16_<run>_<checkpoint>_dev_vsc_watch; for M14 only the checkpoints from
@@ -128,7 +128,7 @@ def mcr_accuracies() -> dict[str, dict[str, tuple[float | None, float, float]]]:
     return table
 
 
-def fig_mcr_models(out: Path) -> None:
+def fig_mcr_models(out: Path, fmt: str) -> None:
     table = mcr_accuracies()
     order = ["M0", "SFT", "M1", "M8", "M9", "M10", "M11", "M12", "M13", "M14"]
     labels = {"SFT": "Published SFT", "M0": "M0 (base)"}
@@ -217,7 +217,7 @@ def fig_mcr_models(out: Path) -> None:
         columnspacing=1.4,
     )
     fig.tight_layout(rect=(0, 0, 1, 0.93), w_pad=1.2)
-    fig.savefig(out / "fig_mcr_models.pdf")
+    fig.savefig(out / f"fig_mcr_models.{fmt}")
     plt.close(fig)
     rows = [[m, task, *(table[m][task])] for m in order for task, _ in TASKS]
     write_csv(
@@ -237,7 +237,7 @@ def watch_series(tag: str, final_step: int) -> list[tuple[int, float]]:
     return sorted(points)
 
 
-def fig_vsc_watch(out: Path) -> None:
+def fig_vsc_watch(out: Path, fmt: str) -> None:
     base = float(mass_outside(np.load(WATCH_BASE)).mean())
     fig, ax = plt.subplots(figsize=(3.45, 1.75))
     styles = {
@@ -301,7 +301,7 @@ def fig_vsc_watch(out: Path) -> None:
         columnspacing=1.0,
     )
     fig.tight_layout(pad=0.3)
-    fig.savefig(out / "fig_vsc_watch.pdf")
+    fig.savefig(out / f"fig_vsc_watch.{fmt}")
     plt.close(fig)
     rows.append(["M0", 0, round(base, 2)])
     write_csv(out / "fig_vsc_watch.csv", ["model", "step", "mass_outside_percent"], rows)
@@ -463,12 +463,13 @@ def normalized_v6(out: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--out", type=Path, default=Path("paper/figures"))
+    parser.add_argument("--out", type=Path, default=Path("reports/figures"))
+    parser.add_argument("--format", choices=("png", "pdf"), default="png")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     style()
-    fig_mcr_models(args.out)
-    fig_vsc_watch(args.out)
+    fig_mcr_models(args.out, args.format)
+    fig_vsc_watch(args.out, args.format)
     normalized_mcr(args.out)
     normalized_v6(args.out)
     print(f"figures written to {args.out}")

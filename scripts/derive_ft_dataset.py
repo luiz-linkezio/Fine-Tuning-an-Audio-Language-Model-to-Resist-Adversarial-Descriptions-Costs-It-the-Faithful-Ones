@@ -4,7 +4,7 @@ The derived folder holds only `train.jsonl` and `manifest.json`; the audio stays
 (see `lwim.ft.derive`), and so does validation. Push both folders to the cluster
 (`FT_VERSION=<parent> bash cluster/apuana/push.sh`, then `FT_VERSION=<derived>`).
 
-The two sets of the retraining round 1 (docs/superpowers/specs/2026-11-05-retrain-without-vsc-design.md):
+The two sets of the retraining round 1 (decision D32):
 
     # arm A: the r16 recipe without VSC (AQA and SER rows identical to v2's)
     uv run python scripts/derive_ft_dataset.py --parent v2 --version v2_novsc --tasks AQA SER
